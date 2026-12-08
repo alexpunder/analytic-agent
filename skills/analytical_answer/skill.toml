@@ -1,0 +1,4 @@
+name = "analytical_answer"
+description = "Как подготовить проверяемый ответ на вопрос о бизнес-показателях"
+version = "1"
+required_tools = []

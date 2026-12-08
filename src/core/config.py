@@ -1,0 +1,25 @@
+"""Настройки приложения, не зависящие от интерфейса."""
+
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class AppSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="AGENT_",
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    memory_db_path: Path = PROJECT_ROOT / "data" / "agent.sqlite3"
+    skills_dir: Path = PROJECT_ROOT / "skills"
+    owner_id: str = Field(default="local", min_length=1, max_length=100)
+    history_turns: int = Field(default=4, ge=1, le=50)
+
+    def resolve_path(self, path: Path) -> Path:
+        return path if path.is_absolute() else PROJECT_ROOT / path

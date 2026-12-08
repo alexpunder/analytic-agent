@@ -1,0 +1,155 @@
+"""Локальный чат: uv run streamlit run src/main.py."""
+
+from collections.abc import Iterator
+from threading import Lock
+from uuid import uuid4
+
+import streamlit as st
+from pydantic import ValidationError
+from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
+
+from src.agent.runtime import create_runtime
+from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
+from src.ui.memory import render_memory_controls, save_conversation
+
+
+@st.cache_resource
+def inference_lock() -> Lock:
+    """Один активный запрос к модели для всех сессий этого процесса."""
+    return Lock()
+
+
+def clear_chat() -> None:
+    st.session_state.messages = []
+    st.session_state.model_history = []
+    st.session_state.conversation_id = str(uuid4())
+
+
+def limit_warning() -> str:
+    return (
+        "Достигнут лимит токенов генерации. Ответ может быть неполным. "
+        "Нажмите «Продолжить ответ» или увеличьте LLM_MAX_TOKENS в .env."
+    )
+
+
+def main() -> None:
+    st.set_page_config(page_title="Analytic Agent", page_icon="💬")
+    st.title("Чат с локальной моделью")
+    st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
+
+    try:
+        settings = ChatSettings()
+        runtime = create_runtime()
+    except ValidationError:
+        st.error("Проверьте настройки в .env: адрес модели, лимиты и параметры памяти.")
+        st.stop()
+
+    if "messages" not in st.session_state:
+        clear_chat()
+    if "conversation_id" not in st.session_state:
+        st.session_state.conversation_id = str(uuid4())
+
+    with st.sidebar:
+        st.header("Диалог")
+        st.caption(f"Модель: {settings.model}")
+        st.button("Новый диалог", on_click=clear_chat)
+        st.caption("Диалоги сохраняются локально. Новый диалог не удаляет старые.")
+        render_memory_controls(runtime.memory)
+
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            if message["content"]:
+                st.markdown(message["content"])
+            if message.get("failed"):
+                if message.get("token_limit"):
+                    st.warning(message.get("error", limit_warning()))
+                else:
+                    st.error(
+                        message.get(
+                            "error", "Ответ не завершён. Отправьте вопрос ещё раз."
+                        )
+                    )
+            elif message.get("limited"):
+                st.warning(limit_warning())
+
+    continue_reply = False
+    if st.session_state.messages and st.session_state.messages[-1].get("limited"):
+        continue_reply = st.button("Продолжить ответ", key="continue_reply")
+    prompt = st.chat_input("Напишите сообщение")
+    if continue_reply:
+        prompt = "Продолжи предыдущий ответ с места остановки, не повторяя написанное."
+    if prompt is None or not prompt.strip():
+        return
+
+    prompt = prompt.strip()
+    lock = inference_lock()
+    if not lock.acquire(blocking=False):
+        st.warning("Модель уже отвечает на другой запрос. Повторите отправку позже.")
+        return
+
+    try:
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+
+        history = list(st.session_state.model_history)
+        chunks: list[str] = []
+        status = ReplyStatus()
+
+        def response_stream() -> Iterator[str]:
+            for chunk in stream_reply_sync(prompt, history, settings, status=status):
+                chunks.append(chunk)
+                yield chunk
+
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Модель готовит ответ…"):
+                    response = st.write_stream(response_stream())
+            except Exception as exc:
+                token_limit = isinstance(exc, OutputTokenLimitExceeded)
+                if token_limit:
+                    error = (
+                        f"Модель исчерпала лимит {settings.max_tokens} токенов "
+                        "до формирования текста ответа. Лимит включает размышления. "
+                        "Увеличьте LLM_MAX_TOKENS в .env или сократите запрос."
+                    )
+                elif isinstance(exc, TimeoutError | RunTimedOut):
+                    error = (
+                        "Истекло время ожидания ответа модели. "
+                        "Повторите запрос или увеличьте LLM_TIMEOUT_SECONDS в .env."
+                    )
+                else:
+                    error = (
+                        "Ответ не завершён из-за ошибки запроса или обрыва потока. "
+                        "Проверьте готовность модели и настройки API, затем повторите вопрос."
+                    )
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": "".join(chunks),
+                        "failed": True,
+                        "error": error,
+                        "token_limit": token_limit,
+                    }
+                )
+                if token_limit:
+                    st.warning(error)
+                else:
+                    st.error(error)
+            else:
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": response,
+                        "limited": status.finish_reason == "length",
+                    }
+                )
+                st.session_state.model_history = history
+        save_conversation(runtime.memory)
+        st.rerun()
+    finally:
+        lock.release()
+
+
+if __name__ == "__main__":
+    main()

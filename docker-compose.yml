@@ -1,0 +1,62 @@
+name: analytic-agent
+
+services:
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b11277
+    restart: "no"
+    command:
+      - -m
+      - /models/${LLM_MODEL_FILE:-Qwen3.6-35B-A3B-UD-Q4_K_M.gguf}
+      - --alias
+      - ${LLM_MODEL:-qwen3.6-35b-a3b}
+      # Используется шаблон вызова инструментов из GGUF модели.
+      - --jinja
+      - --load-mode
+      - none
+      # Автоматическое размещение части весов в GPU с учётом доступной VRAM.
+      - --gpu-layers
+      - auto
+      - --fit
+      - "on"
+      - --ctx-size
+      - ${LLM_CTX_SIZE:-16384}
+      - --parallel
+      - "1"
+      # Ограничиваем дополнительный кеш RAM и число контрольных точек.
+      - --cache-ram
+      - ${LLM_CACHE_RAM_MIB:-512}
+      - --ctx-checkpoints
+      - ${LLM_CTX_CHECKPOINTS:-8}
+      - --flash-attn
+      - "on"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - type: bind
+        source: ${LLM_MODEL_DIR:-./models}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${LLM_PORT:-8080}:8080"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
