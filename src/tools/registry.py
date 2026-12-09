@@ -11,6 +11,7 @@ from pydantic_ai import Tool
 class ToolDefinition:
     function: Callable[..., Any]
     read_only: bool = True
+    sequential: bool = False
 
     @property
     def name(self) -> str:
@@ -21,10 +22,18 @@ class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, ToolDefinition] = {}
 
-    def register(self, function: Callable[..., Any], *, read_only: bool = True) -> None:
+    def register(
+        self,
+        function: Callable[..., Any],
+        *,
+        read_only: bool = True,
+        sequential: bool = False,
+    ) -> None:
         if not read_only:
             raise ValueError("Текущий реестр разрешает только инструменты чтения")
-        definition = ToolDefinition(function, read_only=read_only)
+        definition = ToolDefinition(
+            function, read_only=read_only, sequential=sequential
+        )
         if definition.name in self._tools:
             raise ValueError(f"Инструмент {definition.name} уже зарегистрирован")
         self._tools[definition.name] = definition
@@ -38,4 +47,7 @@ class ToolRegistry:
         return list(self._tools)
 
     def agent_tools(self) -> list[Tool]:
-        return [Tool(item.function, takes_ctx=False) for item in self.definitions]
+        return [
+            Tool(item.function, takes_ctx=False, sequential=item.sequential)
+            for item in self.definitions
+        ]
