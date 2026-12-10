@@ -69,3 +69,7 @@ class WBDataset(BaseModel):
     pages: int = 0
     aggregates: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+    mock_coverage: AnalysisPeriod | None = Field(
+        default=None,
+        description="Область синтетического набора; None у старого mock не подтверждает полноту периода.",
+    )
