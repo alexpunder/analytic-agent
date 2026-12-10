@@ -12,6 +12,7 @@ from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.memory import render_memory_controls, save_conversation
+from src.ui.reports import render_wb_reports
 
 
 @st.cache_resource
@@ -35,8 +36,6 @@ def limit_warning() -> str:
 
 def main() -> None:
     st.set_page_config(page_title="Analytic Agent", page_icon="💬")
-    st.title("Чат с локальной моделью")
-    st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
 
     try:
         settings = ChatSettings()
@@ -44,6 +43,13 @@ def main() -> None:
     except ValidationError:
         st.error("Проверьте настройки в .env: адрес модели, лимиты и параметры памяти.")
         st.stop()
+
+    page = st.sidebar.radio("Раздел", ["Чат", "Отчёты WB"], key="app_section")
+    if page == "Отчёты WB":
+        render_wb_reports(runtime.settings.owner_id)
+        return
+    st.title("Чат с локальной моделью")
+    st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
 
     if "messages" not in st.session_state:
         clear_chat()
