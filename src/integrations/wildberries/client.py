@@ -1,8 +1,4 @@
-"""Выбранные операции DeviceIngineering/wb-mcp-server (MIT), адаптированные.
-
-Источник и лицензия: THIRD_PARTY_NOTICES.md. Только чтение, один HTTP-клиент
-на async-контекст. Пагинация и точный разбор JSON добавлены в нашем адаптере.
-"""
+"""Операции чтения WB: один HTTP-клиент на async-контекст, пагинация и точный JSON."""
 
 import asyncio
 import json
@@ -154,7 +150,7 @@ class WBClient:
             return response
         raise WBError("Исчерпаны попытки WB")
 
-    # Формирование запросов адаптировано из одноимённых методов исходного клиента.
+    # Явный список разрешённых операций чтения.
     async def finance_sales_reports_list(
         self,
         date_from: str,

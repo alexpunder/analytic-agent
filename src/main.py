@@ -10,6 +10,7 @@ from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
 
 from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
+from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.memory import render_memory_controls, save_conversation
 
 
@@ -58,6 +59,8 @@ def main() -> None:
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
+            wb_results = message.get("wb_results", [])
+            render_wb_warnings(wb_results)
             if message["content"]:
                 st.markdown(message["content"])
             if message.get("failed"):
@@ -71,6 +74,7 @@ def main() -> None:
                     )
             elif message.get("limited"):
                 st.warning(limit_warning())
+            render_wb_details(wb_results)
 
     continue_reply = False
     if st.session_state.messages and st.session_state.messages[-1].get("limited"):
@@ -93,6 +97,7 @@ def main() -> None:
             st.markdown(prompt)
 
         history = list(st.session_state.model_history)
+        history_start = len(history)
         chunks: list[str] = []
         status = ReplyStatus()
 
@@ -142,6 +147,7 @@ def main() -> None:
                         "role": "assistant",
                         "content": response,
                         "limited": status.finish_reason == "length",
+                        "wb_results": collect_wb_results(history[history_start:]),
                     }
                 )
                 st.session_state.model_history = history
