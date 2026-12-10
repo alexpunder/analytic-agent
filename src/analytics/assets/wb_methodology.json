@@ -1,0 +1,448 @@
+{
+  "version": "wb-metrics-v1",
+  "reviewed_on": "2026-12-10",
+  "status": "technical_definition_pending_live_reconciliation",
+  "timezone": "Europe/Moscow",
+  "rounding": "ROUND_HALF_UP",
+  "money_places": 2,
+  "percent_places": 2,
+  "operation_rules": [
+    {
+      "document": "Продажа",
+      "operation": "Продажа",
+      "kind": "sale"
+    },
+    {
+      "document": "Возврат",
+      "operation": "Возврат",
+      "kind": "return"
+    },
+    {
+      "document": "",
+      "operation": "Логистика",
+      "kind": "non_revenue"
+    },
+    {
+      "document": "",
+      "operation": "Хранение",
+      "kind": "non_revenue"
+    },
+    {
+      "document": "",
+      "operation": "Штраф",
+      "kind": "non_revenue"
+    },
+    {
+      "document": "",
+      "operation": "Корректировка вознаграждения",
+      "kind": "non_revenue"
+    }
+  ],
+  "metrics": [
+    {
+      "id": "orders_units",
+      "title": "Заказанные единицы, включая отмены",
+      "unit": "item",
+      "source": "orders",
+      "date_field": "date",
+      "fields": [
+        "srid"
+      ],
+      "formula": "Число уникальных srid периода, включая isCancel=true.",
+      "availability": "defined",
+      "limitations": [
+        "Предварительные данные; неоплаченные заказы могут отсутствовать; одна строка — единица товара, не корзина."
+      ]
+    },
+    {
+      "id": "cancelled_order_units",
+      "title": "Из них отменено на момент загрузки",
+      "unit": "item",
+      "source": "orders",
+      "date_field": "date",
+      "fields": [
+        "srid",
+        "isCancel"
+      ],
+      "formula": "Число уникальных srid периода с isCancel=true; период задан датой заказа, не cancelDate.",
+      "availability": "defined",
+      "limitations": [
+        "Предварительные данные; неоплаченные заказы могут отсутствовать; одна строка — единица товара, не корзина."
+      ]
+    },
+    {
+      "id": "orders_without_cancellation",
+      "title": "Заказанные единицы без отметки отмены",
+      "unit": "item",
+      "source": "orders",
+      "date_field": "date",
+      "fields": [
+        "srid",
+        "isCancel"
+      ],
+      "formula": "orders_units − cancelled_order_units.",
+      "availability": "defined",
+      "limitations": [
+        "Не подтверждает доставку, исполнение или выкуп."
+      ]
+    },
+    {
+      "id": "ordered_amount",
+      "title": "Сумма заказов по оперативным ценам",
+      "unit": "money",
+      "source": "orders",
+      "date_field": "date",
+      "fields": [
+        "srid",
+        "priceWithDisc"
+      ],
+      "formula": "Сумма priceWithDisc по уникальным заказам, включая отмены.",
+      "availability": "defined",
+      "limitations": [
+        "Предварительные данные; неоплаченные заказы могут отсутствовать; одна строка — единица товара, не корзина.",
+        "Цена может уточняться; нулевое значение не подтверждает бесплатный товар."
+      ]
+    },
+    {
+      "id": "operational_sales_units",
+      "title": "Оперативные продажи, единицы",
+      "unit": "item",
+      "source": "sales",
+      "date_field": "date",
+      "fields": [
+        "saleID"
+      ],
+      "formula": "Число уникальных saleID с префиксом S.",
+      "availability": "defined",
+      "limitations": [
+        "Предварительно; не складывать с финансовой реализацией."
+      ]
+    },
+    {
+      "id": "operational_return_units",
+      "title": "Оперативные возвраты, единицы",
+      "unit": "item",
+      "source": "sales",
+      "date_field": "date",
+      "fields": [
+        "saleID"
+      ],
+      "formula": "Число уникальных saleID с префиксом R.",
+      "availability": "defined",
+      "limitations": [
+        "Возврат может относиться к заказу другой недели; неизвестные префиксы — неполнота."
+      ]
+    },
+    {
+      "id": "operational_net_units",
+      "title": "Оперативные продажи за вычетом возвратов",
+      "unit": "item",
+      "source": "derived",
+      "date_field": "date",
+      "fields": [
+        "saleID"
+      ],
+      "formula": "operational_sales_units − operational_return_units.",
+      "availability": "defined",
+      "limitations": [
+        "Не заменяет финансовое количество по rrDate."
+      ]
+    },
+    {
+      "id": "financial_sale_units",
+      "title": "Финансовые продажи, единицы",
+      "unit": "item",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "docTypeName",
+        "sellerOperName",
+        "quantity"
+      ],
+      "formula": "Сумма quantity обычных продаж до вычета возвратов.",
+      "availability": "defined",
+      "limitations": [
+        "Только поддержанные пары операций и quantity=1; неизвестные операции делают итог неполным.",
+        "Возврат учитывается в периоде rrDate; не смешивать daily/weekly и разные валюты.",
+        "Соответствие отчёту владельцам требует live-сверки; итог не равен прибыли."
+      ]
+    },
+    {
+      "id": "financial_return_units",
+      "title": "Финансовые возвраты, единицы",
+      "unit": "item",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "docTypeName",
+        "sellerOperName",
+        "quantity"
+      ],
+      "formula": "Сумма quantity обычных возвратов, положительным числом.",
+      "availability": "defined",
+      "limitations": [
+        "Только поддержанные пары операций и quantity=1; неизвестные операции делают итог неполным.",
+        "Возврат учитывается в периоде rrDate; не смешивать daily/weekly и разные валюты.",
+        "Соответствие отчёту владельцам требует live-сверки; итог не равен прибыли."
+      ]
+    },
+    {
+      "id": "net_realized_units",
+      "title": "Реализация нетто, единицы",
+      "unit": "item",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "docTypeName",
+        "sellerOperName",
+        "quantity"
+      ],
+      "formula": "financial_sale_units − financial_return_units.",
+      "availability": "defined",
+      "limitations": [
+        "Только поддержанные пары операций и quantity=1; неизвестные операции делают итог неполным.",
+        "Возврат учитывается в периоде rrDate; не смешивать daily/weekly и разные валюты.",
+        "Соответствие отчёту владельцам требует live-сверки; итог не равен прибыли."
+      ]
+    },
+    {
+      "id": "revenue_before_spp",
+      "title": "Реализация до СПП, нетто возвратов",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "docTypeName",
+        "sellerOperName",
+        "quantity",
+        "retailPriceWithDisc",
+        "currency"
+      ],
+      "formula": "Сумма retailPriceWithDisc обычных продаж минус та же цена обычных возвратов; quantity=1. retailAmount/forPay не используются.",
+      "availability": "defined",
+      "limitations": [
+        "Только поддержанные пары операций и quantity=1; неизвестные операции делают итог неполным.",
+        "Возврат учитывается в периоде rrDate; не смешивать daily/weekly и разные валюты.",
+        "Соответствие отчёту владельцам требует live-сверки; итог не равен прибыли."
+      ]
+    },
+    {
+      "id": "average_realized_price",
+      "title": "Средняя цена реализации нетто до СПП",
+      "unit": "money_per_item",
+      "source": "derived",
+      "date_field": "rrDate",
+      "fields": [
+        "revenue_before_spp",
+        "net_realized_units"
+      ],
+      "formula": "revenue_before_spp / net_realized_units при положительном количестве и неотрицательной реализации.",
+      "availability": "defined",
+      "limitations": [
+        "При нулевом/отрицательном количестве или неполной реализации — null с причиной; не подменять средним priceWithDisc."
+      ]
+    },
+    {
+      "id": "realization_to_orders_ratio",
+      "title": "Отношение реализации к заказам недели",
+      "unit": "percent",
+      "source": "derived",
+      "date_field": "rrDate/date",
+      "fields": [
+        "net_realized_units",
+        "orders_units"
+      ],
+      "formula": "100 × net_realized_units / orders_units при orders_units>0 и net_realized_units>=0.",
+      "availability": "defined",
+      "limitations": [
+        "Описательный ориентир двух периодных потоков, не когортная конверсия выкупа; может превышать 100%."
+      ]
+    },
+    {
+      "id": "logistics",
+      "title": "Логистика, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "deliveryService",
+        "currency"
+      ],
+      "formula": "Сумма deliveryService с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "storage",
+      "title": "Хранение, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "paidStorage",
+        "currency"
+      ],
+      "formula": "Сумма paidStorage с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "acceptance",
+      "title": "Приёмка, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "paidAcceptance",
+        "currency"
+      ],
+      "formula": "Сумма paidAcceptance с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "penalties",
+      "title": "Штрафы, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "penalty",
+        "currency"
+      ],
+      "formula": "Сумма penalty с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "deductions",
+      "title": "Удержания, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "deduction",
+        "currency"
+      ],
+      "formula": "Сумма deduction с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "remuneration_adjustment",
+      "title": "Корректировка вознаграждения, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "additionalPayment",
+        "currency"
+      ],
+      "formula": "Сумма additionalPayment с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "sales_commission",
+      "title": "Вознаграждение с продаж без НДС, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "ppvzSalesCommission",
+        "currency"
+      ],
+      "formula": "Сумма ppvzSalesCommission с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "acquiring",
+      "title": "Платёжные услуги, исходная сумма",
+      "unit": "money",
+      "source": "finance",
+      "date_field": "rrDate",
+      "fields": [
+        "acquiringFee",
+        "currency"
+      ],
+      "formula": "Сумма acquiringFee с сохранением исходного знака по валюте и группе документа/операции.",
+      "availability": "defined",
+      "limitations": [
+        "Диагностическая сумма поля, не итоговая статья P&L. Не умножать все расходы на знак продажи/возврата.",
+        "Не вычитать повторно из forPay; неизвестные операции/поля не прятать, расходы без SKU не терять."
+      ]
+    },
+    {
+      "id": "cost_of_goods",
+      "title": "Себестоимость реализации",
+      "unit": "money",
+      "source": "external",
+      "date_field": "период методики",
+      "fields": [
+        "cost_card",
+        "product_mapping",
+        "net_realized_units"
+      ],
+      "formula": "Расчёт по версионируемому источнику себестоимости; сейчас недоступен.",
+      "availability": "requires_inputs",
+      "limitations": [
+        "Отсутствие входов означает null, не 0. Ноябрьские коэффициенты RASK не применяются к другой базе."
+      ]
+    },
+    {
+      "id": "gross_margin",
+      "title": "Валовая маржа в деньгах",
+      "unit": "money",
+      "source": "external",
+      "date_field": "период методики",
+      "fields": [
+        "revenue_before_spp",
+        "cost_of_goods"
+      ],
+      "formula": "revenue_before_spp − cost_of_goods при полных совместимых входах.",
+      "availability": "requires_inputs",
+      "limitations": [
+        "Отсутствие входов означает null, не 0. Ноябрьские коэффициенты RASK не применяются к другой базе."
+      ]
+    },
+    {
+      "id": "operating_profit",
+      "title": "Операционная прибыль исходного отчёта",
+      "unit": "money",
+      "source": "external",
+      "date_field": "период методики",
+      "fields": [
+        "rask_profit",
+        "rask_cost",
+        "calculator_cost"
+      ],
+      "formula": "rask_profit − (calculator_cost − rask_cost). Данных RASK нет; по одному WB API не вычисляется.",
+      "availability": "requires_inputs",
+      "limitations": [
+        "Отсутствие входов означает null, не 0. Ноябрьские коэффициенты RASK не применяются к другой базе."
+      ]
+    }
+  ]
+}

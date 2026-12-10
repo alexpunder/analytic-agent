@@ -1,0 +1,164 @@
+[
+  {
+    "name": "sale_before_platform_discount",
+    "row": {
+      "docTypeName": "Продажа",
+      "sellerOperName": "Продажа",
+      "quantity": 1,
+      "retailPriceWithDisc": "1000",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "sale",
+      "net_units": 1,
+      "revenue_before_spp": "1000"
+    }
+  },
+  {
+    "name": "return_old_order",
+    "row": {
+      "docTypeName": "Возврат",
+      "sellerOperName": "Возврат",
+      "quantity": 1,
+      "retailPriceWithDisc": "800",
+      "retailAmount": "600",
+      "forPay": "600",
+      "orderDt": "2026-11-23T00:00:00Z",
+      "rrDate": "2026-12-04"
+    },
+    "expected": {
+      "kind": "return",
+      "net_units": -1,
+      "revenue_before_spp": "-800"
+    }
+  },
+  {
+    "name": "other_currency_same_price_units",
+    "row": {
+      "docTypeName": "Продажа",
+      "sellerOperName": "Продажа",
+      "quantity": 1,
+      "retailPriceWithDisc": "25.12345678901234567890123456789",
+      "retailAmount": "700",
+      "forPay": "600",
+      "currency": "BYN"
+    },
+    "expected": {
+      "kind": "sale",
+      "net_units": 1,
+      "revenue_before_spp": "25.12345678901234567890123456789"
+    }
+  },
+  {
+    "name": "expense_without_sku",
+    "row": {
+      "docTypeName": "",
+      "sellerOperName": "Хранение",
+      "quantity": 0,
+      "nmId": 0,
+      "retailPriceWithDisc": "0",
+      "paidStorage": "50"
+    },
+    "expected": {
+      "kind": "non_revenue",
+      "net_units": 0,
+      "revenue_before_spp": "0"
+    }
+  },
+  {
+    "name": "storno_is_not_sale",
+    "row": {
+      "docTypeName": "Продажа",
+      "sellerOperName": "Сторно продаж",
+      "quantity": 1,
+      "retailPriceWithDisc": "1000",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "unsupported",
+      "net_units": null,
+      "revenue_before_spp": null
+    }
+  },
+  {
+    "name": "unknown_document",
+    "row": {
+      "docTypeName": "Другой документ",
+      "sellerOperName": "Продажа",
+      "quantity": 1,
+      "retailPriceWithDisc": "1000",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "unsupported",
+      "net_units": null,
+      "revenue_before_spp": null
+    }
+  },
+  {
+    "name": "negative_return_price",
+    "row": {
+      "docTypeName": "Возврат",
+      "sellerOperName": "Возврат",
+      "quantity": 1,
+      "retailPriceWithDisc": "-800",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "invalid",
+      "net_units": -1,
+      "revenue_before_spp": null
+    }
+  },
+  {
+    "name": "quantity_is_not_multiplier",
+    "row": {
+      "docTypeName": "Продажа",
+      "sellerOperName": "Продажа",
+      "quantity": 2,
+      "retailPriceWithDisc": "1000",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "invalid",
+      "net_units": null,
+      "revenue_before_spp": null
+    }
+  },
+  {
+    "name": "non_trade_with_price",
+    "row": {
+      "docTypeName": "",
+      "sellerOperName": "Хранение",
+      "quantity": 0,
+      "retailPriceWithDisc": "1000",
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "unsupported",
+      "net_units": null,
+      "revenue_before_spp": null
+    }
+  },
+  {
+    "name": "no_price_fallback",
+    "row": {
+      "docTypeName": "Продажа",
+      "sellerOperName": "Продажа",
+      "quantity": 1,
+      "retailAmount": "700",
+      "forPay": "600"
+    },
+    "expected": {
+      "kind": "invalid",
+      "net_units": 1,
+      "revenue_before_spp": null
+    }
+  }
+]
