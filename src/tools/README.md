@@ -2,6 +2,8 @@
 
 Реестр в `registry.py` общий для PydanticAI и FastMCP. Сейчас зарегистрированы:
 `get_capabilities`, `list_skills`, `read_skill`, `search_memory`.
+При `WB_ENABLED=true` также зарегистрированы `get_wb_dataset`, `get_wb_saved_run`,
+`get_wb_summary`, `get_wb_product_breakdown`, `get_wb_metric_definition`.
 
 1. Реализуйте типизированную Python-функцию в отдельном модуле. Для I/O используйте
    `async def`; входы и выходы описывайте через аннотации и Pydantic-модели.
