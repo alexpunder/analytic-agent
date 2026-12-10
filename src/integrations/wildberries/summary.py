@@ -153,8 +153,8 @@ class WBWeeklySummaryService:
             ],
         )
 
-    async def _read(self, kind, run_id, period):
-        acc = WeekAccumulator(kind, period)
+    async def _read(self, kind, run_id, period, *, accumulator=None):
+        acc = accumulator if accumulator is not None else WeekAccumulator(kind, period)
         reference = SourceReference(
             kind=kind, run_id=run_id, status="unavailable", reason="missing_source"
         )

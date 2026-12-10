@@ -1,4 +1,4 @@
 name = "wb_summary"
 description = "Получение и проверка данных Wildberries для аналитической сводки"
-version = "3"
-required_tools = ["get_wb_dataset", "get_wb_saved_run"]
+version = "4"
+required_tools = ["get_wb_summary", "get_wb_product_breakdown", "get_wb_metric_definition", "get_wb_dataset", "get_wb_saved_run"]
