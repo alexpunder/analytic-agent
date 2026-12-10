@@ -1,6 +1,7 @@
 """Загрузка WB по запросу, сохранение страниц и агрегатов без вызова LLM."""
 
 import asyncio
+import json
 import threading
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -8,6 +9,7 @@ from uuid import uuid4
 from src.analytics.wb import WBAggregator
 from src.integrations.wildberries.client import WBClient, WBError
 from src.integrations.wildberries.config import WBSettings
+from src.integrations.wildberries.contracts import ASSETS
 from src.integrations.wildberries.models import WBDataset, WBRequest
 from src.integrations.wildberries.store import WBStore
 
@@ -46,6 +48,11 @@ class WBService:
             "boundaries": "обе даты включительно",
             "source": "WB API",
         }
+        if self.settings.mode == "mock":
+            # Снимок хранит область демо, чтобы пустую историю не принять за ноль.
+            parameters["mock_coverage"] = json.loads(
+                (ASSETS / "demo.json").read_text(encoding="utf-8")
+            )["period"]
         await self.store.start(run_id, self.settings.mode, parameters)
         aggregator = WBAggregator(query)
         if self.settings.mode == "mock":
