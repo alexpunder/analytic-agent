@@ -1,6 +1,7 @@
 """Страницы источника и результаты запусков WB в отдельной локальной SQLite."""
 
 import json
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -94,5 +95,29 @@ class WBStore:
                 "mode": row[4],
                 "note": "running после перезапуска может означать прерванный запуск",
             }
+        finally:
+            await connection.close()
+
+    async def iter_pages(self, run_id: str) -> AsyncIterator[tuple[int, str]]:
+        """Порционно прочитать страницы своего запуска без сети и загрузки всей истории.
+
+        Args:
+            run_id: ID сохранённого запуска в текущих owner_id/account_id.
+
+        Yields:
+            Пары (номер страницы, исходный JSON) по возрастанию номера.
+            Для чужого/несуществующего запуска страниц нет. Соединение чтения
+            закрывается при окончании или закрытии итератора; не вызывать сеть
+            во время обхода. Полноту и последовательность проверяет потребитель.
+        """
+        connection = await self._connect()
+        try:
+            async with connection.execute(
+                "SELECT p.page, p.body FROM wb_pages p JOIN wb_runs r ON r.id=p.run_id "
+                "WHERE r.id=? AND r.owner_id=? AND r.account_id=? ORDER BY p.page",
+                (run_id, self.owner_id, self.account_id),
+            ) as cursor:
+                async for number, body in cursor:
+                    yield number, body
         finally:
             await connection.close()
