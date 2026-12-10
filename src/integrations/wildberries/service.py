@@ -6,6 +6,7 @@ import threading
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from src.analytics.contracts import AnalysisPeriod
 from src.analytics.wb import WBAggregator
 from src.integrations.wildberries.client import WBClient, WBError
 from src.integrations.wildberries.config import WBSettings
@@ -53,6 +54,9 @@ class WBService:
             parameters["mock_coverage"] = json.loads(
                 (ASSETS / "demo.json").read_text(encoding="utf-8")
             )["period"]
+            result.mock_coverage = AnalysisPeriod.model_validate(
+                parameters["mock_coverage"]
+            )
         await self.store.start(run_id, self.settings.mode, parameters)
         aggregator = WBAggregator(query)
         if self.settings.mode == "mock":

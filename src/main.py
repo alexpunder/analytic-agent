@@ -61,6 +61,15 @@ def main() -> None:
         with st.chat_message(message["role"]):
             wb_results = message.get("wb_results", [])
             render_wb_warnings(wb_results)
+            if wb_results and not message.get("grounding"):
+                st.warning(
+                    "Архивный текст модели: проверка соответствия показателям к нему не применялась."
+                )
+            elif (message.get("grounding") or {}).get("status") in (
+                "grounded",
+                "source_based",
+            ):
+                st.caption("Данные и подписи показаны по результатам инструментов.")
             if message["content"]:
                 st.markdown(message["content"])
             if message.get("failed"):
@@ -148,6 +157,15 @@ def main() -> None:
                         "content": response,
                         "limited": status.finish_reason == "length",
                         "wb_results": collect_wb_results(history[history_start:]),
+                        "grounding": {
+                            "policy": status.grounding_policy,
+                            "status": status.grounding_status,
+                            "fact_count": status.fact_count,
+                            "model_finish_reason": status.model_finish_reason,
+                        }
+                        if status.grounding_policy
+                        else None,
+                        "model_draft": status.model_draft,
                     }
                 )
                 st.session_state.model_history = history
