@@ -528,15 +528,20 @@ mock → live не реализуются; существующий запуск
 
 ### Рассмотренные инструменты и навыки
 
+11.12.2026 повторно просмотрена публичная документация кандидатов. План 1С —
+[ONEC_PLAN.md](ONEC_PLAN.md); интеграционная ветка `feature/add-1c-tools`.
+Первый сценарий — недельная аналитика розницы. Выбор коннектора предварительный;
+установка и совместимость с УНФ компании пока не проверены.
+
 | Проект | Назначение и результат рассмотрения | Статус |
 | --- | --- | --- |
 | [theYahia/wildberries-mcp](https://github.com/theYahia/wildberries-mcp) | TypeScript, stdio/Streamable HTTP. В изученной версии `get_orders` относится к FBS, финансовые методы используют старый `/api/v5/supplier/reportDetailByPeriod`. В клиенте нет отдельного повтора 429; пагинацию и лимиты требуется проверять. | Не использован |
 | [Untru/1c-mcp](https://github.com/Untru/1c-mcp) | Каталог проектов, а не готовый MCP-сервер. | Справочный каталог |
-| [ROCTUP/1c-mcp-toolkit](https://github.com/ROCTUP/1c-mcp-toolkit) | MCP/REST, `get_metadata`, `execute_query`; навыки [composing-1c-queries](https://github.com/ROCTUP/1c-mcp-toolkit/tree/main/skills/composing-1c-queries) и [calling-1c-rest-api-via-curl](https://github.com/ROCTUP/1c-mcp-toolkit/tree/main/skills/calling-1c-rest-api-via-curl). Предложен первым кандидатом для прототипа чтения 1С. | Не подключён, совместимость с базой компании не проверена |
+| [ROCTUP/1c-mcp-toolkit](https://github.com/ROCTUP/1c-mcp-toolkit) | Основной кандидат: MCP/REST, `get_metadata`, `execute_query`; навыки [composing-1c-queries](https://github.com/ROCTUP/1c-mcp-toolkit/tree/main/skills/composing-1c-queries) и [calling-1c-rest-api-via-curl](https://github.com/ROCTUP/1c-mcp-toolkit/tree/main/skills/calling-1c-rest-api-via-curl). Есть встроенный режим обработки и Python-прокси с long polling. Также предоставляет `execute_code`: аналитическому агенту его не передавать. Репозиторий указывает GPL-3.0; лицензию выбранных файлов проверить до переноса кода/навыков. | Предварительный выбор для ONEC-001, не подключён; совместимость и границы отключения опасных команд требуют проверки |
 | [vladimir-kharin/1c_mcp](https://github.com/vladimir-kharin/1c_mcp) | Альтернативная основа расширения для доступа к 1С. | Не подключён, выбор не утверждён |
 | [fserg/1c-llm-requests](https://github.com/fserg/1c-llm-requests) | Расширение с HTTP-сервисом запросов и навыком, ответы в TSV. В README показана демобаза УНФ; это не подтверждает совместимость с нашей базой. | Не подключён |
 | [gybson63/1c-oData-skill](https://github.com/gybson63/1c-oData-skill) | Навыки OData, изучения метаданных и аналитика. Требуется настройка публикации/доступа; весь бот и его мультиагентная архитектура для MVP не нужны. | Не использован |
-| [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) | Преимущественно разработка конфигураций 1С; не является обязательным слоем для чтения продаж. | Не использован |
+| [Nikolay-Shirokov/cc-1c-skills](https://github.com/Nikolay-Shirokov/cc-1c-skills) | Преимущественно разработка конфигураций, расширений, обработок и отчётов 1С; доступны варианты скриптов PowerShell/Python. Может помочь разработчику при необходимой доработке, но не заменяет подключение к базе и бизнес-методику. Не устанавливать весь набор как инструменты аналитического агента. | Не использован; вспомогательный кандидат при необходимости доработок 1С |
 
 ### Спецификации Wildberries
 
