@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from src.core.config import AppSettings
+from src.integrations.wildberries.config import WBSettings
 from src.memory.store import MemoryStore
 from src.skills.catalog import SkillCatalog
 from src.storage.sqlite import SQLiteDatabase
@@ -25,4 +26,9 @@ def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
         settings.owner_id,
     )
     skills = SkillCatalog(settings.resolve_path(settings.skills_dir))
-    return AgentRuntime(settings, memory, skills, build_tools(memory, skills))
+    return AgentRuntime(
+        settings,
+        memory,
+        skills,
+        build_tools(memory, skills, WBSettings(), settings.owner_id),
+    )

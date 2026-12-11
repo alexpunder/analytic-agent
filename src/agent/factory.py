@@ -3,6 +3,7 @@
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
+from src.agent.presentation import PRESENTATION_INSTRUCTIONS
 from src.agent.runtime import AgentRuntime
 
 SYSTEM_INSTRUCTIONS = """
@@ -30,7 +31,7 @@ def build_agent(
 ) -> Agent:
     return Agent(
         model,
-        instructions=SYSTEM_INSTRUCTIONS,
+        instructions=f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}",
         tools=runtime.tools.agent_tools(),
         retries=0,
         model_settings={

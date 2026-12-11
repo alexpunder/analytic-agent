@@ -4,13 +4,20 @@ from typing import Annotated
 
 from pydantic import Field
 
+from src.integrations.wildberries.config import WBSettings
 from src.memory.models import StoredFact
 from src.memory.store import MemoryStore
 from src.skills.catalog import SkillCatalog, SkillContent, SkillInfo
 from src.tools.registry import ToolRegistry
+from src.tools.wildberries import register_wb_tools
 
 
-def build_tools(memory: MemoryStore, skills: SkillCatalog) -> ToolRegistry:
+def build_tools(
+    memory: MemoryStore,
+    skills: SkillCatalog,
+    wb_settings: WBSettings | None = None,
+    owner_id: str = "local",
+) -> ToolRegistry:
     registry = ToolRegistry()
 
     def list_skills() -> list[SkillInfo]:
@@ -46,4 +53,6 @@ def build_tools(memory: MemoryStore, skills: SkillCatalog) -> ToolRegistry:
 
     for function in (list_skills, read_skill, search_memory, get_capabilities):
         registry.register(function)
+    if wb_settings is not None and wb_settings.enabled:
+        register_wb_tools(registry, wb_settings, owner_id)
     return registry

@@ -2,10 +2,14 @@
 
 Реестр в `registry.py` общий для PydanticAI и FastMCP. Сейчас зарегистрированы:
 `get_capabilities`, `list_skills`, `read_skill`, `search_memory`.
+При `WB_ENABLED=true` также зарегистрированы `get_wb_dataset`, `get_wb_saved_run`,
+`get_wb_summary`, `get_wb_product_breakdown`, `get_wb_metric_definition`.
 
 1. Реализуйте типизированную Python-функцию в отдельном модуле. Для I/O используйте
    `async def`; входы и выходы описывайте через аннотации и Pydantic-модели.
-2. Функция должна иметь понятный docstring с назначением и параметрами.
+2. Функция должна иметь самостоятельный Google-style docstring по правилам
+   [AGENTS.md](../../AGENTS.md#docstring-функций-и-контракты-инструментов):
+   когда вызывать, аргументы, результат, ограничения и значимые ошибки.
 3. Получение данных поручите адаптеру из `src/integrations`, вычисления —
    сервису/функции из `src/analytics`. Не импортируйте UI.
 4. Добавьте явную регистрацию в `build_tools` из `builtin.py`. Получайте нужные

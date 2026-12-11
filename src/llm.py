@@ -7,19 +7,34 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field, HttpUrl, SecretStr
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai import capture_run_messages
+from pydantic_ai.exceptions import OutputTokenLimitExceeded
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.agent.factory import build_agent
 from src.agent.runtime import create_runtime
+from src.analytics.wb_grounding import (
+    build_wb_answer,
+    has_wb_context,
+    is_wb_data_request,
+    tool_pairs_complete,
+    wb_parts,
+    with_grounded_response,
+)
 from src.memory.context import recent_turns
 
 
 @dataclass
 class ReplyStatus:
     finish_reason: str | None = None
+    model_finish_reason: str | None = None
+    grounding_policy: str | None = None
+    grounding_status: str | None = None
+    fact_count: int = 0
+    model_draft: str | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -51,7 +66,29 @@ async def stream_reply(
     *,
     status: ReplyStatus | None = None,
 ) -> AsyncIterator[str]:
-    """Сохранить полученный ответ, включая текст, остановленный лимитом токенов."""
+    """Выдать обычный поток либо WB-представление с привязкой к инструментам.
+
+    Args:
+        prompt: Новый вопрос пользователя.
+        history: Полная история; изменяется только после успешного ответа.
+            Окно для модели ограничено целыми ходами, исходная история не обрезается.
+        settings: Настройки совместимого API локальной модели и лимитов.
+        status: При передаче получает причину завершения, версию WB-политики
+            и исходный черновик. Вызывающий код сохраняет аудит отдельно от
+            показанного пользователю текста; здесь нет записи в SQLite.
+
+    Yields:
+        Текстовые дельты обычного чата. При WB-возвратах, явном WB-запросе или
+        маркере проверенного WB-диалога — одно представление после завершения
+        модели; её неподтверждённый текст в поток не попадает. В историю добавляются
+        показанный ответ и все пары инструментов. После лимита без текста модель
+        может быть заменена представлением уже полученных завершённых WB-фактов.
+
+    Raises:
+        ValueError: Модель не вернула текст обычного ответа.
+        OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
+        Exception: Ошибка модели/инструмента; неполная история не публикуется.
+    """
     provider = OpenAIProvider(
         base_url=settings.api_url,
         api_key=settings.api_key.get_secret_value(),
@@ -66,21 +103,68 @@ async def stream_reply(
             timeout_seconds=settings.timeout_seconds,
         )
 
-        async with agent.run_stream(
-            prompt,
-            message_history=recent_turns(history, runtime.settings.history_turns),
-            timeout=settings.timeout_seconds,
-        ) as result:
-            received_text = False
-            async for chunk in result.stream_text(delta=True):
-                if chunk:
-                    received_text = received_text or bool(chunk.strip())
-                    yield chunk
-            if not received_text:
-                raise ValueError("Модель не вернула текст ответа")
-            finish_reason = result.response.finish_reason
-            # Ограничиваем контекст модели, но сохраняем всю историю диалога.
-            completed_history = [*history, *result.new_messages()]
+        context = recent_turns(history, runtime.settings.history_turns)
+        prior_wb = has_wb_context(context)
+        requested_wb = is_wb_data_request(prompt)
+        guarded = prior_wb or requested_wb
+        chunks = []
+        with capture_run_messages() as captured:
+            try:
+                async with agent.run_stream(
+                    prompt,
+                    message_history=context,
+                    timeout=settings.timeout_seconds,
+                ) as result:
+                    guarded = guarded or bool(wb_parts(result.new_messages()))
+                    async for chunk in result.stream_text(delta=True):
+                        if chunk:
+                            chunks.append(chunk)
+                            if not guarded:
+                                yield chunk
+                    new_messages = list(result.new_messages())
+                    finish_reason = result.response.finish_reason
+            except OutputTokenLimitExceeded:
+                # После успешного инструмента есть факты даже без текста модели.
+                # Восстанавливаем только законченные пары, не незавершённые вызовы.
+                new_messages = list(captured[len(context) :])
+                if not wb_parts(new_messages) or not tool_pairs_complete(new_messages):
+                    raise
+                guarded, finish_reason = True, "length"
+        draft = "".join(chunks)
+        if guarded:
+            answer = build_wb_answer(
+                new_messages,
+                prior_wb_context=prior_wb,
+                prompt=prompt,
+                require_confirmation=requested_wb,
+                wb_available=bool(
+                    set(runtime.tools.names) & {"get_wb_dataset", "get_wb_summary"}
+                ),
+            )
+            if answer is None:
+                raise ValueError("Нет проверяемого результата WB")
+            raw_response_text = (
+                "\n".join(
+                    p.content
+                    for message in new_messages
+                    for p in message.parts
+                    if isinstance(message, ModelResponse) and isinstance(p, TextPart)
+                )
+                or draft
+            )
+            new_messages = with_grounded_response(new_messages, answer.text)
+            if status is not None:
+                status.model_finish_reason = finish_reason
+                status.grounding_policy = answer.policy_version
+                status.grounding_status = answer.status
+                status.fact_count = answer.fact_count
+                status.model_draft = raw_response_text
+            finish_reason = "stop"  # Полный ответ приложения, не черновик модели.
+            yield answer.text
+        elif not draft.strip():
+            raise ValueError("Модель не вернула текст ответа")
+        # Окно модели не подменяет полную историю; пары инструментов сохранены.
+        completed_history = [*history, *new_messages]
     history[:] = completed_history
 
     if status is not None:

@@ -1,0 +1,3386 @@
+{
+  "openapi": "3.0.1",
+  "retrieved_on": "2026-12-09",
+  "sources": [
+    {
+      "url": "https://dev.wildberries.ru/api/swagger/yaml/ru/13-finances.yaml",
+      "sha256": "7787d33f01b297f949b357847f2014e396f490ef68f0a5115cf3f858bbf7dc28",
+      "snapshot": "openapi/13-finances.yaml"
+    },
+    {
+      "url": "https://dev.wildberries.ru/api/swagger/yaml/ru/12-reports.yaml",
+      "sha256": "8af947e163cedb27eacc081d3c4a7186eb22f8415cf7cb8ce8d0e12c611be004",
+      "snapshot": "openapi/12-reports.yaml"
+    }
+  ],
+  "endpoints": {
+    "finance": {
+      "host": "finance-api.wildberries.ru",
+      "method": "POST",
+      "path": "/api/finance/v1/sales-reports/detailed",
+      "request": {
+        "type": "object",
+        "required": [
+          "dateFrom",
+          "dateTo"
+        ],
+        "properties": {
+          "dateFrom": {
+            "type": "string"
+          },
+          "dateTo": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100000,
+            "default": 100000
+          },
+          "rrdId": {
+            "type": "integer",
+            "default": 0
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "default": "weekly"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "reportId",
+            "dateFrom",
+            "dateTo",
+            "createDate",
+            "currency",
+            "reportType",
+            "rrdId",
+            "giId",
+            "dlvPrc",
+            "fixTariffDateFrom",
+            "fixTariffDateTo",
+            "subjectName",
+            "nmId",
+            "brandName",
+            "vendorCode",
+            "title",
+            "techSize",
+            "sku",
+            "docTypeName",
+            "quantity",
+            "retailPrice",
+            "retailAmount",
+            "salePercent",
+            "commissionPercent",
+            "officeName",
+            "sellerOperName",
+            "orderDt",
+            "saleDt",
+            "rrDate",
+            "shkId",
+            "retailPriceWithDisc",
+            "deliveryAmount",
+            "returnAmount",
+            "deliveryService",
+            "giBoxTypeName",
+            "productDiscountForReport",
+            "sellerPromo",
+            "spp",
+            "kvwBase",
+            "kvw",
+            "supRatingUp",
+            "isKgvpV2",
+            "ppvzSalesCommission",
+            "forPay",
+            "ppvzReward",
+            "acquiringFee",
+            "acquiringPercent",
+            "paymentProcessing",
+            "acquiringBank",
+            "vw",
+            "vwNds",
+            "ppvzOfficeName",
+            "ppvzOfficeId",
+            "ppvzSupplierName",
+            "ppvzSupplierInn",
+            "declarationNumber",
+            "stickerId",
+            "country",
+            "srvDbs",
+            "penalty",
+            "additionalPayment",
+            "rebillLogisticCost",
+            "paidStorage",
+            "deduction",
+            "paidAcceptance",
+            "orderId",
+            "isB2b",
+            "trbxId",
+            "installmentCofinancingAmount",
+            "wibesDiscountPercent",
+            "cashbackAmount",
+            "cashbackDiscount",
+            "cashbackCommissionChange",
+            "paymentSchedule",
+            "deliveryMethod",
+            "sellerPromoId",
+            "sellerPromoDiscount",
+            "loyaltyId",
+            "loyaltyDiscount",
+            "uuidPromocode",
+            "salePricePromocodeDiscountPrc",
+            "articleSubstitution",
+            "salePriceAffiliatedDiscountPrc",
+            "salePriceWholesaleDiscountPrc",
+            "b2bCustomerTin",
+            "paidWithSocialCertificate",
+            "warehouseLogisticsCoeff",
+            "buyerTaxRegistrationReasonCode",
+            "utdUcdNumber",
+            "utdUcdDate",
+            "orderUid",
+            "srid"
+          ],
+          "properties": {
+            "reportId": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "dateFrom": {
+              "type": "string",
+              "format": "date"
+            },
+            "dateTo": {
+              "type": "string",
+              "format": "date"
+            },
+            "createDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "reportType": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "rrdId": {
+              "type": "integer"
+            },
+            "giId": {
+              "type": "integer"
+            },
+            "dlvPrc": {
+              "type": "number"
+            },
+            "fixTariffDateFrom": {
+              "type": "string",
+              "format": "date"
+            },
+            "fixTariffDateTo": {
+              "type": "string",
+              "format": "date"
+            },
+            "subjectName": {
+              "type": "string"
+            },
+            "nmId": {
+              "type": "integer"
+            },
+            "brandName": {
+              "type": "string"
+            },
+            "vendorCode": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "techSize": {
+              "type": "string"
+            },
+            "sku": {
+              "type": "string"
+            },
+            "docTypeName": {
+              "type": "string"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "retailPrice": {
+              "type": "string"
+            },
+            "retailAmount": {
+              "type": "string"
+            },
+            "salePercent": {
+              "type": "integer"
+            },
+            "commissionPercent": {
+              "type": "number"
+            },
+            "officeName": {
+              "type": "string"
+            },
+            "sellerOperName": {
+              "type": "string"
+            },
+            "orderDt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "saleDt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rrDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "shkId": {
+              "type": "integer"
+            },
+            "retailPriceWithDisc": {
+              "type": "string"
+            },
+            "deliveryAmount": {
+              "type": "integer"
+            },
+            "returnAmount": {
+              "type": "integer"
+            },
+            "deliveryService": {
+              "type": "string"
+            },
+            "giBoxTypeName": {
+              "type": "string"
+            },
+            "productDiscountForReport": {
+              "type": "number"
+            },
+            "sellerPromo": {
+              "type": "number"
+            },
+            "spp": {
+              "type": "number"
+            },
+            "kvwBase": {
+              "type": "number"
+            },
+            "kvw": {
+              "type": "number"
+            },
+            "supRatingUp": {
+              "type": "number"
+            },
+            "isKgvpV2": {
+              "type": "number"
+            },
+            "ppvzSalesCommission": {
+              "type": "string"
+            },
+            "forPay": {
+              "type": "string"
+            },
+            "ppvzReward": {
+              "type": "string"
+            },
+            "acquiringFee": {
+              "type": "string"
+            },
+            "acquiringPercent": {
+              "type": "number"
+            },
+            "paymentProcessing": {
+              "type": "string"
+            },
+            "acquiringBank": {
+              "type": "string"
+            },
+            "vw": {
+              "type": "string"
+            },
+            "vwNds": {
+              "type": "string"
+            },
+            "ppvzOfficeName": {
+              "type": "string"
+            },
+            "ppvzOfficeId": {
+              "type": "integer"
+            },
+            "ppvzSupplierName": {
+              "type": "string"
+            },
+            "ppvzSupplierInn": {
+              "type": "string"
+            },
+            "declarationNumber": {
+              "type": "string"
+            },
+            "bonusTypeName": {
+              "type": "string"
+            },
+            "stickerId": {
+              "type": "string"
+            },
+            "country": {
+              "type": "string"
+            },
+            "srvDbs": {
+              "type": "boolean"
+            },
+            "penalty": {
+              "type": "string"
+            },
+            "additionalPayment": {
+              "type": "string"
+            },
+            "rebillLogisticCost": {
+              "type": "string"
+            },
+            "rebillLogisticOrg": {
+              "type": "string"
+            },
+            "paidStorage": {
+              "type": "string"
+            },
+            "deduction": {
+              "type": "string"
+            },
+            "paidAcceptance": {
+              "type": "string"
+            },
+            "orderId": {
+              "type": "integer"
+            },
+            "kiz": {
+              "type": "string"
+            },
+            "isB2b": {
+              "type": "boolean"
+            },
+            "trbxId": {
+              "type": "string"
+            },
+            "installmentCofinancingAmount": {
+              "type": "string"
+            },
+            "wibesDiscountPercent": {
+              "type": "number"
+            },
+            "cashbackAmount": {
+              "type": "string"
+            },
+            "cashbackDiscount": {
+              "type": "string"
+            },
+            "cashbackCommissionChange": {
+              "type": "string"
+            },
+            "paymentSchedule": {
+              "type": "string"
+            },
+            "deliveryMethod": {
+              "type": "string"
+            },
+            "sellerPromoId": {
+              "type": "integer"
+            },
+            "sellerPromoDiscount": {
+              "type": "number"
+            },
+            "loyaltyId": {
+              "type": "integer"
+            },
+            "loyaltyDiscount": {
+              "type": "number"
+            },
+            "uuidPromocode": {
+              "type": "string"
+            },
+            "salePricePromocodeDiscountPrc": {
+              "type": "number"
+            },
+            "articleSubstitution": {
+              "type": "string"
+            },
+            "salePriceAffiliatedDiscountPrc": {
+              "type": "number"
+            },
+            "agencyVat": {
+              "type": "number"
+            },
+            "salePriceWholesaleDiscountPrc": {
+              "type": "number"
+            },
+            "b2bCustomerTin": {
+              "type": "string"
+            },
+            "paidWithSocialCertificate": {
+              "type": "boolean"
+            },
+            "warehouseLogisticsCoeff": {
+              "type": "number"
+            },
+            "buyerTaxRegistrationReasonCode": {
+              "type": "string"
+            },
+            "utdUcdNumber": {
+              "type": "string"
+            },
+            "utdUcdDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "orderUid": {
+              "type": "string"
+            },
+            "srid": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "reportId",
+                    "dateFrom",
+                    "dateTo",
+                    "createDate",
+                    "currency",
+                    "reportType",
+                    "rrdId",
+                    "giId",
+                    "dlvPrc",
+                    "fixTariffDateFrom",
+                    "fixTariffDateTo",
+                    "subjectName",
+                    "nmId",
+                    "brandName",
+                    "vendorCode",
+                    "title",
+                    "techSize",
+                    "sku",
+                    "docTypeName",
+                    "quantity",
+                    "retailPrice",
+                    "retailAmount",
+                    "salePercent",
+                    "commissionPercent",
+                    "officeName",
+                    "sellerOperName",
+                    "orderDt",
+                    "saleDt",
+                    "rrDate",
+                    "shkId",
+                    "retailPriceWithDisc",
+                    "deliveryAmount",
+                    "returnAmount",
+                    "deliveryService",
+                    "giBoxTypeName",
+                    "productDiscountForReport",
+                    "sellerPromo",
+                    "spp",
+                    "kvwBase",
+                    "kvw",
+                    "supRatingUp",
+                    "isKgvpV2",
+                    "ppvzSalesCommission",
+                    "forPay",
+                    "ppvzReward",
+                    "acquiringFee",
+                    "acquiringPercent",
+                    "paymentProcessing",
+                    "acquiringBank",
+                    "vw",
+                    "vwNds",
+                    "ppvzOfficeName",
+                    "ppvzOfficeId",
+                    "ppvzSupplierName",
+                    "ppvzSupplierInn",
+                    "declarationNumber",
+                    "stickerId",
+                    "country",
+                    "srvDbs",
+                    "penalty",
+                    "additionalPayment",
+                    "rebillLogisticCost",
+                    "paidStorage",
+                    "deduction",
+                    "paidAcceptance",
+                    "orderId",
+                    "isB2b",
+                    "trbxId",
+                    "installmentCofinancingAmount",
+                    "wibesDiscountPercent",
+                    "cashbackAmount",
+                    "cashbackDiscount",
+                    "cashbackCommissionChange",
+                    "paymentSchedule",
+                    "deliveryMethod",
+                    "sellerPromoId",
+                    "sellerPromoDiscount",
+                    "loyaltyId",
+                    "loyaltyDiscount",
+                    "uuidPromocode",
+                    "salePricePromocodeDiscountPrc",
+                    "articleSubstitution",
+                    "salePriceAffiliatedDiscountPrc",
+                    "salePriceWholesaleDiscountPrc",
+                    "b2bCustomerTin",
+                    "paidWithSocialCertificate",
+                    "warehouseLogisticsCoeff",
+                    "buyerTaxRegistrationReasonCode",
+                    "utdUcdNumber",
+                    "utdUcdDate",
+                    "orderUid",
+                    "srid"
+                  ],
+                  "properties": {
+                    "reportId": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "dateFrom": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "dateTo": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "createDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "reportType": {
+                      "type": "integer",
+                      "enum": [
+                        1,
+                        2
+                      ]
+                    },
+                    "rrdId": {
+                      "type": "integer"
+                    },
+                    "giId": {
+                      "type": "integer"
+                    },
+                    "dlvPrc": {
+                      "type": "number"
+                    },
+                    "fixTariffDateFrom": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "fixTariffDateTo": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "subjectName": {
+                      "type": "string"
+                    },
+                    "nmId": {
+                      "type": "integer"
+                    },
+                    "brandName": {
+                      "type": "string"
+                    },
+                    "vendorCode": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "techSize": {
+                      "type": "string"
+                    },
+                    "sku": {
+                      "type": "string"
+                    },
+                    "docTypeName": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "retailPrice": {
+                      "type": "string"
+                    },
+                    "retailAmount": {
+                      "type": "string"
+                    },
+                    "salePercent": {
+                      "type": "integer"
+                    },
+                    "commissionPercent": {
+                      "type": "number"
+                    },
+                    "officeName": {
+                      "type": "string"
+                    },
+                    "sellerOperName": {
+                      "type": "string"
+                    },
+                    "orderDt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "saleDt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "rrDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "shkId": {
+                      "type": "integer"
+                    },
+                    "retailPriceWithDisc": {
+                      "type": "string"
+                    },
+                    "deliveryAmount": {
+                      "type": "integer"
+                    },
+                    "returnAmount": {
+                      "type": "integer"
+                    },
+                    "deliveryService": {
+                      "type": "string"
+                    },
+                    "giBoxTypeName": {
+                      "type": "string"
+                    },
+                    "productDiscountForReport": {
+                      "type": "number"
+                    },
+                    "sellerPromo": {
+                      "type": "number"
+                    },
+                    "spp": {
+                      "type": "number"
+                    },
+                    "kvwBase": {
+                      "type": "number"
+                    },
+                    "kvw": {
+                      "type": "number"
+                    },
+                    "supRatingUp": {
+                      "type": "number"
+                    },
+                    "isKgvpV2": {
+                      "type": "number"
+                    },
+                    "ppvzSalesCommission": {
+                      "type": "string"
+                    },
+                    "forPay": {
+                      "type": "string"
+                    },
+                    "ppvzReward": {
+                      "type": "string"
+                    },
+                    "acquiringFee": {
+                      "type": "string"
+                    },
+                    "acquiringPercent": {
+                      "type": "number"
+                    },
+                    "paymentProcessing": {
+                      "type": "string"
+                    },
+                    "acquiringBank": {
+                      "type": "string"
+                    },
+                    "vw": {
+                      "type": "string"
+                    },
+                    "vwNds": {
+                      "type": "string"
+                    },
+                    "ppvzOfficeName": {
+                      "type": "string"
+                    },
+                    "ppvzOfficeId": {
+                      "type": "integer"
+                    },
+                    "ppvzSupplierName": {
+                      "type": "string"
+                    },
+                    "ppvzSupplierInn": {
+                      "type": "string"
+                    },
+                    "declarationNumber": {
+                      "type": "string"
+                    },
+                    "bonusTypeName": {
+                      "type": "string"
+                    },
+                    "stickerId": {
+                      "type": "string"
+                    },
+                    "country": {
+                      "type": "string"
+                    },
+                    "srvDbs": {
+                      "type": "boolean"
+                    },
+                    "penalty": {
+                      "type": "string"
+                    },
+                    "additionalPayment": {
+                      "type": "string"
+                    },
+                    "rebillLogisticCost": {
+                      "type": "string"
+                    },
+                    "rebillLogisticOrg": {
+                      "type": "string"
+                    },
+                    "paidStorage": {
+                      "type": "string"
+                    },
+                    "deduction": {
+                      "type": "string"
+                    },
+                    "paidAcceptance": {
+                      "type": "string"
+                    },
+                    "orderId": {
+                      "type": "integer"
+                    },
+                    "kiz": {
+                      "type": "string"
+                    },
+                    "isB2b": {
+                      "type": "boolean"
+                    },
+                    "trbxId": {
+                      "type": "string"
+                    },
+                    "installmentCofinancingAmount": {
+                      "type": "string"
+                    },
+                    "wibesDiscountPercent": {
+                      "type": "number"
+                    },
+                    "cashbackAmount": {
+                      "type": "string"
+                    },
+                    "cashbackDiscount": {
+                      "type": "string"
+                    },
+                    "cashbackCommissionChange": {
+                      "type": "string"
+                    },
+                    "paymentSchedule": {
+                      "type": "string"
+                    },
+                    "deliveryMethod": {
+                      "type": "string"
+                    },
+                    "sellerPromoId": {
+                      "type": "integer"
+                    },
+                    "sellerPromoDiscount": {
+                      "type": "number"
+                    },
+                    "loyaltyId": {
+                      "type": "integer"
+                    },
+                    "loyaltyDiscount": {
+                      "type": "number"
+                    },
+                    "uuidPromocode": {
+                      "type": "string"
+                    },
+                    "salePricePromocodeDiscountPrc": {
+                      "type": "number"
+                    },
+                    "articleSubstitution": {
+                      "type": "string"
+                    },
+                    "salePriceAffiliatedDiscountPrc": {
+                      "type": "number"
+                    },
+                    "agencyVat": {
+                      "type": "number"
+                    },
+                    "salePriceWholesaleDiscountPrc": {
+                      "type": "number"
+                    },
+                    "b2bCustomerTin": {
+                      "type": "string"
+                    },
+                    "paidWithSocialCertificate": {
+                      "type": "boolean"
+                    },
+                    "warehouseLogisticsCoeff": {
+                      "type": "number"
+                    },
+                    "buyerTaxRegistrationReasonCode": {
+                      "type": "string"
+                    },
+                    "utdUcdNumber": {
+                      "type": "string"
+                    },
+                    "utdUcdDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "orderUid": {
+                      "type": "string"
+                    },
+                    "srid": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "204": {},
+        "400": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "required": [
+                  "status",
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin"
+                ],
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "401": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "402": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "403": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "429": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "reports": {
+      "host": "finance-api.wildberries.ru",
+      "method": "POST",
+      "path": "/api/finance/v1/sales-reports/list",
+      "request": {
+        "type": "object",
+        "required": [
+          "dateFrom",
+          "dateTo"
+        ],
+        "properties": {
+          "dateFrom": {
+            "type": "string"
+          },
+          "dateTo": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 1000,
+            "default": 1000
+          },
+          "offset": {
+            "type": "integer",
+            "default": 0
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly"
+            ],
+            "default": "weekly"
+          }
+        }
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "reportId",
+            "sellerFinanceName",
+            "dateFrom",
+            "dateTo",
+            "createDate",
+            "currency",
+            "reportType",
+            "retailAmountSum",
+            "forPaySum",
+            "avgSalePercent",
+            "deliveryServiceSum",
+            "paidStorageSum",
+            "paidAcceptanceSum",
+            "deductionSum",
+            "penaltySum",
+            "additionalPaymentSum",
+            "cashbackAmountSum",
+            "cashbackDiscountSum",
+            "cashbackCommissionChangeSum",
+            "paymentSchedule",
+            "bankPaymentSum"
+          ],
+          "properties": {
+            "reportId": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "sellerFinanceName": {
+              "type": "string"
+            },
+            "dateFrom": {
+              "type": "string",
+              "format": "date"
+            },
+            "dateTo": {
+              "type": "string",
+              "format": "date"
+            },
+            "createDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "reportType": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "retailAmountSum": {
+              "type": "string"
+            },
+            "forPaySum": {
+              "type": "string"
+            },
+            "avgSalePercent": {
+              "type": "number"
+            },
+            "deliveryServiceSum": {
+              "type": "string"
+            },
+            "paidStorageSum": {
+              "type": "string"
+            },
+            "paidAcceptanceSum": {
+              "type": "string"
+            },
+            "deductionSum": {
+              "type": "string"
+            },
+            "penaltySum": {
+              "type": "string"
+            },
+            "additionalPaymentSum": {
+              "type": "string"
+            },
+            "cashbackAmountSum": {
+              "type": "string"
+            },
+            "cashbackDiscountSum": {
+              "type": "string"
+            },
+            "cashbackCommissionChangeSum": {
+              "type": "string"
+            },
+            "paymentSchedule": {
+              "type": "string"
+            },
+            "bankPaymentSum": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "reportId",
+                    "sellerFinanceName",
+                    "dateFrom",
+                    "dateTo",
+                    "createDate",
+                    "currency",
+                    "reportType",
+                    "retailAmountSum",
+                    "forPaySum",
+                    "avgSalePercent",
+                    "deliveryServiceSum",
+                    "paidStorageSum",
+                    "paidAcceptanceSum",
+                    "deductionSum",
+                    "penaltySum",
+                    "additionalPaymentSum",
+                    "cashbackAmountSum",
+                    "cashbackDiscountSum",
+                    "cashbackCommissionChangeSum",
+                    "paymentSchedule",
+                    "bankPaymentSum"
+                  ],
+                  "properties": {
+                    "reportId": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "sellerFinanceName": {
+                      "type": "string"
+                    },
+                    "dateFrom": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "dateTo": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "createDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "reportType": {
+                      "type": "integer",
+                      "enum": [
+                        1,
+                        2
+                      ]
+                    },
+                    "retailAmountSum": {
+                      "type": "string"
+                    },
+                    "forPaySum": {
+                      "type": "string"
+                    },
+                    "avgSalePercent": {
+                      "type": "number"
+                    },
+                    "deliveryServiceSum": {
+                      "type": "string"
+                    },
+                    "paidStorageSum": {
+                      "type": "string"
+                    },
+                    "paidAcceptanceSum": {
+                      "type": "string"
+                    },
+                    "deductionSum": {
+                      "type": "string"
+                    },
+                    "penaltySum": {
+                      "type": "string"
+                    },
+                    "additionalPaymentSum": {
+                      "type": "string"
+                    },
+                    "cashbackAmountSum": {
+                      "type": "string"
+                    },
+                    "cashbackDiscountSum": {
+                      "type": "string"
+                    },
+                    "cashbackCommissionChangeSum": {
+                      "type": "string"
+                    },
+                    "paymentSchedule": {
+                      "type": "string"
+                    },
+                    "bankPaymentSum": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "204": {},
+        "400": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "required": [
+                  "status",
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin"
+                ],
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "401": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "403": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin",
+                  "status",
+                  "statusText",
+                  "timestamp"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "429": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "report_details": {
+      "host": "finance-api.wildberries.ru",
+      "method": "POST",
+      "path": "/api/finance/v1/sales-reports/detailed/{reportId}",
+      "request": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "maximum": 100000,
+            "default": 100000
+          },
+          "rrdId": {
+            "type": "integer",
+            "default": 0
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "reportId",
+            "dateFrom",
+            "dateTo",
+            "createDate",
+            "currency",
+            "reportType",
+            "rrdId",
+            "giId",
+            "dlvPrc",
+            "fixTariffDateFrom",
+            "fixTariffDateTo",
+            "subjectName",
+            "nmId",
+            "brandName",
+            "vendorCode",
+            "title",
+            "techSize",
+            "sku",
+            "docTypeName",
+            "quantity",
+            "retailPrice",
+            "retailAmount",
+            "salePercent",
+            "commissionPercent",
+            "officeName",
+            "sellerOperName",
+            "orderDt",
+            "saleDt",
+            "rrDate",
+            "shkId",
+            "retailPriceWithDisc",
+            "deliveryAmount",
+            "returnAmount",
+            "deliveryService",
+            "giBoxTypeName",
+            "productDiscountForReport",
+            "sellerPromo",
+            "spp",
+            "kvwBase",
+            "kvw",
+            "supRatingUp",
+            "isKgvpV2",
+            "ppvzSalesCommission",
+            "forPay",
+            "ppvzReward",
+            "acquiringFee",
+            "acquiringPercent",
+            "paymentProcessing",
+            "acquiringBank",
+            "vw",
+            "vwNds",
+            "ppvzOfficeName",
+            "ppvzOfficeId",
+            "ppvzSupplierName",
+            "ppvzSupplierInn",
+            "declarationNumber",
+            "stickerId",
+            "country",
+            "srvDbs",
+            "penalty",
+            "additionalPayment",
+            "rebillLogisticCost",
+            "paidStorage",
+            "deduction",
+            "paidAcceptance",
+            "orderId",
+            "isB2b",
+            "trbxId",
+            "installmentCofinancingAmount",
+            "wibesDiscountPercent",
+            "cashbackAmount",
+            "cashbackDiscount",
+            "cashbackCommissionChange",
+            "paymentSchedule",
+            "deliveryMethod",
+            "sellerPromoId",
+            "sellerPromoDiscount",
+            "loyaltyId",
+            "loyaltyDiscount",
+            "uuidPromocode",
+            "salePricePromocodeDiscountPrc",
+            "articleSubstitution",
+            "salePriceAffiliatedDiscountPrc",
+            "salePriceWholesaleDiscountPrc",
+            "b2bCustomerTin",
+            "paidWithSocialCertificate",
+            "warehouseLogisticsCoeff",
+            "buyerTaxRegistrationReasonCode",
+            "utdUcdNumber",
+            "utdUcdDate",
+            "orderUid",
+            "srid"
+          ],
+          "properties": {
+            "reportId": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "dateFrom": {
+              "type": "string",
+              "format": "date"
+            },
+            "dateTo": {
+              "type": "string",
+              "format": "date"
+            },
+            "createDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "reportType": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            },
+            "rrdId": {
+              "type": "integer"
+            },
+            "giId": {
+              "type": "integer"
+            },
+            "dlvPrc": {
+              "type": "number"
+            },
+            "fixTariffDateFrom": {
+              "type": "string",
+              "format": "date"
+            },
+            "fixTariffDateTo": {
+              "type": "string",
+              "format": "date"
+            },
+            "subjectName": {
+              "type": "string"
+            },
+            "nmId": {
+              "type": "integer"
+            },
+            "brandName": {
+              "type": "string"
+            },
+            "vendorCode": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "techSize": {
+              "type": "string"
+            },
+            "sku": {
+              "type": "string"
+            },
+            "docTypeName": {
+              "type": "string"
+            },
+            "quantity": {
+              "type": "integer"
+            },
+            "retailPrice": {
+              "type": "string"
+            },
+            "retailAmount": {
+              "type": "string"
+            },
+            "salePercent": {
+              "type": "integer"
+            },
+            "commissionPercent": {
+              "type": "number"
+            },
+            "officeName": {
+              "type": "string"
+            },
+            "sellerOperName": {
+              "type": "string"
+            },
+            "orderDt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "saleDt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rrDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "shkId": {
+              "type": "integer"
+            },
+            "retailPriceWithDisc": {
+              "type": "string"
+            },
+            "deliveryAmount": {
+              "type": "integer"
+            },
+            "returnAmount": {
+              "type": "integer"
+            },
+            "deliveryService": {
+              "type": "string"
+            },
+            "giBoxTypeName": {
+              "type": "string"
+            },
+            "productDiscountForReport": {
+              "type": "number"
+            },
+            "sellerPromo": {
+              "type": "number"
+            },
+            "spp": {
+              "type": "number"
+            },
+            "kvwBase": {
+              "type": "number"
+            },
+            "kvw": {
+              "type": "number"
+            },
+            "supRatingUp": {
+              "type": "number"
+            },
+            "isKgvpV2": {
+              "type": "number"
+            },
+            "ppvzSalesCommission": {
+              "type": "string"
+            },
+            "forPay": {
+              "type": "string"
+            },
+            "ppvzReward": {
+              "type": "string"
+            },
+            "acquiringFee": {
+              "type": "string"
+            },
+            "acquiringPercent": {
+              "type": "number"
+            },
+            "paymentProcessing": {
+              "type": "string"
+            },
+            "acquiringBank": {
+              "type": "string"
+            },
+            "vw": {
+              "type": "string"
+            },
+            "vwNds": {
+              "type": "string"
+            },
+            "ppvzOfficeName": {
+              "type": "string"
+            },
+            "ppvzOfficeId": {
+              "type": "integer"
+            },
+            "ppvzSupplierName": {
+              "type": "string"
+            },
+            "ppvzSupplierInn": {
+              "type": "string"
+            },
+            "declarationNumber": {
+              "type": "string"
+            },
+            "bonusTypeName": {
+              "type": "string"
+            },
+            "stickerId": {
+              "type": "string"
+            },
+            "country": {
+              "type": "string"
+            },
+            "srvDbs": {
+              "type": "boolean"
+            },
+            "penalty": {
+              "type": "string"
+            },
+            "additionalPayment": {
+              "type": "string"
+            },
+            "rebillLogisticCost": {
+              "type": "string"
+            },
+            "rebillLogisticOrg": {
+              "type": "string"
+            },
+            "paidStorage": {
+              "type": "string"
+            },
+            "deduction": {
+              "type": "string"
+            },
+            "paidAcceptance": {
+              "type": "string"
+            },
+            "orderId": {
+              "type": "integer"
+            },
+            "kiz": {
+              "type": "string"
+            },
+            "isB2b": {
+              "type": "boolean"
+            },
+            "trbxId": {
+              "type": "string"
+            },
+            "installmentCofinancingAmount": {
+              "type": "string"
+            },
+            "wibesDiscountPercent": {
+              "type": "number"
+            },
+            "cashbackAmount": {
+              "type": "string"
+            },
+            "cashbackDiscount": {
+              "type": "string"
+            },
+            "cashbackCommissionChange": {
+              "type": "string"
+            },
+            "paymentSchedule": {
+              "type": "string"
+            },
+            "deliveryMethod": {
+              "type": "string"
+            },
+            "sellerPromoId": {
+              "type": "integer"
+            },
+            "sellerPromoDiscount": {
+              "type": "number"
+            },
+            "loyaltyId": {
+              "type": "integer"
+            },
+            "loyaltyDiscount": {
+              "type": "number"
+            },
+            "uuidPromocode": {
+              "type": "string"
+            },
+            "salePricePromocodeDiscountPrc": {
+              "type": "number"
+            },
+            "articleSubstitution": {
+              "type": "string"
+            },
+            "salePriceAffiliatedDiscountPrc": {
+              "type": "number"
+            },
+            "agencyVat": {
+              "type": "number"
+            },
+            "salePriceWholesaleDiscountPrc": {
+              "type": "number"
+            },
+            "b2bCustomerTin": {
+              "type": "string"
+            },
+            "paidWithSocialCertificate": {
+              "type": "boolean"
+            },
+            "warehouseLogisticsCoeff": {
+              "type": "number"
+            },
+            "buyerTaxRegistrationReasonCode": {
+              "type": "string"
+            },
+            "utdUcdNumber": {
+              "type": "string"
+            },
+            "utdUcdDate": {
+              "type": "string",
+              "format": "date"
+            },
+            "orderUid": {
+              "type": "string"
+            },
+            "srid": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "reportId",
+                    "dateFrom",
+                    "dateTo",
+                    "createDate",
+                    "currency",
+                    "reportType",
+                    "rrdId",
+                    "giId",
+                    "dlvPrc",
+                    "fixTariffDateFrom",
+                    "fixTariffDateTo",
+                    "subjectName",
+                    "nmId",
+                    "brandName",
+                    "vendorCode",
+                    "title",
+                    "techSize",
+                    "sku",
+                    "docTypeName",
+                    "quantity",
+                    "retailPrice",
+                    "retailAmount",
+                    "salePercent",
+                    "commissionPercent",
+                    "officeName",
+                    "sellerOperName",
+                    "orderDt",
+                    "saleDt",
+                    "rrDate",
+                    "shkId",
+                    "retailPriceWithDisc",
+                    "deliveryAmount",
+                    "returnAmount",
+                    "deliveryService",
+                    "giBoxTypeName",
+                    "productDiscountForReport",
+                    "sellerPromo",
+                    "spp",
+                    "kvwBase",
+                    "kvw",
+                    "supRatingUp",
+                    "isKgvpV2",
+                    "ppvzSalesCommission",
+                    "forPay",
+                    "ppvzReward",
+                    "acquiringFee",
+                    "acquiringPercent",
+                    "paymentProcessing",
+                    "acquiringBank",
+                    "vw",
+                    "vwNds",
+                    "ppvzOfficeName",
+                    "ppvzOfficeId",
+                    "ppvzSupplierName",
+                    "ppvzSupplierInn",
+                    "declarationNumber",
+                    "stickerId",
+                    "country",
+                    "srvDbs",
+                    "penalty",
+                    "additionalPayment",
+                    "rebillLogisticCost",
+                    "paidStorage",
+                    "deduction",
+                    "paidAcceptance",
+                    "orderId",
+                    "isB2b",
+                    "trbxId",
+                    "installmentCofinancingAmount",
+                    "wibesDiscountPercent",
+                    "cashbackAmount",
+                    "cashbackDiscount",
+                    "cashbackCommissionChange",
+                    "paymentSchedule",
+                    "deliveryMethod",
+                    "sellerPromoId",
+                    "sellerPromoDiscount",
+                    "loyaltyId",
+                    "loyaltyDiscount",
+                    "uuidPromocode",
+                    "salePricePromocodeDiscountPrc",
+                    "articleSubstitution",
+                    "salePriceAffiliatedDiscountPrc",
+                    "salePriceWholesaleDiscountPrc",
+                    "b2bCustomerTin",
+                    "paidWithSocialCertificate",
+                    "warehouseLogisticsCoeff",
+                    "buyerTaxRegistrationReasonCode",
+                    "utdUcdNumber",
+                    "utdUcdDate",
+                    "orderUid",
+                    "srid"
+                  ],
+                  "properties": {
+                    "reportId": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "dateFrom": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "dateTo": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "createDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "reportType": {
+                      "type": "integer",
+                      "enum": [
+                        1,
+                        2
+                      ]
+                    },
+                    "rrdId": {
+                      "type": "integer"
+                    },
+                    "giId": {
+                      "type": "integer"
+                    },
+                    "dlvPrc": {
+                      "type": "number"
+                    },
+                    "fixTariffDateFrom": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "fixTariffDateTo": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "subjectName": {
+                      "type": "string"
+                    },
+                    "nmId": {
+                      "type": "integer"
+                    },
+                    "brandName": {
+                      "type": "string"
+                    },
+                    "vendorCode": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "techSize": {
+                      "type": "string"
+                    },
+                    "sku": {
+                      "type": "string"
+                    },
+                    "docTypeName": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "retailPrice": {
+                      "type": "string"
+                    },
+                    "retailAmount": {
+                      "type": "string"
+                    },
+                    "salePercent": {
+                      "type": "integer"
+                    },
+                    "commissionPercent": {
+                      "type": "number"
+                    },
+                    "officeName": {
+                      "type": "string"
+                    },
+                    "sellerOperName": {
+                      "type": "string"
+                    },
+                    "orderDt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "saleDt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "rrDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "shkId": {
+                      "type": "integer"
+                    },
+                    "retailPriceWithDisc": {
+                      "type": "string"
+                    },
+                    "deliveryAmount": {
+                      "type": "integer"
+                    },
+                    "returnAmount": {
+                      "type": "integer"
+                    },
+                    "deliveryService": {
+                      "type": "string"
+                    },
+                    "giBoxTypeName": {
+                      "type": "string"
+                    },
+                    "productDiscountForReport": {
+                      "type": "number"
+                    },
+                    "sellerPromo": {
+                      "type": "number"
+                    },
+                    "spp": {
+                      "type": "number"
+                    },
+                    "kvwBase": {
+                      "type": "number"
+                    },
+                    "kvw": {
+                      "type": "number"
+                    },
+                    "supRatingUp": {
+                      "type": "number"
+                    },
+                    "isKgvpV2": {
+                      "type": "number"
+                    },
+                    "ppvzSalesCommission": {
+                      "type": "string"
+                    },
+                    "forPay": {
+                      "type": "string"
+                    },
+                    "ppvzReward": {
+                      "type": "string"
+                    },
+                    "acquiringFee": {
+                      "type": "string"
+                    },
+                    "acquiringPercent": {
+                      "type": "number"
+                    },
+                    "paymentProcessing": {
+                      "type": "string"
+                    },
+                    "acquiringBank": {
+                      "type": "string"
+                    },
+                    "vw": {
+                      "type": "string"
+                    },
+                    "vwNds": {
+                      "type": "string"
+                    },
+                    "ppvzOfficeName": {
+                      "type": "string"
+                    },
+                    "ppvzOfficeId": {
+                      "type": "integer"
+                    },
+                    "ppvzSupplierName": {
+                      "type": "string"
+                    },
+                    "ppvzSupplierInn": {
+                      "type": "string"
+                    },
+                    "declarationNumber": {
+                      "type": "string"
+                    },
+                    "bonusTypeName": {
+                      "type": "string"
+                    },
+                    "stickerId": {
+                      "type": "string"
+                    },
+                    "country": {
+                      "type": "string"
+                    },
+                    "srvDbs": {
+                      "type": "boolean"
+                    },
+                    "penalty": {
+                      "type": "string"
+                    },
+                    "additionalPayment": {
+                      "type": "string"
+                    },
+                    "rebillLogisticCost": {
+                      "type": "string"
+                    },
+                    "rebillLogisticOrg": {
+                      "type": "string"
+                    },
+                    "paidStorage": {
+                      "type": "string"
+                    },
+                    "deduction": {
+                      "type": "string"
+                    },
+                    "paidAcceptance": {
+                      "type": "string"
+                    },
+                    "orderId": {
+                      "type": "integer"
+                    },
+                    "kiz": {
+                      "type": "string"
+                    },
+                    "isB2b": {
+                      "type": "boolean"
+                    },
+                    "trbxId": {
+                      "type": "string"
+                    },
+                    "installmentCofinancingAmount": {
+                      "type": "string"
+                    },
+                    "wibesDiscountPercent": {
+                      "type": "number"
+                    },
+                    "cashbackAmount": {
+                      "type": "string"
+                    },
+                    "cashbackDiscount": {
+                      "type": "string"
+                    },
+                    "cashbackCommissionChange": {
+                      "type": "string"
+                    },
+                    "paymentSchedule": {
+                      "type": "string"
+                    },
+                    "deliveryMethod": {
+                      "type": "string"
+                    },
+                    "sellerPromoId": {
+                      "type": "integer"
+                    },
+                    "sellerPromoDiscount": {
+                      "type": "number"
+                    },
+                    "loyaltyId": {
+                      "type": "integer"
+                    },
+                    "loyaltyDiscount": {
+                      "type": "number"
+                    },
+                    "uuidPromocode": {
+                      "type": "string"
+                    },
+                    "salePricePromocodeDiscountPrc": {
+                      "type": "number"
+                    },
+                    "articleSubstitution": {
+                      "type": "string"
+                    },
+                    "salePriceAffiliatedDiscountPrc": {
+                      "type": "number"
+                    },
+                    "agencyVat": {
+                      "type": "number"
+                    },
+                    "salePriceWholesaleDiscountPrc": {
+                      "type": "number"
+                    },
+                    "b2bCustomerTin": {
+                      "type": "string"
+                    },
+                    "paidWithSocialCertificate": {
+                      "type": "boolean"
+                    },
+                    "warehouseLogisticsCoeff": {
+                      "type": "number"
+                    },
+                    "buyerTaxRegistrationReasonCode": {
+                      "type": "string"
+                    },
+                    "utdUcdNumber": {
+                      "type": "string"
+                    },
+                    "utdUcdDate": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "orderUid": {
+                      "type": "string"
+                    },
+                    "srid": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "204": {},
+        "400": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "required": [
+                  "status",
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin"
+                ],
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "401": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "402": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "403": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin",
+                  "status",
+                  "statusText",
+                  "timestamp"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "404": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "required": [
+                  "status",
+                  "title",
+                  "detail",
+                  "requestId",
+                  "origin"
+                ],
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "429": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "orders": {
+      "host": "statistics-api.wildberries.ru",
+      "method": "GET",
+      "path": "/api/v1/supplier/orders",
+      "request": {
+        "type": "object",
+        "properties": {
+          "dateFrom": {
+            "type": "string"
+          },
+          "flag": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "required": [
+          "dateFrom"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "required": [
+            "date",
+            "lastChangeDate",
+            "warehouseName",
+            "warehouseType",
+            "countryName",
+            "oblastOkrugName",
+            "regionName",
+            "supplierArticle",
+            "nmId",
+            "barcode",
+            "category",
+            "subject",
+            "brand",
+            "techSize",
+            "incomeID",
+            "isSupply",
+            "isRealization",
+            "totalPrice",
+            "discountPercent",
+            "spp",
+            "finishedPrice",
+            "priceWithDisc",
+            "isCancel",
+            "cancelDate",
+            "sticker",
+            "gNumber",
+            "srid"
+          ],
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "lastChangeDate": {
+              "type": "string"
+            },
+            "warehouseName": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "warehouseType": {
+              "type": "string",
+              "enum": [
+                "Склад WB",
+                "Склад продавца"
+              ]
+            },
+            "countryName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "oblastOkrugName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "regionName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "supplierArticle": {
+              "type": "string",
+              "maxLength": 75
+            },
+            "nmId": {
+              "type": "integer"
+            },
+            "barcode": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "category": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "subject": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "brand": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "techSize": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "incomeID": {
+              "type": "integer"
+            },
+            "isSupply": {
+              "type": "boolean"
+            },
+            "isRealization": {
+              "type": "boolean"
+            },
+            "totalPrice": {
+              "type": "number"
+            },
+            "discountPercent": {
+              "type": "integer"
+            },
+            "spp": {
+              "type": "number"
+            },
+            "finishedPrice": {
+              "type": "number"
+            },
+            "priceWithDisc": {
+              "type": "number"
+            },
+            "isCancel": {
+              "type": "boolean"
+            },
+            "cancelDate": {
+              "type": "string"
+            },
+            "sticker": {
+              "type": "string"
+            },
+            "gNumber": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "srid": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "required": [
+                    "date",
+                    "lastChangeDate",
+                    "warehouseName",
+                    "warehouseType",
+                    "countryName",
+                    "oblastOkrugName",
+                    "regionName",
+                    "supplierArticle",
+                    "nmId",
+                    "barcode",
+                    "category",
+                    "subject",
+                    "brand",
+                    "techSize",
+                    "incomeID",
+                    "isSupply",
+                    "isRealization",
+                    "totalPrice",
+                    "discountPercent",
+                    "spp",
+                    "finishedPrice",
+                    "priceWithDisc",
+                    "isCancel",
+                    "cancelDate",
+                    "sticker",
+                    "gNumber",
+                    "srid"
+                  ],
+                  "type": "object",
+                  "properties": {
+                    "date": {
+                      "type": "string"
+                    },
+                    "lastChangeDate": {
+                      "type": "string"
+                    },
+                    "warehouseName": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "warehouseType": {
+                      "type": "string",
+                      "enum": [
+                        "Склад WB",
+                        "Склад продавца"
+                      ]
+                    },
+                    "countryName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "oblastOkrugName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "regionName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "supplierArticle": {
+                      "type": "string",
+                      "maxLength": 75
+                    },
+                    "nmId": {
+                      "type": "integer"
+                    },
+                    "barcode": {
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "category": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "subject": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "brand": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "techSize": {
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "incomeID": {
+                      "type": "integer"
+                    },
+                    "isSupply": {
+                      "type": "boolean"
+                    },
+                    "isRealization": {
+                      "type": "boolean"
+                    },
+                    "totalPrice": {
+                      "type": "number"
+                    },
+                    "discountPercent": {
+                      "type": "integer"
+                    },
+                    "spp": {
+                      "type": "number"
+                    },
+                    "finishedPrice": {
+                      "type": "number"
+                    },
+                    "priceWithDisc": {
+                      "type": "number"
+                    },
+                    "isCancel": {
+                      "type": "boolean"
+                    },
+                    "cancelDate": {
+                      "type": "string"
+                    },
+                    "sticker": {
+                      "type": "string"
+                    },
+                    "gNumber": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "srid": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "errors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "errors": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "401": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "402": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "403": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "429": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "sales": {
+      "host": "statistics-api.wildberries.ru",
+      "method": "GET",
+      "path": "/api/v1/supplier/sales",
+      "request": {
+        "type": "object",
+        "properties": {
+          "dateFrom": {
+            "type": "string"
+          },
+          "flag": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "required": [
+          "dateFrom"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "array",
+        "items": {
+          "required": [
+            "date",
+            "lastChangeDate",
+            "warehouseName",
+            "warehouseType",
+            "countryName",
+            "oblastOkrugName",
+            "regionName",
+            "supplierArticle",
+            "nmId",
+            "barcode",
+            "category",
+            "subject",
+            "brand",
+            "techSize",
+            "incomeID",
+            "isSupply",
+            "isRealization",
+            "totalPrice",
+            "discountPercent",
+            "spp",
+            "paymentSaleAmount",
+            "forPay",
+            "finishedPrice",
+            "priceWithDisc",
+            "saleID",
+            "sticker",
+            "gNumber",
+            "srid"
+          ],
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "lastChangeDate": {
+              "type": "string"
+            },
+            "warehouseName": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "warehouseType": {
+              "type": "string",
+              "enum": [
+                "Склад WB",
+                "Склад продавца"
+              ]
+            },
+            "countryName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "oblastOkrugName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "regionName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "supplierArticle": {
+              "type": "string",
+              "maxLength": 75
+            },
+            "nmId": {
+              "type": "integer"
+            },
+            "barcode": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "category": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "subject": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "brand": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "techSize": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "incomeID": {
+              "type": "integer"
+            },
+            "isSupply": {
+              "type": "boolean"
+            },
+            "isRealization": {
+              "type": "boolean"
+            },
+            "totalPrice": {
+              "type": "number"
+            },
+            "discountPercent": {
+              "type": "integer"
+            },
+            "spp": {
+              "type": "number"
+            },
+            "paymentSaleAmount": {
+              "type": "integer"
+            },
+            "forPay": {
+              "type": "number"
+            },
+            "finishedPrice": {
+              "type": "number"
+            },
+            "priceWithDisc": {
+              "type": "number"
+            },
+            "saleID": {
+              "type": "string",
+              "maxLength": 15
+            },
+            "sticker": {
+              "type": "string"
+            },
+            "gNumber": {
+              "type": "string",
+              "maxLength": 50
+            },
+            "srid": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "required": [
+                    "date",
+                    "lastChangeDate",
+                    "warehouseName",
+                    "warehouseType",
+                    "countryName",
+                    "oblastOkrugName",
+                    "regionName",
+                    "supplierArticle",
+                    "nmId",
+                    "barcode",
+                    "category",
+                    "subject",
+                    "brand",
+                    "techSize",
+                    "incomeID",
+                    "isSupply",
+                    "isRealization",
+                    "totalPrice",
+                    "discountPercent",
+                    "spp",
+                    "paymentSaleAmount",
+                    "forPay",
+                    "finishedPrice",
+                    "priceWithDisc",
+                    "saleID",
+                    "sticker",
+                    "gNumber",
+                    "srid"
+                  ],
+                  "type": "object",
+                  "properties": {
+                    "date": {
+                      "type": "string"
+                    },
+                    "lastChangeDate": {
+                      "type": "string"
+                    },
+                    "warehouseName": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "warehouseType": {
+                      "type": "string",
+                      "enum": [
+                        "Склад WB",
+                        "Склад продавца"
+                      ]
+                    },
+                    "countryName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "oblastOkrugName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "regionName": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "supplierArticle": {
+                      "type": "string",
+                      "maxLength": 75
+                    },
+                    "nmId": {
+                      "type": "integer"
+                    },
+                    "barcode": {
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "category": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "subject": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "brand": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "techSize": {
+                      "type": "string",
+                      "maxLength": 30
+                    },
+                    "incomeID": {
+                      "type": "integer"
+                    },
+                    "isSupply": {
+                      "type": "boolean"
+                    },
+                    "isRealization": {
+                      "type": "boolean"
+                    },
+                    "totalPrice": {
+                      "type": "number"
+                    },
+                    "discountPercent": {
+                      "type": "integer"
+                    },
+                    "spp": {
+                      "type": "number"
+                    },
+                    "paymentSaleAmount": {
+                      "type": "integer"
+                    },
+                    "forPay": {
+                      "type": "number"
+                    },
+                    "finishedPrice": {
+                      "type": "number"
+                    },
+                    "priceWithDisc": {
+                      "type": "number"
+                    },
+                    "saleID": {
+                      "type": "string",
+                      "maxLength": 15
+                    },
+                    "sticker": {
+                      "type": "string"
+                    },
+                    "gNumber": {
+                      "type": "string",
+                      "maxLength": 50
+                    },
+                    "srid": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "400": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "errors": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "errors": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "401": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "402": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "403": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "429": {
+          "content": {
+            "application/problem+json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "number"
+                  },
+                  "statusText": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
