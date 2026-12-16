@@ -193,6 +193,15 @@ scripts/check_onec_pilot.py: preflight/demo/reconcile офлайн, matched ка
 только выбранных контрольных метрик, не готовности УНФ. ONEC-010 live не завершён.
 Подробности — `WB_API.md` и README.
 Структура и инструкции расширения — в `ARCHITECTURE.md`.
+VIS-001: общий рендерер Plotly — ui/charts.py, графики сообщений —
+reports/chat_charts.py и ui/chat_charts.py. JSON-снимки charts/chart_notes в
+Conversation.messages сохраняют точные значения/источники/период/режим/полноту,
+не передаются в ModelMessage. Не хранить Figure и не запускать модель/интеграции
+при восстановлении. До трёх графиков на сообщение, до 30 точек на снимок.
+Выбор проекции задан кодом по завершённым нормализованным tools, без новых прав
+агента и без изменения регламента RES-001. Старые сообщения без charts допустимы.
+Экраны WB/розницы используют тот же рендерер; исходные схемы отчётов сохранены.
+План/результаты — VISUALIZATION_PLAN.md; экспорт отложен по просьбе пользователя.
 В `pyproject.toml`
 объявлены FastAPI, Uvicorn, PydanticAI (slim с extras `mcp,openai`), FastMCP,
 Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Версии зафиксированы

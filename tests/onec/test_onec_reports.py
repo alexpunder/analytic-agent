@@ -61,6 +61,7 @@ def test_streamlit_report_rerun(monkeypatch):
     app.sidebar.radio[0].set_value("Отчёты 1С").run()
     next(b for b in app.button if b.label == "Сформировать отчёт 1С").click().run()
     assert not app.exception
+    assert len(app.get("plotly_chart")) > 0 and len(app.metric) == 4
     assert "1600.10" in "\n".join(m.value for m in app.markdown)
     opened = app.session_state.onec_open_report
 

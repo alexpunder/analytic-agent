@@ -64,6 +64,39 @@ def retail_charts(summary: RetailSummary) -> tuple[ReportChart, ...]:
     return tuple(charts)
 
 
+def retail_breakdown_charts(summary: RetailSummary) -> tuple[ReportChart, ...]:
+    """Проецировать готовые полные агрегаты на топ-10 магазинов/товаров, без расчёта денег."""
+    week = summary.current
+    if week.status != "complete":
+        return ()
+    stores = {
+        key: values["revenue"].value
+        for key, values in week.stores.items()
+        if values.get("revenue") and values["revenue"].value is not None
+    }
+    charts = []
+    for title, values in (
+        ("Магазины: нетто-выручка", stores),
+        ("Товары: нетто-выручка", week.products),
+    ):
+        points = [
+            ChartPoint(
+                label=key, period="Текущая неделя", value=value, exact=str(value)
+            )
+            for key, value in sorted(values.items(), key=lambda p: (-p[1], p[0]))[:10]
+        ]
+        if points:
+            charts.append(
+                ReportChart(
+                    title=title + (" · первые 10" if len(values) > 10 else ""),
+                    unit="money",
+                    currency="RUB",
+                    points=points,
+                )
+            )
+    return tuple(charts)
+
+
 class RetailReportService:
     def __init__(self, retail: RetailService):
         self.retail, self.store = retail, retail.store
