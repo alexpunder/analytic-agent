@@ -66,6 +66,7 @@ def render_channel(result: ChannelResult) -> str:
         "average_shipment": "Средняя отгрузка",
         "units": "Нетто-товарные единицы",
         "unique_clients": "Клиенты с отгрузками",
+        "revenue_per_client": "Нетто-выручка на клиента с отгрузками",
         "top5_share": "Доля пяти клиентов в положительной нетто-выручке",
         "output_units": "Выпуск",
         "hours": "Рабочие часы",

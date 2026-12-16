@@ -67,7 +67,7 @@ class ChannelService:
         if (
             not self.settings.enabled
             or self.settings.mode != "mock"
-            or channel != "online"
+            or channel not in {"online", "wholesale", "golden_apple"}
         ):
             raise ValueError("Канал доступен только в явно включённом mock")
         today = datetime.now(MOSCOW).date()
@@ -100,6 +100,45 @@ class ChannelService:
         policy = ShipmentPolicy(
             organization_ids=("org-demo",), buyer_ids=("online-demo",)
         )
+        if channel != "online":
+            buyers = tuple(f"client-{i}" for i in range(6))
+            policy = ShipmentPolicy(
+                organization_ids=("org-b2b",),
+                buyer_ids=("golden-apple-demo",)
+                if channel == "golden_apple"
+                else buyers,
+                excluded_buyer_ids=("intragroup-demo", "wb-demo", "online-demo")
+                + (("golden-apple-demo",) if channel == "wholesale" else ()),
+            )
+            records = [
+                (buyer, str((i + 1) * 100)) for i, buyer in enumerate(buyers)
+            ] + [
+                ("golden-apple-demo", "2000"),
+                ("intragroup-demo", "99999"),
+                ("wb-demo", "88888"),
+                ("online-demo", "77777"),
+            ]
+            source = source.model_copy(
+                update={
+                    "lines": tuple(
+                        ShipmentLine(
+                            line_id=f"b2b-line-{i}",
+                            document_id=f"shipment-{i}",
+                            organization_id="org-b2b",
+                            buyer_id=buyer,
+                            product_id=f"sku-{i}",
+                            occurred_at=f"{week}T12:00:00+03:00",
+                            operation="shipment",
+                            category="goods",
+                            amount_after_discount=amount,
+                            quantity="1",
+                        )
+                        for i, (buyer, amount) in enumerate(records)
+                    )
+                    if source.status == "complete"
+                    else ()
+                }
+            )
         data = calculate_shipments(source, policy, week, as_of=today)
         result = ChannelResult(
             snapshot_id=str(uuid4()),
@@ -118,11 +157,16 @@ class ChannelService:
                 "units": "units",
                 "cost": "RUB",
                 "profit": "RUB",
+                "unique_clients": "clients",
+                "revenue_per_client": "RUB/client",
+                "top5_share": "%",
             },
             products=dict(
                 sorted(data["products"].items(), key=lambda p: (-p[1], p[0]))[:5]
             ),
-            customers=dict(sorted(data["customers"].items())[:5]),
+            customers=dict(
+                sorted(data["customers"].items(), key=lambda p: (-p[1], p[0]))[:5]
+            ),
             truncated=len(data["products"]) > 5 or len(data["customers"]) > 5,
             warnings=(
                 *data["warnings"],
