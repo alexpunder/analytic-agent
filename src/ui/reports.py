@@ -1,7 +1,6 @@
 """Streamlit-представление сохранённого WB-отчёта; сбор только по кнопке."""
 
 import asyncio
-import math
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -12,52 +11,7 @@ from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.store import WBReportStore
 from src.reports.wb import WBReport, WBReportService
-
-
-def chart_spec(chart) -> dict:
-    """Преобразовать точные точки в браузерные координаты, сохранив точный tooltip.
-
-    Здесь float используется только для отображения. Значения вне безопасного
-    диапазона JavaScript исключаются; исходные Decimal и таблицы не изменяются.
-    Спецификация задаётся кодом: модель не управляет URL, выражениями и скриптами.
-    """
-    values = []
-    for point in chart.points:
-        value = float(point.value)
-        if math.isfinite(value) and abs(value) <= 2**53 - 1:
-            values.append(
-                {
-                    "label": point.label,
-                    "period": point.period,
-                    "value": value,
-                    "exact": point.exact,
-                }
-            )
-    return {
-        "data": {"values": values},
-        "mark": "bar",
-        "encoding": {
-            "x": {
-                "field": "label",
-                "type": "nominal",
-                "title": "Показатель / товар",
-                "sort": None,
-            },
-            "xOffset": {"field": "period"},
-            "y": {
-                "field": "value",
-                "type": "quantitative",
-                "title": f"{'Сумма' if chart.unit == 'money' else 'Количество'} · {chart.currency or 'шт.'}",
-                "scale": {"zero": True},
-            },
-            "color": {"field": "period", "type": "nominal", "title": "Период"},
-            "tooltip": [
-                {"field": "label", "title": "Показатель"},
-                {"field": "period", "title": "Период"},
-                {"field": "exact", "title": "Точное значение"},
-            ],
-        },
-    }
+from src.ui.charts import render_chart, render_metric, unit_label
 
 
 def render_report(report: WBReport) -> None:
@@ -74,7 +28,26 @@ def render_report(report: WBReport) -> None:
         )
     if report.summary.status != "complete":
         st.warning("Данные отчёта неполные или недоступны. Пропуски не означают ноль.")
-    st.markdown(report.markdown)
+    candidates = [
+        m
+        for m in report.summary.metrics
+        if m.id in {"revenue_before_spp", "orders_units", "net_realized_units"}
+    ]
+    candidates.sort(key=lambda m: (m.id != "revenue_before_spp", m.id))
+    columns = st.columns(min(len(candidates), 4) or 1)
+    for column, metric in zip(columns, candidates[:4], strict=False):
+        with column:
+            value = (
+                metric.current.value if metric.current.status == "available" else None
+            )
+            render_metric(
+                metric.title,
+                value,
+                unit_label(metric.unit, metric.currency),
+                metric.wow.percent if metric.wow else None,
+            )
+    with st.expander("Сводка и пояснения", expanded=False):
+        st.markdown(report.markdown)
     st.subheader("Графики")
     st.caption(
         "Только подтверждённые точки. Визуализация округляет координаты; точные значения доступны в таблицах и подсказках."
@@ -82,18 +55,11 @@ def render_report(report: WBReport) -> None:
     if not report.charts:
         st.info("Подтверждённых значений для графиков нет.")
     for index, chart in enumerate(report.charts):
-        st.markdown(
-            f"**{chart.title}**" + (f" · {chart.currency}" if chart.currency else "")
+        render_chart(
+            chart,
+            key=f"wb-{report.report_id}-chart-{index}",
+            horizontal=len({p.label for p in chart.points}) > 1,
         )
-        spec = chart_spec(chart)
-        if len(spec["data"]["values"]) < len(chart.points):
-            st.warning(
-                "Часть значений вне диапазона браузерного графика; используйте таблицу."
-            )
-        if spec["data"]["values"]:
-            st.vega_lite_chart(
-                spec, width="stretch", key=f"{report.report_id}-chart-{index}"
-            )
     with st.expander("Источники, методика и ограничения"):
         st.text(
             f"Отчёт: {report.report_id}; исходная версия: {report.parent_id or 'нет'}"
