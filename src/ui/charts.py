@@ -181,7 +181,7 @@ def render_chart(chart: ReportChart, *, key: str, horizontal: bool = False) -> N
         st.plotly_chart(
             figure,
             width="stretch",
-            theme=None,
+            theme="streamlit",
             key=key,
             on_select="ignore",
             config={

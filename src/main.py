@@ -10,7 +10,9 @@ from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
 
 from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
+from src.reports.chat_charts import collect_chat_charts
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
+from src.ui.chat_charts import render_chat_charts
 from src.ui.memory import render_memory_controls, save_conversation
 from src.ui.onec_reports import render_onec_reports
 from src.ui.reports import render_wb_reports
@@ -69,7 +71,7 @@ def main() -> None:
         st.caption("Диалоги сохраняются локально. Новый диалог не удаляет старые.")
         render_memory_controls(runtime.memory)
 
-    for message in st.session_state.messages:
+    for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             wb_results = message.get("wb_results", [])
             render_wb_warnings(wb_results)
@@ -96,6 +98,12 @@ def main() -> None:
             elif message.get("limited"):
                 st.warning(limit_warning())
             render_wb_details(wb_results)
+            if message["role"] == "assistant" and not message.get("failed"):
+                render_chat_charts(
+                    message.get("charts", []),
+                    key_prefix=f"chat-{st.session_state.conversation_id}-{message.get('id', message_index)}",
+                    notes=message.get("chart_notes", []),
+                )
 
     continue_reply = False
     if st.session_state.messages and st.session_state.messages[-1].get("limited"):
@@ -163,9 +171,17 @@ def main() -> None:
                 else:
                     st.error(error)
             else:
+                charts, chart_notes = (
+                    collect_chat_charts(history[history_start:])
+                    if status.grounding_status in {"grounded", "source_based"}
+                    else ([], [])
+                )
                 st.session_state.messages.append(
                     {
                         "role": "assistant",
+                        "id": str(uuid4()),
+                        "charts": charts,
+                        "chart_notes": chart_notes,
                         "content": response,
                         "limited": status.finish_reason == "length",
                         "wb_results": collect_wb_results(history[history_start:]),
