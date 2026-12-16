@@ -1,0 +1,147 @@
+"""Текст 1С строится по инструментам; черновик LLM не источник чисел и причин."""
+
+import json
+import re
+
+from pydantic import ValidationError
+from pydantic_ai.messages import ModelResponse, ToolReturnPart
+
+from src.analytics.onec_contracts import METRICS
+from src.analytics.wb_grounding import GroundedAnswer
+from src.tools.onec import RetailView
+
+POLICY = "onec-grounded-v1"
+TOOLS = {
+    "get_onec_retail_summary",
+    "get_onec_retail_details",
+    "get_onec_metric_definition",
+    "get_onec_status",
+}
+
+
+def onec_parts(messages):
+    """Выбрать настоящие возвраты 1С, а не утверждения в тексте модели."""
+    return [
+        p
+        for m in messages
+        for p in m.parts
+        if isinstance(p, ToolReturnPart) and p.tool_name in TOOLS
+    ]
+
+
+def has_onec_context(messages):
+    """Удерживать режим подтверждения при выходе tools из окна контекста."""
+    return bool(onec_parts(messages)) or any(
+        isinstance(m, ModelResponse)
+        and (m.metadata or {}).get("onec_grounding_policy") == POLICY
+        for m in messages
+    )
+
+
+def is_onec_request(prompt: str) -> bool:
+    """Распознать явный запрос данных 1С/УНФ; неоднозначность требует уточнения."""
+    return bool(
+        re.search(r"(?<!\w)(?:1с|1c|унф)(?!\w)", prompt, re.I)
+        and re.search(
+            r"выруч|розниц|чек|товар|свод|отч[её]т|прибыл|показател|магазин|продаж",
+            prompt,
+            re.I,
+        )
+    )
+
+
+def _safe(value):
+    return re.sub(
+        r"([\\`*_{}\[\]()#+.!|<>])", r"\\\1", str(value).replace("\n", " ")[:150]
+    )
+
+
+def render_retail(view: RetailView) -> str:
+    """Показать только значения подтверждённого demo-контракта и подписи каталога."""
+    lines = [
+        f"**Розница 1С · неделя с {view.week_start:%d.%m.%Y}**",
+        "⚠️ Демонстрационные синтетические данные. Это не показатели вашей УНФ.",
+        f"Полнота: {view.status}. Бизнес-правила ещё не приняты.",
+        "| Показатель | Значение |",
+        "| --- | ---: |",
+    ]
+    for key, definition in METRICS.items():
+        point = view.metrics.get(key)
+        value = (
+            point.value
+            if point and view.status == "complete" and key not in {"cost", "profit"}
+            else None
+        )
+        lines.append(
+            f"| {definition['title']} | {value if value is not None else 'недоступно'} {definition['unit'] if value is not None else ''} |"
+        )
+    for label, changes in (
+        ("К прошлой неделе", view.wow),
+        ("К прошлому году", view.yoy),
+    ):
+        change = changes.get("revenue", {})
+        value = change.get("percent") if view.status == "complete" else None
+        lines.append(
+            f"{label}, выручка: {str(value) + '%' if value is not None else 'сравнение недоступно'}."
+        )
+    if view.stores:
+        lines += ["**Магазины**", "| ID | Выручка, RUB |", "| --- | ---: |"]
+        for store, values in view.stores.items():
+            point = values.get("revenue")
+            lines.append(
+                f"| {_safe(store)} | {point.value if point and view.status == 'complete' and point.value is not None else 'недоступно'} |"
+            )
+    if view.products:
+        lines += ["**Товары goods · нетто-выручка, RUB**"]
+        lines += [
+            f"- {_safe(key)}: {value}"
+            for key, value in view.products.items()
+            if view.status == "complete"
+        ]
+    if view.truncated:
+        lines.append("Показана ограниченная детализация.")
+    lines.append("Себестоимость, маржа, прибыль и причины отклонений не подтверждены.")
+    lines.append(
+        f"Расчёт: `{_safe(view.calculation_id)}` · методика `{view.methodology_version}`."
+    )
+    return "\n\n".join(lines[:3]) + "\n\n" + "\n".join(lines[3:])
+
+
+def build_onec_answer(messages) -> GroundedAnswer:
+    """Создать проверяемый ответ или явную недоступность; не публиковать draft LLM."""
+    texts, count = [], 0
+    for part in onec_parts(messages):
+        try:
+            content = (
+                json.loads(part.content)
+                if isinstance(part.content, str)
+                else part.content
+            )
+            if part.tool_name in {"get_onec_retail_summary", "get_onec_retail_details"}:
+                view = RetailView.model_validate(content)
+                texts.append(render_retail(view))
+                count += (
+                    sum(p.value is not None for p in view.metrics.values())
+                    if view.status == "complete"
+                    else 0
+                )
+            elif part.tool_name == "get_onec_metric_definition":
+                key = content.get("metric_id") if isinstance(content, dict) else None
+                if key in METRICS:
+                    texts.append(
+                        f"**{METRICS[key]['title']}**: {METRICS[key]['formula']}. Версия demo, не бизнес-эталон."
+                    )
+            elif part.tool_name == "get_onec_status":
+                texts.append(
+                    "Аналитика рабочей УНФ не подключена. Доступен только отдельно включённый mock-сценарий; права и профиль базы ещё не проверены."
+                )
+        except (ValueError, TypeError, ValidationError):
+            continue
+    return GroundedAnswer(
+        text="\n\n".join(texts)
+        if texts
+        else "Не удалось подтвердить показатели 1С инструментом. Проверьте ONEC_ENABLED=true, ONEC_MODE=mock и запросите демо за 2026-11-30. Данные рабочей УНФ не получены.",
+        status="grounded" if texts else "unverified",
+        fact_count=count,
+        policy_version=POLICY,
+    )
