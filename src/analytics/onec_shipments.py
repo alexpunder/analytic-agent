@@ -62,7 +62,7 @@ class ChannelResult(Contract):
     source_id: ID
     owner_id: ID
     database_id: ID
-    channel: Literal["online", "wholesale", "golden_apple"] = "online"
+    channel: Literal["online", "wholesale", "golden_apple", "production"] = "online"
     mode: Literal["mock"] = "mock"
     methodology_version: str = "onec-shipments-demo-v1"
     business_verified: Literal[False] = False
@@ -73,6 +73,9 @@ class ChannelResult(Contract):
     units: dict[str, str]
     products: dict[str, Decimal]
     customers: dict[str, Decimal] = Field(default_factory=dict)
+    areas: dict[str, dict[str, Decimal | None]] = Field(
+        default_factory=dict, max_length=10
+    )
     truncated: bool = False
     warnings: tuple[str, ...]
 

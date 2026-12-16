@@ -183,7 +183,7 @@ def register_onec_tools(
     registry.register(get_onec_retail_details)
 
     async def get_onec_channel_summary(
-        channel: Literal["online", "wholesale", "golden_apple"],
+        channel: Literal["online", "wholesale", "golden_apple", "production"],
         week_start: date,
         snapshot_id: Annotated[str | None, Field(max_length=100)] = None,
     ) -> ChannelResult:
@@ -197,6 +197,7 @@ def register_onec_tools(
         Args:
             channel: online — ИМ; wholesale — опт с исключениями по ID;
                 golden_apple — отгрузки выделенному покупателю ЗЯ, не поставки PO.
+                production — выпуск по участкам, без табеля/ставок/ФОТ.
             week_start: Понедельник закрытой недели Москвы, демо 2026-11-30.
             snapshot_id: ID предыдущего результата для чтения без сбора; не ID REST.
         Returns:
