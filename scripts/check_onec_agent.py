@@ -8,18 +8,74 @@ import os
 import time
 import traceback
 from datetime import UTC, datetime
+from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
+from pydantic import ValidationError
 from pydantic_ai import capture_run_messages
 from pydantic_ai.messages import ToolCallPart
 
 from src.analytics.onec_grounding import POLICY, onec_parts
+from src.analytics.onec_shipments import ChannelResult
 from src.analytics.wb_grounding import tool_pairs_complete
 from src.llm import ChatSettings, ReplyStatus, stream_reply
+from src.tools.onec import RetailView
+
+
+def _matches_case(payload, expected: str, channel: str | None) -> bool:
+    """Проверить период и независимые demo-эталоны, а не только факт tool call."""
+    try:
+        if channel is None:
+            view = RetailView.model_validate(payload)
+            week = "2026-11-30" if expected == "complete" else "2026-12-07"
+            if str(view.week_start) != week or view.status != expected:
+                return False
+            if expected == "unavailable":
+                return bool(view.metrics) and all(
+                    point.value is None for point in view.metrics.values()
+                )
+            values = {key: point.value for key, point in view.metrics.items()}
+            reference = {
+                "revenue": Decimal("1600.10"),
+                "sale_checks": Decimal(2),
+                "units": Decimal(2),
+                "cost": None,
+                "profit": None,
+            }
+        else:
+            view = ChannelResult.model_validate(payload)
+            if (
+                view.channel != channel
+                or str(view.period.start) != "2026-11-30"
+                or str(view.period.end) != "2026-12-06"
+                or view.status != expected
+            ):
+                return False
+            values = view.metrics
+            reference = {
+                "online": {"revenue": Decimal(1400), "shipment_documents": Decimal(1)},
+                "wholesale": {"revenue": Decimal(2100), "unique_clients": Decimal(6)},
+                "golden_apple": {
+                    "revenue": Decimal(2000),
+                    "shipment_documents": Decimal(1),
+                },
+                "production": {
+                    "output_units": Decimal(175),
+                    "hours": None,
+                    "estimated_labor": None,
+                },
+            }.get(channel)
+            if reference is None:
+                return False
+        return all(
+            key in values and values[key] == value for key, value in reference.items()
+        )
+    except (ValidationError, TypeError, ValueError):
+        return False
 
 
 async def check(case: str | None = None, repeat: int = 1) -> bool:
@@ -68,6 +124,7 @@ async def check(case: str | None = None, repeat: int = 1) -> bool:
         "max_tokens": settings.max_tokens,
         "status": "blocked",
         "cases": [],
+        "verification_version": "onec-smoke-v2",
         "package_versions": {
             name: version(name) for name in ("pydantic-ai-slim", "fastmcp")
         },
@@ -158,13 +215,7 @@ async def check(case: str | None = None, repeat: int = 1) -> bool:
                     else p.content
                     for p in parts
                 ]
-                good = any(
-                    isinstance(p, dict)
-                    and p.get("kind") == ("onec_channel" if channel else "onec_retail")
-                    and (not channel or p.get("channel") == channel)
-                    and p.get("status") == expected
-                    for p in payloads
-                )
+                good = any(_matches_case(p, expected, channel) for p in payloads)
                 item.update(
                     passed=bool(
                         good
