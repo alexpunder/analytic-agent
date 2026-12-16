@@ -5,6 +5,7 @@ from datetime import date
 
 import streamlit as st
 
+from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.config import OneCSettings
 from src.integrations.onec.retail import RetailService
 from src.reports.onec import RetailReportService, retail_breakdown_charts
@@ -36,8 +37,15 @@ def render_onec_reports(owner_id: str) -> None:
     if not rows:
         st.info("Сохранённых отчётов пока нет. Демо: неделя с 2026-11-30.")
         return
+    statuses = {
+        "ready": "готов",
+        "running": "сбор не завершён",
+        "failed": "ошибка сбора",
+    }
     labels = {
-        row["id"]: f"{row['week']} · версия {row['revision']} · {row['status']}"
+        row[
+            "id"
+        ]: f"{row['week']} · версия {row['revision']} · {statuses.get(row['status'], row['status'])}"
         for row in rows
     }
     selected = st.selectbox(
@@ -66,7 +74,7 @@ def render_onec_reports(owner_id: str) -> None:
         except Exception:
             st.error("Обновление не выполнено. Старая версия сохранена.")
     st.caption(
-        f"Версия {report.revision} · {report.created_at} · {report.presentation_version}"
+        f"Версия {report.revision} · сформировано {report.created_at.astimezone(MOSCOW):%d.%m.%Y %H:%M} (Москва)"
     )
     if report.summary.current.status != "complete":
         st.warning("Данные неполные или недоступны. Пропуски не означают ноль.")
@@ -96,6 +104,20 @@ def render_onec_reports(owner_id: str) -> None:
         render_chart(
             chart, key=f"onec-{report.report_id}-breakdown-{index}", horizontal=True
         )
+    with st.expander("Источники и методика", expanded=False):
+        st.text(
+            f"Отчёт: {report.report_id}; исходная версия: {report.parent_id or 'нет'}"
+        )
+        st.text(
+            f"Методика: {report.summary.methodology_version}; представление: {report.presentation_version}"
+        )
+        for label, week in (
+            ("Текущая неделя", report.summary.current),
+            ("Предыдущая неделя", report.summary.previous),
+            ("Прошлый год", report.summary.year_ago),
+        ):
+            if week:
+                st.text(f"{label}: {week.source_id}; полнота: {week.status}")
     st.download_button(
         "Скачать отчёт 1С JSON",
         report.model_dump_json(indent=2),
