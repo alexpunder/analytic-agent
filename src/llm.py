@@ -16,7 +16,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.agent.factory import build_agent
 from src.agent.runtime import create_runtime
+from src.analytics.onec_grounding import POLICY as ONEC_POLICY
+from src.analytics.onec_grounding import (
+    build_onec_answer,
+    has_onec_context,
+    is_onec_request,
+    onec_parts,
+)
+from src.analytics.wb_grounding import POLICY_VERSION as WB_POLICY
 from src.analytics.wb_grounding import (
+    GroundedAnswer,
     build_wb_answer,
     has_wb_context,
     is_wb_data_request,
@@ -106,7 +115,9 @@ async def stream_reply(
         context = recent_turns(history, runtime.settings.history_turns)
         prior_wb = has_wb_context(context)
         requested_wb = is_wb_data_request(prompt)
-        guarded = prior_wb or requested_wb
+        prior_onec = has_onec_context(context)
+        requested_onec = is_onec_request(prompt)
+        guarded = prior_wb or requested_wb or prior_onec or requested_onec
         chunks = []
         with capture_run_messages() as captured:
             try:
@@ -115,7 +126,10 @@ async def stream_reply(
                     message_history=context,
                     timeout=settings.timeout_seconds,
                 ) as result:
-                    guarded = guarded or bool(wb_parts(result.new_messages()))
+                    guarded = guarded or bool(
+                        wb_parts(result.new_messages())
+                        or onec_parts(result.new_messages())
+                    )
                     async for chunk in result.stream_text(delta=True):
                         if chunk:
                             chunks.append(chunk)
@@ -127,20 +141,39 @@ async def stream_reply(
                 # После успешного инструмента есть факты даже без текста модели.
                 # Восстанавливаем только законченные пары, не незавершённые вызовы.
                 new_messages = list(captured[len(context) :])
-                if not wb_parts(new_messages) or not tool_pairs_complete(new_messages):
+                if not (
+                    wb_parts(new_messages) or onec_parts(new_messages)
+                ) or not tool_pairs_complete(new_messages):
                     raise
                 guarded, finish_reason = True, "length"
         draft = "".join(chunks)
         if guarded:
-            answer = build_wb_answer(
-                new_messages,
-                prior_wb_context=prior_wb,
-                prompt=prompt,
-                require_confirmation=requested_wb,
-                wb_available=bool(
-                    set(runtime.tools.names) & {"get_wb_dataset", "get_wb_summary"}
-                ),
+            wb_scope = prior_wb or requested_wb or bool(wb_parts(new_messages))
+            onec_scope = prior_onec or requested_onec or bool(onec_parts(new_messages))
+            answer = (
+                build_wb_answer(
+                    new_messages,
+                    prior_wb_context=prior_wb,
+                    prompt=prompt,
+                    require_confirmation=requested_wb,
+                    wb_available=bool(
+                        set(runtime.tools.names) & {"get_wb_dataset", "get_wb_summary"}
+                    ),
+                )
+                if wb_scope
+                else None
             )
+            onec_answer = build_onec_answer(new_messages) if onec_scope else None
+            if onec_answer:
+                answer = GroundedAnswer(
+                    text=(answer.text + "\n\n" if answer else "") + onec_answer.text,
+                    status=onec_answer.status if answer is None else "source_based",
+                    fact_count=(answer.fact_count if answer else 0)
+                    + onec_answer.fact_count,
+                    policy_version=ONEC_POLICY
+                    if answer is None
+                    else "wb-onec-grounded-v1",
+                )
             if answer is None:
                 raise ValueError("Нет проверяемого результата WB")
             raw_response_text = (
@@ -152,7 +185,14 @@ async def stream_reply(
                 )
                 or draft
             )
-            new_messages = with_grounded_response(new_messages, answer.text)
+            policy_metadata = {}
+            if wb_scope:
+                policy_metadata["wb_grounding_policy"] = WB_POLICY
+            if onec_scope:
+                policy_metadata["onec_grounding_policy"] = ONEC_POLICY
+            new_messages = with_grounded_response(
+                new_messages, answer.text, policy_metadata=policy_metadata
+            )
             if status is not None:
                 status.model_finish_reason = finish_reason
                 status.grounding_policy = answer.policy_version

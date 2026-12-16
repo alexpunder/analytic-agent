@@ -177,6 +177,11 @@ ONEC-003 (16.12.2026): profile.py/CLI profile-build/get/check проверяют
 context_checked — сравнение описаний оператора, не проверка версий через API.
 Реальный профиль УНФ/расширения и пробное чтение ждут подключения. Raw detail
 остаётся partial; офлайн-проверка не переписывает результат загрузки.
+ONEC-004…006: нормализованная mock-розница отделена от REST-коннектора:
+onec_contracts/onec_retail и integrations/onec/retail.py. Методика — ONEC_METRICS.md.
+При ONEC_ENABLED четыре узких tools общие для агента/MCP; live-розница запрещена.
+Политика onec-grounded-v1 использует результаты tools и каталог; draft отдельно.
+Сохраняй одинаковое представление в RES-001, не выдавай demo-правила за принятые.
 Подробности — `WB_API.md` и README.
 Структура и инструкции расширения — в `ARCHITECTURE.md`.
 В `pyproject.toml`

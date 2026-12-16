@@ -480,7 +480,7 @@ def build_wb_answer(
 
 
 def with_grounded_response(
-    messages: list[ModelMessage], text: str
+    messages: list[ModelMessage], text: str, *, policy_metadata: dict | None = None
 ) -> list[ModelMessage]:
     """Сохранить показанный пользователю ответ, не разрывая пары tool call/result.
 
@@ -511,7 +511,11 @@ def with_grounded_response(
             finish_reason="stop",
             metadata={
                 **(final.metadata or {}),
-                "wb_grounding_policy": POLICY_VERSION,
+                **(
+                    policy_metadata
+                    if policy_metadata is not None
+                    else {"wb_grounding_policy": POLICY_VERSION}
+                ),
                 "rendered_by_application": True,
             },
         )
@@ -521,7 +525,11 @@ def with_grounded_response(
                 parts=[TextPart(text)],
                 finish_reason="stop",
                 metadata={
-                    "wb_grounding_policy": POLICY_VERSION,
+                    **(
+                        policy_metadata
+                        if policy_metadata is not None
+                        else {"wb_grounding_policy": POLICY_VERSION}
+                    ),
                     "rendered_by_application": True,
                 },
             )
