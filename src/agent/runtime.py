@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from src.core.config import AppSettings
+from src.integrations.onec.config import OneCSettings
 from src.integrations.wildberries.config import WBSettings
 from src.memory.store import MemoryStore
 from src.skills.catalog import SkillCatalog
@@ -30,5 +31,5 @@ def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
         settings,
         memory,
         skills,
-        build_tools(memory, skills, WBSettings(), settings.owner_id),
+        build_tools(memory, skills, WBSettings(), settings.owner_id, OneCSettings()),
     )

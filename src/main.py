@@ -12,6 +12,7 @@ from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.memory import render_memory_controls, save_conversation
+from src.ui.onec_reports import render_onec_reports
 from src.ui.reports import render_wb_reports
 
 
@@ -44,7 +45,12 @@ def main() -> None:
         st.error("Проверьте настройки в .env: адрес модели, лимиты и параметры памяти.")
         st.stop()
 
-    page = st.sidebar.radio("Раздел", ["Чат", "Отчёты WB"], key="app_section")
+    page = st.sidebar.radio(
+        "Раздел", ["Чат", "Отчёты WB", "Отчёты 1С"], key="app_section"
+    )
+    if page == "Отчёты 1С":
+        render_onec_reports(runtime.settings.owner_id)
+        return
     if page == "Отчёты WB":
         render_wb_reports(runtime.settings.owner_id)
         return
