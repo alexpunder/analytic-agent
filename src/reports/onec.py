@@ -77,7 +77,7 @@ def retail_breakdown_charts(summary: RetailSummary) -> tuple[ReportChart, ...]:
     charts = []
     for title, values in (
         ("Магазины: нетто-выручка", stores),
-        ("Товары goods: нетто-выручка", week.products),
+        ("Товары: нетто-выручка", week.products),
     ):
         points = [
             ChartPoint(
