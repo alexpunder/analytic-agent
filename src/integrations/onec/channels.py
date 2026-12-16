@@ -66,7 +66,8 @@ class ChannelService:
     async def collect(self, channel: str, week: date) -> ChannelResult:
         """Создать ограниченную demo-отгрузку и сохранить входы/готовые KPI.
 
-        channel=online, week — закрытая неделя Москвы; покрытие 2026-11-30.
+        channel=online/wholesale/golden_apple/production, week — закрытая неделя
+        Москвы; покрытие 2026-11-30. Выпуск не включает табель и ставки.
         Вне покрытия unavailable. При выключенном сборе/live/неизвестном канале
         ValueError. Это синтетический сценарий, не дополнительный REST-метод.
         """

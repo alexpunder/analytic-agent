@@ -182,6 +182,15 @@ onec_contracts/onec_retail и integrations/onec/retail.py. Методика — 
 При ONEC_ENABLED четыре узких tools общие для агента/MCP; live-розница запрещена.
 Политика onec-grounded-v1 использует результаты tools и каталог; draft отдельно.
 Сохраняй одинаковое представление в RES-001, не выдавай demo-правила за принятые.
+ONEC-007…010: страница «Отчёты 1С» хранит onec_retail_reports с версиями и
+источниками, без пересчёта при открытии. get_onec_channel_summary даёт online,
+wholesale, golden_apple, production — отдельные нормализованные mock-контракты,
+не новые REST-методы. Табеля/актуальных ставок нет: часы/ФОТ недоступны.
+reports/company.py складывает выбранные mock-каналы только при совместимых
+определениях/валюте/периоде и явном непересекающемся покрытии экономических событий;
+локальные UUID/rrdId разных API не доказательство. Полная выручка/прибыль null.
+scripts/check_onec_pilot.py: preflight/demo/reconcile офлайн, matched касается
+только выбранных контрольных метрик, не готовности УНФ. ONEC-010 live не завершён.
 Подробности — `WB_API.md` и README.
 Структура и инструкции расширения — в `ARCHITECTURE.md`.
 В `pyproject.toml`

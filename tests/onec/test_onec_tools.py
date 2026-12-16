@@ -47,6 +47,7 @@ async def test_mcp_and_agent_schemas_and_calls(runtime):
             "get_onec_retail_summary",
             "get_onec_retail_details",
             "get_onec_metric_definition",
+            "get_onec_channel_summary",
         ):
             assert published[name].annotations.read_only_hint
             assert published[name].output_schema
@@ -147,6 +148,51 @@ async def test_mixed_scope_retains_both_markers(runtime, monkeypatch):
     assert "1600.10" in output and "999777" not in output
     assert history[-1].metadata["onec_grounding_policy"] == "onec-grounded-v1"
     assert history[-1].metadata["wb_grounding_policy"] == "wb-grounded-v1"
+
+
+async def test_bad_snapshot_id_is_correctable_without_hidden_collection(
+    runtime, monkeypatch
+):
+    async def generate(messages, info):
+        parts = onec_parts(messages)
+        if not parts:
+            args = '{"channel":"golden_apple","week_start":"2026-11-30","snapshot_id":"invented"}'
+        elif len(parts) == 1:
+            content = parts[0].content
+            data = (
+                content.model_dump(mode="json")
+                if hasattr(content, "model_dump")
+                else content
+            )
+            assert data["kind"] == "onec_tool_issue"
+            args = '{"channel":"golden_apple","week_start":"2026-11-30"}'
+        else:
+            yield "Прибыль 999777"
+            return
+        yield {
+            0: DeltaToolCall(
+                name="get_onec_channel_summary",
+                json_args=args,
+                tool_call_id=str(len(parts)),
+            )
+        }
+
+    monkeypatch.setattr("src.llm.create_runtime", lambda: runtime)
+    monkeypatch.setattr(
+        "src.llm.OpenAIChatModel",
+        lambda *a, **k: FunctionModel(stream_function=generate),
+    )
+    history = []
+    text = "".join(
+        [
+            c
+            async for c in stream_reply(
+                "Отгрузки ЗЯ 1С", history, ChatSettings(_env_file=None)
+            )
+        ]
+    )
+    assert "2000" in text and "999777" not in text
+    assert len(onec_parts(history)) == 2
 
 
 async def test_tools_disabled_and_live_not_available(monkeypatch):
