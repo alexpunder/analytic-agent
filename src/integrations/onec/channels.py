@@ -3,6 +3,12 @@
 from datetime import date, datetime
 from uuid import uuid4
 
+from src.analytics.onec_production import (
+    ProductionLine,
+    ProductionPolicy,
+    ProductionSource,
+    calculate_production,
+)
 from src.analytics.onec_shipments import (
     ChannelResult,
     ShipmentLine,
@@ -67,11 +73,13 @@ class ChannelService:
         if (
             not self.settings.enabled
             or self.settings.mode != "mock"
-            or channel not in {"online", "wholesale", "golden_apple"}
+            or channel not in {"online", "wholesale", "golden_apple", "production"}
         ):
             raise ValueError("Канал доступен только в явно включённом mock")
         today = datetime.now(MOSCOW).date()
         period = iso_week_period(week, as_of=today)
+        if channel == "production":
+            return await self._production(week, period, today)
         source = ShipmentSource(
             source_id=str(uuid4()),
             owner_id=self.store.scope[0],
@@ -171,6 +179,73 @@ class ChannelService:
             warnings=(
                 *data["warnings"],
                 "Синтетика. Нет реального профиля, себестоимости и прибыли.",
+            ),
+        )
+        await self.save(
+            result,
+            {
+                "source": source.model_dump(mode="json"),
+                "policy": policy.model_dump(mode="json"),
+            },
+        )
+        return result
+
+    async def _production(self, week, period, today) -> ChannelResult:
+        source = ProductionSource(
+            source_id=str(uuid4()),
+            period=period,
+            status="complete" if week == date(2026, 11, 30) else "unavailable",
+            lines=tuple(
+                ProductionLine(
+                    line_id=f"line-{i}",
+                    document_id="output-demo",
+                    product_id=sku,
+                    occurred_at=f"{week}T12:00:00+03:00",
+                    quantity=amount,
+                )
+                for i, (sku, amount) in enumerate(
+                    (
+                        ("candle-demo", "100"),
+                        ("diffuser-demo", "50"),
+                        ("gshb-demo", "25"),
+                        ("semifinished-demo", "999"),
+                    )
+                )
+            )
+            if week == date(2026, 11, 30)
+            else (),
+        )
+        policy = ProductionPolicy(
+            product_areas={
+                "candle-demo": "candles",
+                "diffuser-demo": "diffusers",
+                "gshb-demo": "gshb",
+            },
+            excluded_product_ids=("semifinished-demo",),
+        )
+        data = calculate_production(source, policy, week, as_of=today)
+        result = ChannelResult(
+            snapshot_id=str(uuid4()),
+            source_id=source.source_id,
+            owner_id=self.store.scope[0],
+            database_id=self.settings.database_id,
+            channel="production",
+            methodology_version="onec-production-demo-v1",
+            period=period,
+            retrieved_at=datetime.now(MOSCOW),
+            status=data["status"],
+            metrics=data["metrics"],
+            products={},
+            areas=data["areas"],
+            units={
+                "output_units": "units",
+                "hours": "hours",
+                "productivity": "units/hour",
+                "estimated_labor": "RUB",
+            },
+            warnings=(
+                *data["warnings"],
+                "Синтетический выпуск, не данные УНФ компании.",
             ),
         )
         await self.save(

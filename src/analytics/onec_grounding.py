@@ -45,7 +45,7 @@ def is_onec_request(prompt: str) -> bool:
     return bool(
         re.search(r"(?<!\w)(?:1с|1c|унф)(?!\w)", prompt, re.I)
         and re.search(
-            r"выруч|розниц|чек|товар|свод|отч[её]т|прибыл|показател|магазин|продаж",
+            r"выруч|розниц|чек|товар|свод|отч[её]т|прибыл|показател|магазин|продаж|производ|выпуск|отгруз|опт",
             prompt,
             re.I,
         )
@@ -95,6 +95,12 @@ def render_channel(result: ChannelResult) -> str:
         )
     if result.truncated:
         lines.append("Детализация ограничена пятью строками.")
+    if result.areas:
+        lines.extend(["**Участки · выпуск**", "| ID | Шт. |", "| --- | ---: |"])
+        lines.extend(
+            f"| {_safe(area)} | {values.get('output_units') if result.status == 'complete' and values.get('output_units') is not None else 'недоступно'} |"
+            for area, values in result.areas.items()
+        )
     lines.append(
         f"Источник: `{_safe(result.source_id)}` · снимок `{_safe(result.snapshot_id)}` · версия `{_safe(result.methodology_version)}`."
     )
