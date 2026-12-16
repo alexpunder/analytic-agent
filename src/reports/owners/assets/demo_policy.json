@@ -1,0 +1,14 @@
+{
+  "id": "owners-demo",
+  "version": "owners-demo-policy-v1",
+  "demo_only": true,
+  "effective_from": "2020-01-01",
+  "effective_to": null,
+  "rationale": "Техническая политика для синтетики. Бизнес-правила компании не утверждены; ставки и коэффициенты не заданы.",
+  "rounding": "ROUND_HALF_UP",
+  "money_places": 2,
+  "retail_units_basis": "net_goods",
+  "include_deleted_documents": null,
+  "exclude_gift_certificates": true,
+  "rules": []
+}
