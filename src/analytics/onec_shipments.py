@@ -62,7 +62,7 @@ class ChannelResult(Contract):
     source_id: ID
     owner_id: ID
     database_id: ID
-    channel: Literal["online"] = "online"
+    channel: Literal["online", "wholesale", "golden_apple"] = "online"
     mode: Literal["mock"] = "mock"
     methodology_version: str = "onec-shipments-demo-v1"
     business_verified: Literal[False] = False
@@ -123,7 +123,7 @@ def calculate_shipments(
         if row.document_id in headers and headers[row.document_id] != header:
             issues.append("conflicting_document")
         headers[row.document_id] = header
-    docs, products, customers = set(), {}, {}
+    docs, products, customers, shipped_clients = set(), {}, {}, set()
     revenue, units = Decimal(0), Decimal(0)
     with localcontext() as context:
         context.prec = 64
@@ -145,6 +145,7 @@ def calculate_shipments(
             revenue += amount
             if sign > 0:
                 docs.add(row.document_id)
+                shipped_clients.add(row.buyer_id)
             customers[row.buyer_id] = customers.get(row.buyer_id, Decimal(0)) + amount
             if row.category == "goods":
                 units += sign * row.quantity
@@ -163,6 +164,19 @@ def calculate_shipments(
             "cost": None,
             "profit": None,
         }
+        positive = sorted(
+            (value for value in customers.values() if value > 0), reverse=True
+        )
+        positive_total = sum(positive, Decimal(0))
+        metrics.update(
+            unique_clients=Decimal(len(shipped_clients)),
+            revenue_per_client=money(revenue / len(shipped_clients))
+            if shipped_clients
+            else None,
+            top5_share=money(sum(positive[:5], Decimal(0)) / positive_total * 100)
+            if positive_total
+            else None,
+        )
     if issues:
         metrics = dict.fromkeys(metrics)
         products, customers = {}, {}
