@@ -16,6 +16,7 @@ from src.integrations.onec.channels import ChannelService
 from src.integrations.onec.config import OneCSettings
 from src.integrations.onec.retail import RetailService
 from src.integrations.wildberries.config import WBSettings
+from src.integrations.wildberries.products import WBProductService
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.chat_charts import ChatChart, collect_chat_charts
@@ -101,6 +102,44 @@ async def test_onec_details_unknown_and_card_limit(tmp_path):
     assert not collect_chat_charts(returned("get_onec_channel_summary", missing))[0]
 
 
+@pytest.mark.anyio
+async def test_product_and_production_charts_use_confirmed_values(
+    wb_view, tmp_path, monkeypatch
+):
+    settings = WBSettings(
+        _env_file=None, enabled=True, mode="mock", db_path=tmp_path / "wb.sqlite3"
+    )
+    products = await WBProductService(
+        WBWeeklySummaryService(WBService(settings, "test-owner"))
+    ).from_saved(date(2026, 11, 30), wb_view.sources, limit=5)
+    cards, _ = collect_chat_charts(returned("get_wb_product_breakdown", products))
+    assert cards and cards[0]["horizontal"]
+    actual = ChatChart.model_validate(cards[0])
+    values = {
+        f"nmId {p.nm_id}": p.revenue_before_spp.value
+        for p in products.products
+        if p.revenue_before_spp.status == "available"
+    }
+    assert {p.label: p.value for p in actual.chart.points} == values
+    onec = OneCSettings(
+        _env_file=None,
+        enabled=True,
+        mode="mock",
+        database_id="demo",
+        db_path=tmp_path / "onec.sqlite3",
+    )
+    result = await ChannelService(onec, "test-owner").collect(
+        "production", date(2026, 11, 30)
+    )
+    cards, _ = collect_chat_charts(returned("get_onec_channel_summary", result))
+    points = ChatChart.model_validate(cards[0]).chart.points
+    assert {p.label: p.value for p in points} == {
+        "Свечи": 100,
+        "Диффузоры": 50,
+        "ГШБ": 25,
+    }
+
+
 def test_untrusted_or_text_only_content_does_not_create_charts():
     assert collect_chat_charts(returned("unknown", {"revenue": 999777})) == ([], [])
     cards, notes = collect_chat_charts(returned("get_wb_summary", "not-json"))
@@ -157,3 +196,17 @@ def test_chat_charts_survive_rerun_followup_and_sqlite_reopen(monkeypatch):
     reopened.button(key="open_conversation").click().run()
     assert not reopened.exception and len(reopened.get("plotly_chart")) == 2
     assert reopened.session_state.messages[1]["charts"] == first["charts"]
+    ids = [element.proto.id for element in reopened.get("plotly_chart")]
+    assert len(set(ids)) == 2
+    # Старые сообщения без графиков и повреждённый новый снимок не ломают историю.
+    archived = [dict(message) for message in reopened.session_state.messages]
+    archived[1].pop("charts")
+    archived[-1]["charts"] = [{"schema_version": 999}]
+    reopened.session_state.messages = archived
+    reopened.run()
+    assert not reopened.exception and not reopened.get("plotly_chart")
+    reopened.session_state.messages = app.session_state.messages
+    reopened.run()
+    assert len(reopened.get("plotly_chart")) == 2
+    next(b for b in reopened.button if b.label == "Новый диалог").click().run()
+    assert not reopened.exception and not reopened.get("plotly_chart")

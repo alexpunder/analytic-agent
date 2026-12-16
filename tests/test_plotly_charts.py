@@ -30,7 +30,7 @@ def test_plotly_keeps_exact_money_and_signed_values():
     original = chart.model_dump_json()
     figure, omitted = plotly_figure(chart, horizontal=True)
     assert omitted == 0 and figure.layout.xaxis.rangemode == "tozero"
-    assert figure.data[0].customdata[0][2] == "1\u202f000,1"
+    assert figure.data[0].customdata[0][2] == "1\u202f000,10"
     assert 0 in figure.data[0].x and figure.data[1].x == (-0.01,)
     assert chart.model_dump_json() == original
     assert chart_rows(chart)[0]["Единица"] == "₽"

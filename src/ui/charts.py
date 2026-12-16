@@ -52,7 +52,7 @@ def unit_label(unit: str, currency: str | None = None) -> str:
     return labels.get(currency or unit, currency or labels.get(unit, unit))
 
 
-def exact_label(value: Decimal | int) -> str:
+def exact_label(value: Decimal | int, *, min_places: int = 0) -> str:
     """Отформатировать точное число для текста без float и округления."""
     number = Decimal(value)
     if not number.is_finite():
@@ -60,9 +60,18 @@ def exact_label(value: Decimal | int) -> str:
     if abs(number.adjusted()) > 100:
         return str(number)
     text = format(number, ",f").replace(",", "\u202f").replace(".", ",")
-    if "," in text:
-        text = text.rstrip("0").rstrip(",")
-    return text
+    whole, _, fraction = text.partition(",")
+    fraction = fraction.rstrip("0").ljust(min_places, "0")
+    return whole + ("," + fraction if fraction else "")
+
+
+def _places(chart):
+    return (
+        2
+        if chart.unit in {"money", "money_per_item", "RUB", "RUB/check", "units/check"}
+        or chart.currency in {"RUB/check", "units/check"}
+        else 0
+    )
 
 
 def chart_rows(chart: ReportChart) -> list[dict]:
@@ -71,7 +80,7 @@ def chart_rows(chart: ReportChart) -> list[dict]:
         {
             "Категория": p.label,
             "Период": p.period,
-            "Значение": exact_label(p.value),
+            "Значение": exact_label(p.value, min_places=_places(chart)),
             "Единица": unit_label(chart.unit, chart.currency),
         }
         for p in chart.points
@@ -124,7 +133,7 @@ def plotly_figure(
                     [
                         escape(p.label),
                         escape(p.period),
-                        escape(exact_label(p.value)),
+                        escape(exact_label(p.value, min_places=_places(chart))),
                         escape(unit_label(chart.unit, chart.currency)),
                     ]
                     for p, _ in values
@@ -205,7 +214,9 @@ def render_metric(label: str, value, unit: str, percent=None) -> None:
         )
     st.metric(
         label,
-        f"{exact_label(value)} {unit}" if value is not None else "—",
+        f"{exact_label(value, min_places=2 if '₽' in unit or '/' in unit else 0)} {unit}"
+        if value is not None
+        else "—",
         delta=delta,
         delta_color="off",
         help="Готовые показатели сохранённого расчёта. Прочерк означает недоступное значение.",

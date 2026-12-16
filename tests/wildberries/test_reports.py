@@ -186,7 +186,7 @@ def test_chart_float_conversion_is_display_only_and_currencies_do_not_mix():
     figure, skipped = plotly_figure(chart)
     assert skipped == 1
     assert list(figure.data[0].y) == [0.1]
-    assert figure.data[0].customdata[0][2] == "0,1"
+    assert figure.data[0].customdata[0][2] == "0,10"
     assert chart.points[0].value == Decimal("0.10")
 
 
