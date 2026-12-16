@@ -8,6 +8,8 @@ from pydantic import Field
 
 from src.analytics.onec_contracts import METRICS, VERSION, Contract
 from src.analytics.onec_retail import RetailPoint, RetailSummary
+from src.analytics.onec_shipments import ChannelResult
+from src.integrations.onec.channels import ChannelService
 from src.integrations.onec.config import OneCSettings
 from src.integrations.onec.retail import RetailService
 from src.tools.registry import ToolRegistry
@@ -179,3 +181,38 @@ def register_onec_tools(
         registry.register(tool)
     registry.register(get_onec_retail_summary, sequential=True)
     registry.register(get_onec_retail_details)
+
+    async def get_onec_channel_summary(
+        channel: Literal["online"],
+        week_start: date,
+        snapshot_id: Annotated[str | None, Field(max_length=100)] = None,
+    ) -> ChannelResult:
+        """Получить готовые KPI demo-канала 1С, без произвольных запросов/кода.
+
+        mode=mock, status, metrics и units описывают синтетику, не показатели УНФ.
+        null не ноль, business_verified=false. Без snapshot_id новый снимок
+        сохраняет входы и результат в SQLite; с ID только чтение своей области.
+        Прибыль/себестоимость недоступны, причины отклонений не подтверждаются.
+
+        Args:
+            channel: online — отгрузки выделенного покупателя ИМ.
+            week_start: Понедельник закрытой недели Москвы, демо 2026-11-30.
+            snapshot_id: ID предыдущего результата для чтения без сбора; не ID REST.
+        Returns:
+            Готовые KPI, источник, версия, период, до 5 товаров/клиентов и ограничения.
+        Raises:
+            ValueError: Неверный ID/период/канал или новый сбор в live/выключенном режиме.
+        """
+        channels = ChannelService(settings, owner_id)
+        if snapshot_id:
+            result = await channels.get(snapshot_id)
+            if (
+                result is None
+                or result.channel != channel
+                or result.period.start != week_start
+            ):
+                raise ValueError("Снимок не соответствует запросу")
+            return result
+        return await channels.collect(channel, week_start)
+
+    registry.register(get_onec_channel_summary, sequential=True)

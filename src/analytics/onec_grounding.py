@@ -7,11 +7,13 @@ from pydantic import ValidationError
 from pydantic_ai.messages import ModelResponse, ToolReturnPart
 
 from src.analytics.onec_contracts import METRICS
+from src.analytics.onec_shipments import ChannelResult
 from src.analytics.wb_grounding import GroundedAnswer
 from src.tools.onec import RetailView
 
 POLICY = "onec-grounded-v1"
 TOOLS = {
+    "get_onec_channel_summary",
     "get_onec_retail_summary",
     "get_onec_retail_details",
     "get_onec_metric_definition",
@@ -54,6 +56,49 @@ def _safe(value):
     return re.sub(
         r"([\\`*_{}\[\]()#+.!|<>])", r"\\\1", str(value).replace("\n", " ")[:150]
     )
+
+
+def render_channel(result: ChannelResult) -> str:
+    """Оформить только известные готовые KPI demo-канала без новых вычислений."""
+    titles = {
+        "revenue": "Нетто-выручка отгрузок",
+        "shipment_documents": "Документы отгрузки",
+        "average_shipment": "Средняя отгрузка",
+        "units": "Нетто-товарные единицы",
+        "unique_clients": "Клиенты с отгрузками",
+        "top5_share": "Доля пяти клиентов в положительной нетто-выручке",
+        "output_units": "Выпуск",
+        "hours": "Рабочие часы",
+        "productivity": "Производительность",
+        "estimated_labor": "Оценка прямой оплаты труда",
+        "cost": "Себестоимость",
+        "profit": "Прибыль",
+    }
+    lines = [
+        f"**Канал 1С: {_safe(result.channel)} · {result.period.start} — {result.period.end}**",
+        "⚠️ Демонстрационные синтетические данные. Бизнес-профиль не подтверждён.",
+        f"Полнота: {result.status}.",
+        "| Показатель | Значение |",
+        "| --- | ---: |",
+    ]
+    for key, value in result.metrics.items():
+        if key not in titles:
+            continue
+        shown = (
+            value
+            if result.status == "complete" and key not in {"cost", "profit"}
+            else None
+        )
+        lines.append(
+            f"| {titles[key]} | {shown if shown is not None else 'недоступно'} {_safe(result.units.get(key, '')) if shown is not None else ''} |"
+        )
+    if result.truncated:
+        lines.append("Детализация ограничена пятью строками.")
+    lines.append(
+        f"Источник: `{_safe(result.source_id)}` · снимок `{_safe(result.snapshot_id)}` · версия `{_safe(result.methodology_version)}`."
+    )
+    lines.extend(_safe(w) for w in result.warnings[:12])
+    return "\n\n".join(lines[:3]) + "\n\n" + "\n".join(lines[3:])
 
 
 def render_retail(view: RetailView) -> str:
@@ -117,7 +162,18 @@ def build_onec_answer(messages) -> GroundedAnswer:
                 if isinstance(part.content, str)
                 else part.content
             )
-            if part.tool_name in {"get_onec_retail_summary", "get_onec_retail_details"}:
+            if part.tool_name == "get_onec_channel_summary":
+                result = ChannelResult.model_validate(content)
+                texts.append(render_channel(result))
+                count += (
+                    sum(value is not None for value in result.metrics.values())
+                    if result.status == "complete"
+                    else 0
+                )
+            elif part.tool_name in {
+                "get_onec_retail_summary",
+                "get_onec_retail_details",
+            }:
                 view = RetailView.model_validate(content)
                 texts.append(render_retail(view))
                 count += (
