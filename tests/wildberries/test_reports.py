@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.store import WBReportStore
 from src.reports.wb import ChartPoint, ReportChart, WBReportService, report_charts
-from src.ui.reports import chart_spec
+from src.ui.charts import plotly_figure
 
 pytestmark = pytest.mark.anyio
 WEEK = date(2026, 11, 30)
@@ -183,12 +183,11 @@ def test_chart_float_conversion_is_display_only_and_currencies_do_not_mix():
             ),
         ],
     )
-    spec = chart_spec(chart)
-    assert spec["data"]["values"] == [
-        {"label": "WB", "period": "Неделя", "value": 0.1, "exact": "0.10"}
-    ]
+    figure, skipped = plotly_figure(chart)
+    assert skipped == 1
+    assert list(figure.data[0].y) == [0.1]
+    assert figure.data[0].customdata[0][2] == "0,1"
     assert chart.points[0].value == Decimal("0.10")
-    assert "RUB" in spec["encoding"]["y"]["title"]
 
 
 async def test_disabled_integration_blocks_creation_but_allows_read(report_service):
@@ -217,7 +216,7 @@ async def test_streamlit_report_open_rerun_and_refresh(monkeypatch, wb_settings)
     )
     first = app.session_state["wb_open_report"]
     assert len(await store.recent()) == 1
-    assert len(app.get("vega_lite_chart")) > 0
+    assert len(app.get("plotly_chart")) > 0
     with monkeypatch.context() as opening:
         opening.setattr(
             "src.integrations.wildberries.service.WBService.load",

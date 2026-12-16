@@ -1,6 +1,7 @@
 """Единое представление готовых точек: Plotly, точные подписи и таблица."""
 
 import math
+import re
 from collections import defaultdict
 from decimal import Decimal
 from html import escape
@@ -33,6 +34,21 @@ def unit_label(unit: str, currency: str | None = None) -> str:
         "account_statistics_currency": "валюта кабинета",
         "percent": "%",
     }
+    # В финансовой группе currency может быть задана и для количества в штуках.
+    if currency in {"units/check", "RUB/check", "checks", "units"}:
+        return labels[currency]
+    if unit in {
+        "item",
+        "units",
+        "checks",
+        "percent",
+        "hours",
+        "documents",
+        "units/check",
+    }:
+        return labels[unit]
+    if unit == "money_per_item":
+        return labels.get(currency, currency or "ден. ед.") + "/шт."
     return labels.get(currency or unit, currency or labels.get(unit, unit))
 
 
@@ -154,7 +170,8 @@ def plotly_figure(
 
 def render_chart(chart: ReportChart, *, key: str, horizontal: bool = False) -> None:
     """Показать готовый график с точной таблицей; взаимодействия не вызывают rerun."""
-    st.markdown(f"**{escape(chart.title)}**")
+    title = re.sub(r"([\\`*_{}\[\]()#+.!|<>])", r"\\\1", chart.title)
+    st.markdown(f"**{title}**")
     figure, skipped = plotly_figure(chart, horizontal=horizontal)
     if skipped:
         st.warning(
@@ -177,3 +194,19 @@ def render_chart(chart: ReportChart, *, key: str, horizontal: bool = False) -> N
         st.info("Подтверждённых точек для графика нет.")
     with st.expander("Значения графика", expanded=False):
         st.dataframe(chart_rows(chart), hide_index=True, width="stretch")
+
+
+def render_metric(label: str, value, unit: str, percent=None) -> None:
+    """Показать готовое значение/изменение; null и нулевая база не подменяются нулём."""
+    delta = None
+    if value is not None and percent is not None:
+        delta = (
+            ("+" if percent > 0 else "") + exact_label(percent) + "% к прошлой неделе"
+        )
+    st.metric(
+        label,
+        f"{exact_label(value)} {unit}" if value is not None else "—",
+        delta=delta,
+        delta_color="off",
+        help="Готовые показатели сохранённого расчёта. Прочерк означает недоступное значение.",
+    )
