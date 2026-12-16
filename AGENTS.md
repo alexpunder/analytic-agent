@@ -202,6 +202,11 @@ Conversation.messages сохраняют точные значения/исто�
 агента и без изменения регламента RES-001. Старые сообщения без charts допустимы.
 Экраны WB/розницы используют тот же рендерер; исходные схемы отчётов сохранены.
 План/результаты — VISUALIZATION_PLAN.md; экспорт отложен по просьбе пользователя.
+План полного mock-пайплайна отчёта ЛПР — OWNER_REPORT_PLAN.md, OR-001…007,
+ветка feature/owner-report-pipeline. Пока подготовлен только план. Предусмотрены
+семь типизированных разделов, отдельные constants/policies, нормализованные
+providers и различение computed_from_mock/synthetic_stub/unavailable.
+Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
 В `pyproject.toml`
 объявлены FastAPI, Uvicorn, PydanticAI (slim с extras `mcp,openai`), FastMCP,
 Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Версии зафиксированы
