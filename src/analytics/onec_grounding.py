@@ -9,7 +9,7 @@ from pydantic_ai.messages import ModelResponse, ToolReturnPart
 from src.analytics.onec_contracts import METRICS
 from src.analytics.onec_shipments import ChannelResult
 from src.analytics.wb_grounding import GroundedAnswer
-from src.tools.onec import RetailView
+from src.tools.onec import OneCToolIssue, RetailView
 
 POLICY = "onec-grounded-v1"
 TOOLS = {
@@ -161,7 +161,7 @@ def render_retail(view: RetailView) -> str:
 
 def build_onec_answer(messages) -> GroundedAnswer:
     """Создать проверяемый ответ или явную недоступность; не публиковать draft LLM."""
-    texts, count = [], 0
+    texts, count, missing_snapshot = [], 0, False
     for part in onec_parts(messages):
         try:
             content = (
@@ -169,6 +169,12 @@ def build_onec_answer(messages) -> GroundedAnswer:
                 if isinstance(part.content, str)
                 else part.content
             )
+            if hasattr(content, "model_dump"):
+                content = content.model_dump(mode="json")
+            if isinstance(content, dict) and content.get("kind") == "onec_tool_issue":
+                OneCToolIssue.model_validate(content)
+                missing_snapshot = True
+                continue
             if part.tool_name == "get_onec_channel_summary":
                 result = ChannelResult.model_validate(content)
                 texts.append(render_channel(result))
@@ -203,7 +209,11 @@ def build_onec_answer(messages) -> GroundedAnswer:
     return GroundedAnswer(
         text="\n\n".join(texts)
         if texts
-        else "Не удалось подтвердить показатели 1С инструментом. Проверьте ONEC_ENABLED=true, ONEC_MODE=mock и запросите демо за 2026-11-30. Данные рабочей УНФ не получены.",
+        else (
+            "Не удалось открыть сохранённый снимок 1С: ID недоступен либо не соответствует каналу/неделе. Показатели не получены. Для нового сбора нужен вызов без snapshot_id; ID нельзя придумывать."
+            if missing_snapshot
+            else "Не удалось подтвердить показатели 1С инструментом. Проверьте ONEC_ENABLED=true, ONEC_MODE=mock и запросите демо за 2026-11-30. Данные рабочей УНФ не получены."
+        ),
         status="grounded" if texts else "unverified",
         fact_count=count,
         policy_version=POLICY,

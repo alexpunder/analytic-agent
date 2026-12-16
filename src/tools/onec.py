@@ -35,6 +35,15 @@ class RetailView(Contract):
     warnings: tuple[str, ...]
 
 
+class OneCToolIssue(Contract):
+    """Техническая ошибка аргумента: нет новых финансовых фактов/скрытого сбора."""
+
+    kind: Literal["onec_tool_issue"] = "onec_tool_issue"
+    status: Literal["unavailable"] = "unavailable"
+    code: Literal["saved_snapshot_unavailable"] = "saved_snapshot_unavailable"
+    message: str = "Снимок недоступен либо не соответствует каналу/неделе. Для нового сбора повторите вызов без snapshot_id (или с JSON null). Для чтения нужен точный snapshot_id прежнего результата. Не придумывайте ID."
+
+
 def retail_view(
     result: RetailSummary, *, details: bool = False, limit: int = 5
 ) -> RetailView:
@@ -91,6 +100,14 @@ def register_onec_tools(
             "retail_mock_available": settings.enabled and settings.mode == "mock",
             "retail_live_available": False,
             "business_profile_verified": False,
+            "mock_channels": [
+                "retail",
+                "online",
+                "wholesale",
+                "golden_apple",
+                "production",
+            ],
+            "demo_week_start": "2026-11-30",
         }
 
     async def get_onec_retail_summary(
@@ -186,13 +203,15 @@ def register_onec_tools(
         channel: Literal["online", "wholesale", "golden_apple", "production"],
         week_start: date,
         snapshot_id: Annotated[str | None, Field(max_length=100)] = None,
-    ) -> ChannelResult:
+    ) -> ChannelResult | OneCToolIssue:
         """Получить готовые KPI demo-канала 1С, без произвольных запросов/кода.
 
         mode=mock, status, metrics и units описывают синтетику, не показатели УНФ.
         null не ноль, business_verified=false. Без snapshot_id новый снимок
         сохраняет входы и результат в SQLite; с ID только чтение своей области.
         Прибыль/себестоимость недоступны, причины отклонений не подтверждаются.
+        kind=onec_tool_issue означает ошибку ID без новых данных/скрытого сбора:
+        исправьте аргументы по message либо сообщите о недоступности пользователю.
 
         Args:
             channel: online — ИМ; wholesale — опт с исключениями по ID;
@@ -200,10 +219,11 @@ def register_onec_tools(
                 production — выпуск по участкам, без табеля/ставок/ФОТ.
             week_start: Понедельник закрытой недели Москвы, демо 2026-11-30.
             snapshot_id: ID предыдущего результата для чтения без сбора; не ID REST.
+                Не придумывайте ID. Для первого запроса всегда None/не передавать.
         Returns:
             Готовые KPI, источник, версия, период, до 5 товаров/клиентов и ограничения.
         Raises:
-            ValueError: Неверный ID/период/канал или новый сбор в live/выключенном режиме.
+            ValueError: Неверный период/канал или новый сбор в live/выключенном режиме.
         """
         channels = ChannelService(settings, owner_id)
         if snapshot_id:
@@ -213,7 +233,7 @@ def register_onec_tools(
                 or result.channel != channel
                 or result.period.start != week_start
             ):
-                raise ValueError("Снимок не соответствует запросу")
+                return OneCToolIssue()
             return result
         return await channels.collect(channel, week_start)
 

@@ -69,10 +69,10 @@ class ChannelResult(Contract):
     period: AnalysisPeriod
     retrieved_at: AwareDatetime
     status: Literal["complete", "partial", "unavailable"]
-    metrics: dict[str, Decimal | None]
-    units: dict[str, str]
-    products: dict[str, Decimal]
-    customers: dict[str, Decimal] = Field(default_factory=dict)
+    metrics: dict[str, Decimal | None] = Field(max_length=12)
+    units: dict[str, str] = Field(max_length=12)
+    products: dict[str, Decimal] = Field(max_length=5)
+    customers: dict[str, Decimal] = Field(default_factory=dict, max_length=5)
     areas: dict[str, dict[str, Decimal | None]] = Field(
         default_factory=dict, max_length=10
     )
