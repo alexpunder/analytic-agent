@@ -111,6 +111,7 @@ class SourceBinding(Contract):
     provider: ID
     scope_id: ID
     mode: Mode
+    domain: ChannelId | Literal["production"] | None = None
 
 
 class ReportContext(Contract):

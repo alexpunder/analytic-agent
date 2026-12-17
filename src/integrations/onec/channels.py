@@ -63,6 +63,51 @@ class ChannelService:
                 row = await cursor.fetchone()
         return ChannelResult.model_validate_json(row[0]) if row else None
 
+    async def get_inputs(
+        self, snapshot_id: str
+    ) -> (
+        tuple[ShipmentSource, ShipmentPolicy]
+        | tuple[ProductionSource, ProductionPolicy]
+        | None
+    ):
+        """Прочитать полные нормализованные входы своего снимка, без top-N и сети.
+
+        Args:
+            snapshot_id: ID ранее сохранённого ChannelResult своей базы/владельца.
+
+        Returns:
+            Проверенные source/policy отгрузок либо выпуска. Неизвестный/чужой ID
+            возвращает None. Это синтетические входы, не структура рабочей УНФ.
+            Повторного сбора и новых записей нет; повреждённый JSON/контракт — ошибка.
+        """
+        import json
+
+        if await self.get(snapshot_id) is None:
+            return None
+        async with self.store.connect() as db:
+            async with db.execute(
+                "SELECT body, inputs FROM onec_channel_snapshots WHERE id=? AND owner_id=? AND database_id=? AND mode=?",
+                (snapshot_id, *self.store.scope),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if row is None:
+            return None
+        result = ChannelResult.model_validate_json(row[0])
+        if (result.owner_id, result.database_id, result.mode) != self.store.scope:
+            raise ValueError("Метаданные снимка вне scope")
+        inputs = json.loads(row[1])
+        if result.channel == "production":
+            source = ProductionSource.model_validate(inputs["source"])
+            if source.source_id != result.source_id or source.period != result.period:
+                raise ValueError("Входы выпуска не соответствуют снимку")
+            return source, ProductionPolicy.model_validate(inputs["policy"])
+        source = ShipmentSource.model_validate(inputs["source"])
+        if (source.owner_id, source.database_id, source.mode) != self.store.scope:
+            raise ValueError("Входы снимка вне scope")
+        if source.source_id != result.source_id or source.period != result.period:
+            raise ValueError("Входы отгрузок не соответствуют снимку")
+        return source, ShipmentPolicy.model_validate(inputs["policy"])
+
     async def collect(self, channel: str, week: date) -> ChannelResult:
         """Создать ограниченную demo-отгрузку и сохранить входы/готовые KPI.
 

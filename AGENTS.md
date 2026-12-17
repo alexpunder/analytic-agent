@@ -206,7 +206,14 @@ Conversation.messages сохраняют точные значения/исто�
 ветка feature/owner-report-pipeline. OR-001 завершён: `src/reports/owners/`
 содержит контракты семи payload, пустой mock-blueprint, отдельные constants/policies
 и типизированный каталог задач. Шаблон pending/unavailable не вызывает источники,
-не сохраняется и не запускает LLM. OR-002…007 ещё не реализованы; каталог пока
+не сохраняется и не запускает LLM. OR-002: inputs/providers/adapters/mock.py
+и assets/demo_inputs.json дают типизированный набор текущей/предыдущей/годовой
+недель для anchor 2026-11-30. load_demo_inputs принимает явно включённые mock-сервисы,
+проверяет scope и встроенную demo-политику. Полные входы каналов читаются через
+ChannelService.get_inputs, без top-N. В SourceBinding добавлен необязательный domain;
+primary и stub привязки разделены. Карты событий/SKU и состав WoW/YoY заданы явно
+для demo; это не подтверждение live или отсутствия пересечений реальных источников.
+Bundle/stub-входы пока не сохраняются. OR-003…007 ещё не реализованы; каталог пока
 не подключён к UI/исполнителю. Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
