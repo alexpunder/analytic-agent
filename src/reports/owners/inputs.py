@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from src.integrations.marketplaces.models import NativeAnalytics
 from src.reports.owners.base import ID, Contract, Currency, Exact, Text, require_unique
 from src.reports.owners.constants import (
     MAX_ROWS,
@@ -93,6 +94,7 @@ class ChannelInput(Contract):
     upstream_ids: tuple[ID, ...] = Field(default=(), max_length=100)
     native_event_ids: tuple[ID, ...] = Field(default=(), max_length=10000)
     expenses: tuple["ExpenseInput", ...] = Field(default=(), max_length=1000)
+    operational_input: NativeAnalytics | None = None
 
     @model_validator(mode="after")
     def unique(self):

@@ -36,6 +36,7 @@ from src.reports.owners.inputs import (
     PeriodRole,
     SkuMapInput,
 )
+from src.reports.owners.marketplaces import MarketplaceAnalyticsProvider
 from src.reports.owners.models import (
     DimensionRef,
     ProviderResult,
@@ -136,6 +137,9 @@ def bind_demo_sources(
     wb: WBWeeklySummaryService,
     retail: RetailService,
     channels: ChannelService,
+    marketplace_profile: Literal[
+        "normalized_stub", "native_analytics_mock"
+    ] = "normalized_stub",
 ) -> ReportContext:
     """Зафиксировать явные runtime-привязки; не переопределять уже заданный scope.
 
@@ -213,6 +217,19 @@ def bind_demo_sources(
                 mode="mock",
             )
         )
+    if marketplace_profile == "native_analytics_mock":
+        for domain, scope in (("ozon", "mock-ozon-client"), ("yandex", "4242")):
+            bindings.append(
+                SourceBinding(
+                    key=f"{domain}_analytics",
+                    provider=f"{domain}_analytics_mock",
+                    scope_id=scope,
+                    mode="mock",
+                    domain=domain,
+                )
+            )
+    elif marketplace_profile != "normalized_stub":
+        raise ValueError("Неизвестный профиль marketplaces")
     if context.bindings and context.bindings != tuple(bindings):
         raise ValueError("Контекст уже содержит другие привязки")
     return ReportContext.model_validate(
@@ -275,6 +292,9 @@ async def load_demo_inputs(
     retail: RetailService,
     channels: ChannelService,
     now: datetime,
+    marketplace_profile: Literal[
+        "normalized_stub", "native_analytics_mock"
+    ] = "normalized_stub",
 ) -> DemoInputs:
     """Получить выбранные входы трёх недель для семи разделов, без агента и отчётного store.
 
@@ -284,6 +304,8 @@ async def load_demo_inputs(
         retail: Включённая mock-розница того же владельца.
         channels: Mock-каналы той же базы, что retail; используются полные входы.
         now: Время с поясом для provenance stub; не время обновления реальных данных.
+        marketplace_profile: normalized_stub — полный синтетический экран; native_analytics_mock
+            — отдельная проекция оперативных Ozon/ЯМ с неизвестными финансовыми KPI.
 
     Returns:
         DemoInputs с явными связями и полным/неполным/unavailable результатом каждого
@@ -302,7 +324,20 @@ async def load_demo_inputs(
         raise ValueError("Полный demo-набор поддерживает только неделю 2026-11-30")
     if context.policy != load_demo_policy():
         raise ValueError("Для набора OR-002 поддержана только встроенная demo-политика")
-    context = bind_demo_sources(context, wb=wb, retail=retail, channels=channels)
+    if (
+        marketplace_profile == "native_analytics_mock"
+        and context.request.demo_scenario != DemoScenario.FULL
+    ):
+        raise ValueError(
+            "Native-профиль пока поддержан только для full_demo; ошибки его транспортов тестируются отдельно"
+        )
+    context = bind_demo_sources(
+        context,
+        wb=wb,
+        retail=retail,
+        channels=channels,
+        marketplace_profile=marketplace_profile,
+    )
     roles: tuple[PeriodRole, ...] = (
         ("current", "previous", "year_ago")
         if context.periods.year_ago
@@ -315,7 +350,14 @@ async def load_demo_inputs(
         for role in roles:
             period = selected_period(context, role)
             for domain in (*fixture.expected_channels, "production", "lamoda"):
-                if domain == "retail":
+                if (
+                    domain in {"ozon", "yandex"}
+                    and marketplace_profile == "native_analytics_mock"
+                ):
+                    result = await MarketplaceAnalyticsProvider(
+                        domain, role, now=now
+                    ).load(context)
+                elif domain == "retail":
                     result = await RetailProvider(retail, role).load(context)
                 elif domain == "wb":
                     result = await WBProvider(wb, role).load(context)
@@ -345,7 +387,11 @@ async def load_demo_inputs(
                         status="complete" if data else "unavailable",
                     ).load(context)
                 if result.data:
-                    data = _coverage(fixture, result.data)
+                    data = (
+                        _coverage(fixture, result.data)
+                        if result.data.operational_input is None
+                        else result.data
+                    )
                     result = ProviderResult[ChannelInput](
                         source=result.source, data=data
                     )
