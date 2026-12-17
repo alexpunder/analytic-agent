@@ -48,10 +48,18 @@ Lamoda недельно недоступна. Суммы операций WB с�
 Проверка без модели и реального API:
 
 ```powershell
-uv run pytest tests/test_owner_report_providers.py tests/test_owner_report_contracts.py -q
+uv run pytest tests/test_owner_report_contracts.py tests/test_owner_report_providers.py tests/test_owner_report_sections.py -q
 ```
 
-Сборка полного отчёта, сохранение bundle и карточки запуска в UI — следующие этапы.
+OR-003 добавил чистую сборку: `src.reports.owners.sections.build_owner_report(inputs,
+created_at=...)` возвращает семь готовых разделов без API, SQLite и модели.
+Она считает итоги выбранных demo-каналов, отдельные сопоставимые WoW/YoY,
+маржу при подтверждённом покрытии себестоимости, труд по табелю/ставкам
+и общий топ товаров Розницы/ИМ. Факты содержат ссылки на готовые метрики/источники.
+Несовместимые определения, валюты, пересечения событий и пропуски дают null
+с причиной. Диагностические расходы МП сохраняются по группам/валютам;
+они не образуют полный P&L. Даже full_demo остаётся partial и business_verified=false.
+Сохранение bundle/отчёта и CLI — OR-004; подключение агента и экрана — OR-005/006.
 
 Подготовка API Ozon/ЯМ — [MARKETPLACE_API_PLAN.md](MARKETPLACE_API_PLAN.md).
 Дополнительный профиль `load_demo_inputs(..., marketplace_profile="native_analytics_mock")`

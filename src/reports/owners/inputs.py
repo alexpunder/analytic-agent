@@ -284,6 +284,17 @@ class DemoInputs(Contract):
                 ):
                     raise ValueError("Native finance вне scope/периода канала")
         require_unique(keys, "provider.channel_periods")
+        for label, results in (("costs", self.costs), ("labor", self.labor)):
+            if any(
+                r.source.period is None or r.source.kind != "transactional"
+                for r in results
+            ):
+                raise ValueError(
+                    f"{label}: нужен явный операционный период даже без данных"
+                )
+            require_unique(
+                [r.source.period for r in results], f"provider.{label}_periods"
+            )
         require_unique(self.expected_channels, "expected_channels")
         for channels in (
             self.comparable_channels.previous,

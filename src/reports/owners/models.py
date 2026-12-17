@@ -258,15 +258,45 @@ class MetricRef(Contract):
     metric_id: ID
 
 
+class MetricChange(Contract):
+    """Разница в единицах ряда; процент к модулю базы, null при нулевой базе."""
+
+    current_id: ID
+    reference_id: ID
+    absolute: Exact | None = None
+    percent: Exact | None = None
+    reason: Text | None = None
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.absolute is None and (self.percent is not None or not self.reason):
+            raise ValueError("Неизвестное изменение требует причины и null процентов")
+        if self.percent is None and not self.reason:
+            raise ValueError("Отсутствие процента требует причины")
+        return self
+
+
 class MetricSeries(Contract):
     """Сопоставимые значения; разницы/проценты вычислит сборщик, не валидатор DTO."""
 
     current: ReportMetric
     previous: ReportMetric | None = None
     year_ago: ReportMetric | None = None
+    previous_change: MetricChange | None = None
+    year_ago_change: MetricChange | None = None
 
     @model_validator(mode="after")
     def compatible(self):
+        for change, reference in (
+            (self.previous_change, self.previous),
+            (self.year_ago_change, self.year_ago),
+        ):
+            if change and (
+                reference is None
+                or (change.current_id, change.reference_id)
+                != (self.current.id, reference.id)
+            ):
+                raise ValueError("Изменение ссылается вне своего ряда")
         require_unique(
             [m.id for m in (self.current, self.previous, self.year_ago) if m],
             "series.metrics",
@@ -351,6 +381,14 @@ class SummaryPayload(MetricGroup):
     kind: Literal["summary"] = "summary"
     total_channels: tuple[ChannelId, ...] = ()
     comparable_channels: tuple[ChannelId, ...] = ()
+    previous_channels: tuple[ChannelId, ...] = ()
+    year_ago_channels: tuple[ChannelId, ...] = ()
+    comparable_previous: tuple[MetricSeries, ...] = Field(
+        default=(), max_length=MAX_SERIES
+    )
+    comparable_year_ago: tuple[MetricSeries, ...] = Field(
+        default=(), max_length=MAX_SERIES
+    )
 
 
 class ChannelEconomicsPayload(Contract):
@@ -367,25 +405,44 @@ class RetailPayload(MetricGroup):
     kind: Literal["retail"] = "retail"
     stores: tuple[EntityRow, ...] = Field(default=(), max_length=MAX_ROWS)
     comparable_store_ids: tuple[ID, ...] = Field(default=(), max_length=MAX_ROWS)
+    comparable_previous_ids: tuple[ID, ...] = Field(default=(), max_length=MAX_ROWS)
+    comparable_previous: tuple[MetricSeries, ...] = Field(
+        default=(), max_length=MAX_SERIES
+    )
+    comparable_year_ago: tuple[MetricSeries, ...] = Field(
+        default=(), max_length=MAX_SERIES
+    )
 
     @model_validator(mode="after")
     def stores_valid(self):
         require_unique([r.entity.id for r in self.stores], "stores")
         require_unique(self.comparable_store_ids, "comparable_stores")
+        require_unique(self.comparable_previous_ids, "comparable_previous_stores")
         if any(r.entity.kind != "store" for r in self.stores):
             raise ValueError("Розница ожидает разрез store")
-        if not set(self.comparable_store_ids) <= {r.entity.id for r in self.stores}:
+        if not {*self.comparable_store_ids, *self.comparable_previous_ids} <= {
+            r.entity.id for r in self.stores
+        }:
             raise ValueError("Сопоставимый магазин отсутствует в разделе")
         return self
 
 
 class MarketplacesPayload(ChannelEconomicsPayload):
     kind: Literal["marketplaces"] = "marketplaces"
+    expense_series: tuple[MetricSeries, ...] = Field(default=(), max_length=MAX_ROWS)
 
     @model_validator(mode="after")
     def channels(self):
         if any(r.channel not in MARKETPLACE_CHANNELS for r in self.rows):
             raise ValueError("Ожидается канал маркетплейса")
+        if any(
+            s.current.channel not in MARKETPLACE_CHANNELS
+            or not s.current.definition_id.startswith("expense_")
+            for s in self.expense_series
+        ):
+            raise ValueError(
+                "Расходы требуют канал маркетплейса и определение expense_*"
+            )
         return self
 
 
@@ -468,6 +525,10 @@ class SectionResult(Contract):
         """Вернуть все ряды payload для проверки ссылок, без расчёта или загрузки данных."""
         payload = self.payload
         result = list(payload.series) if isinstance(payload, MetricGroup) else []
+        if isinstance(payload, (SummaryPayload, RetailPayload)):
+            result.extend((*payload.comparable_previous, *payload.comparable_year_ago))
+        if isinstance(payload, MarketplacesPayload):
+            result.extend(payload.expense_series)
         rows = ()
         if isinstance(payload, ChannelEconomicsPayload):
             rows = payload.rows
