@@ -10,12 +10,43 @@ METHODOLOGY_VERSION = "owners-demo-methodology-v1"
 SCENARIO_VERSION = "analytics-scenarios-v1"
 PROVIDER_ADAPTER_VERSION = "owners-adapters-v1"
 DEMO_REVENUE_SEMANTICS = "demo-net-revenue-after-seller-discount-v1"
+DEMO_CURRENCY = "RUB"
+DEMO_COST_BASIS = "synthetic-channel-cost-v1"
+RATIO_PLACES = 2
+CALCULATION_PRECISION = 64
 TIMEZONE = "Europe/Moscow"
 MAX_SOURCES = 100
 MAX_SERIES = 32
 MAX_ROWS = 100
 TOP_PRODUCTS = 5
 MAX_FACTS = 100
+FACTS_PER_SECTION = 6
+SUMMARY_FACTS_LIMIT = 9
+ECONOMIC_METRICS = (
+    "revenue",
+    "cost",
+    "gross_margin",
+    "margin_percent",
+    "operating_profit",
+)
+RETAIL_METRICS = ("revenue", "sale_checks", "units", "average_check", "items_per_check")
+COMMERCIAL_METRICS = (
+    "revenue",
+    "shipment_documents",
+    "units",
+    "clients",
+    "average_shipment",
+    "revenue_per_client",
+    "top5_share",
+)
+MARKETPLACE_METRICS = ("revenue", "orders_units", "realized_units", "average_price")
+PRODUCTION_METRICS = (
+    "output_units",
+    "hours",
+    "productivity",
+    "estimated_labor",
+    "labor_per_item",
+)
 
 
 class SectionId(StrEnum):
@@ -115,6 +146,14 @@ METRIC_SPECS = MappingProxyType(
         "productivity": ("Производительность", Unit.ITEMS_PER_HOUR),
         "estimated_labor": ("Оценка прямой оплаты труда", Unit.MONEY),
         "labor_per_item": ("Оценка труда на единицу", Unit.MONEY_PER_ITEM),
+        "expense_logistics": ("Логистика площадки", Unit.MONEY),
+        "expense_storage": ("Хранение", Unit.MONEY),
+        "expense_acceptance": ("Приёмка", Unit.MONEY),
+        "expense_penalties": ("Штрафы", Unit.MONEY),
+        "expense_deductions": ("Удержания", Unit.MONEY),
+        "expense_remuneration_adjustment": ("Корректировка вознаграждения", Unit.MONEY),
+        "expense_sales_commission": ("Комиссия площадки", Unit.MONEY),
+        "expense_acquiring": ("Эквайринг", Unit.MONEY),
     }
 )
 
