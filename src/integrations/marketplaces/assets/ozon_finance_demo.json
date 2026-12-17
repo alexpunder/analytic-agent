@@ -1,0 +1,50 @@
+{
+  "synthetic": true,
+  "accrual_types": [
+    {"id": 10, "name": "Демонстрационная логистика", "description": "Только mock; не утверждённая классификация расходов"},
+    {"id": 20, "name": "Демонстрационное хранение", "description": "Только mock"},
+    {"id": 30, "name": "Демонстрационная обработка контейнера", "description": "Только mock"}
+  ],
+  "accruals": [
+    {
+      "day_offset": 0,
+      "accrual_id": 1001,
+      "accrued_category": "POSTING",
+      "unit_number": "demo-posting-sale",
+      "total_amount": {"amount": "850.10", "currency": "RUB"},
+      "posting": {"delivery_schema": "FBO", "products": [
+        {"sku": 1001, "quantity": 2,
+         "commission": {"seller_price": {"amount": "1000.10", "currency": "RUB"}, "sale_price": {"amount": "900.10", "currency": "RUB"}, "sale_commission": {"amount": "-120.00", "currency": "RUB"}, "commission_ratio": "0.120000"},
+         "delivery": {"total_accrued": {"amount": "-30.00", "currency": "RUB"}, "services": [{"type_id": 10, "accrued": {"amount": "-30.00", "currency": "RUB"}}]}}
+      ]}
+    },
+    {
+      "day_offset": 0,
+      "accrual_id": 1002,
+      "accrued_category": "NON_ITEM",
+      "unit_number": "demo-storage",
+      "total_amount": {"amount": "-50.00", "currency": "RUB"},
+      "non_item_fee": {"type_id": 20, "accrued": {"amount": "-50.00", "currency": "RUB"}}
+    },
+    {
+      "day_offset": 2,
+      "accrual_id": 1003,
+      "accrued_category": "POSTING",
+      "unit_number": "demo-posting-return",
+      "total_amount": {"amount": "-450.00", "currency": "RUB"},
+      "posting": {"delivery_schema": "FBS", "products": [
+        {"sku": 1001, "quantity": 1,
+         "commission": {"seller_price": {"amount": "-500.00", "currency": "RUB"}, "sale_commission": {"amount": "60.00", "currency": "RUB"}},
+         "delivery": {"total_accrued": {"amount": "-10.00", "currency": "RUB"}, "services": [{"type_id": 10, "accrued": {"amount": "-10.00", "currency": "RUB"}}]}}
+      ]}
+    },
+    {
+      "day_offset": 6,
+      "accrual_id": 1004,
+      "accrued_category": "CONTAINER_FEES",
+      "unit_number": "demo-container",
+      "total_amount": {"amount": "-5.00", "currency": "CNY"},
+      "container_fees": {"fees": [{"type_id": 30, "accrued": {"amount": "-5.00", "currency": "CNY"}}]}
+    }
+  ]
+}

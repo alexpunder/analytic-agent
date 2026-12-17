@@ -73,6 +73,38 @@ class OzonAnalyticsRequest(Contract):
     offset: StrictInt = Field(default=0, ge=0)
 
 
+class OzonAccrualDayRequest(Contract):
+    day: date = Field(alias="date", serialization_alias="date")
+    last_id: str = ""
+    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+
+class OzonRealizationListRequest(Contract):
+    from_: date = Field(alias="from", serialization_alias="from")
+    to: date
+    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+    @model_validator(mode="after")
+    def bounded(self):
+        if not 0 <= (self.to - self.from_).days < 31:
+            raise ValueError("Список реализации ограничен 31 днём")
+        return self
+
+
+class OzonReportNumberRequest(Contract):
+    number: str = Field(min_length=1, max_length=255)
+
+
+class OzonReportInfoRequest(Contract):
+    code: str = Field(min_length=1, max_length=255)
+
+
+class OzonPostingAccrualRequest(Contract):
+    posting_numbers: tuple[Annotated[str, Field(min_length=1, max_length=255)], ...] = (
+        Field(min_length=1, max_length=200)
+    )
+
+
 class YandexShowsRequest(Contract):
     campaignId: PositiveId
     dateFrom: date
@@ -101,10 +133,18 @@ class PlannedRequest(Contract):
     window: Window
     used_by: tuple[Role, ...]
     schema_status: Literal[
-        "official_snapshot", "documentation_projection", "blocked_schema"
+        "official_snapshot",
+        "provided_snapshot",
+        "documentation_projection",
+        "blocked_schema",
     ]
     body: (
         OzonAnalyticsRequest
+        | OzonAccrualDayRequest
+        | OzonRealizationListRequest
+        | OzonReportNumberRequest
+        | OzonReportInfoRequest
+        | OzonPostingAccrualRequest
         | YandexShowsRequest
         | YandexPeriodRequest
         | YandexMonthlyRequest
@@ -117,7 +157,8 @@ class PlannedRequest(Contract):
 class MarketplacePlan(Contract):
     scope: MarketplaceScope
     reporting_timezone: Literal["Europe/Moscow"] = "Europe/Moscow"
-    version: Literal[PLAN_VERSION] = PLAN_VERSION
+    version: Literal["marketplace-preparation-v1", PLAN_VERSION] = PLAN_VERSION
+    ozon_contract_sha256: str | None = None
     requests: tuple[PlannedRequest, ...] = Field(max_length=100)
     limitations: tuple[str, ...]
 

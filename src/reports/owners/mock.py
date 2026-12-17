@@ -222,7 +222,9 @@ def bind_demo_sources(
             bindings.append(
                 SourceBinding(
                     key=f"{domain}_analytics",
-                    provider=f"{domain}_analytics_mock",
+                    provider="ozon_native_mock"
+                    if domain == "ozon"
+                    else "yandex_analytics_mock",
                     scope_id=scope,
                     mode="mock",
                     domain=domain,
@@ -533,7 +535,11 @@ async def load_demo_inputs(
             "sku_map", None, fixture.sku_map, now=now, version=fixture.version
         ).load(context)
     count = sum(
-        len(r.data.products) + len(r.data.entities) + len(r.data.native_event_ids)
+        len(r.data.products)
+        + len(r.data.entities)
+        + len(r.data.native_event_ids)
+        + (len(r.data.operational_input.rows) if r.data.operational_input else 0)
+        + (len(r.data.financial_input.accruals) if r.data.financial_input else 0)
         for r in selected
         if r.data
     )

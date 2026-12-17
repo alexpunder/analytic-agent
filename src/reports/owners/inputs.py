@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from src.integrations.marketplaces.models import NativeAnalytics
+from src.integrations.marketplaces.ozon_models import OzonFinanceSnapshot
 from src.reports.owners.base import ID, Contract, Currency, Exact, Text, require_unique
 from src.reports.owners.constants import (
     MAX_ROWS,
@@ -95,6 +96,7 @@ class ChannelInput(Contract):
     native_event_ids: tuple[ID, ...] = Field(default=(), max_length=10000)
     expenses: tuple["ExpenseInput", ...] = Field(default=(), max_length=1000)
     operational_input: NativeAnalytics | None = None
+    financial_input: OzonFinanceSnapshot | None = None
 
     @model_validator(mode="after")
     def unique(self):
@@ -263,6 +265,24 @@ class DemoInputs(Contract):
             keys.append((binding.domain, result.source.period))
             if result.data and result.data.domain != binding.domain:
                 raise ValueError("Канал не соответствует привязке")
+            if result.data and result.data.operational_input:
+                native = result.data.operational_input
+                if (
+                    native.scope_id != binding.scope_id
+                    or native.marketplace != binding.domain
+                    or (native.window.start, native.window.end)
+                    != (result.data.period.start, result.data.period.end)
+                ):
+                    raise ValueError("Native analytics вне scope/периода канала")
+            if result.data and result.data.financial_input:
+                finance = result.data.financial_input
+                if (
+                    binding.domain != "ozon"
+                    or finance.client_id != binding.scope_id
+                    or (finance.window.start, finance.window.end)
+                    != (result.data.period.start, result.data.period.end)
+                ):
+                    raise ValueError("Native finance вне scope/периода канала")
         require_unique(keys, "provider.channel_periods")
         require_unique(self.expected_channels, "expected_channels")
         for channels in (

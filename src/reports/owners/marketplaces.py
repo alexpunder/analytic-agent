@@ -1,5 +1,6 @@
 """Явный профиль native analytics mock; он не подменяет реализацию суммой заказов."""
 
+import hashlib
 from datetime import datetime
 from typing import Literal
 
@@ -12,6 +13,8 @@ from src.integrations.marketplaces.native import (
     collect_mock_ozon_analytics,
     collect_mock_yandex_analytics,
 )
+from src.integrations.marketplaces.ozon_finance import OzonFinanceCollector
+from src.integrations.marketplaces.ozon_finance_mock import OzonFinanceMock
 from src.reports.owners.adapters import input_metric
 from src.reports.owners.inputs import ChannelInput, PeriodRole
 from src.reports.owners.models import ProviderResult, ReportContext
@@ -34,15 +37,24 @@ class MarketplaceAnalyticsProvider:
                 ID фиктивного магазина передаёт runtime-профиль, не LLM.
         Returns:
             Частичный ChannelInput с точными native-строками и суммой ordered_units.
-            Выручка реализации/реализованные штуки/средняя цена null: нет финансовых
-            источников и сверки календарной зоны. Карты экономических событий нет;
+            Для Ozon дополнительно сохраняется financial_input по Swagger: все
+            страницы начислений, каталог и транспортные файлы. Финансовая методика,
+            структура листов и календарная зона не подтверждены: выручка реализации,
+            реализованные штуки и средняя цена null. Карты экономических событий нет;
             SKU/day аналитики нельзя выдавать за события реализации. Нет сети,
             store, ключей или запуска модели; артефакт доступен в operational_input.
         """
         key = f"{self.domain}_analytics"
-        binding = mock_binding(context, key, provider=f"{self.domain}_analytics_mock")
+        binding = mock_binding(
+            context,
+            key,
+            provider="ozon_native_mock"
+            if self.domain == "ozon"
+            else "yandex_analytics_mock",
+        )
         period = selected_period(context, self.role)
         window = Window(start=period.start, end=period.end)
+        finance = None
         if self.domain == "ozon":
             native = await collect_mock_ozon_analytics(
                 window,
@@ -50,6 +62,11 @@ class MarketplaceAnalyticsProvider:
                 transport=httpx.MockTransport(OzonAnalyticsMock()),
                 max_rows=min(10000, context.max_source_rows),
             )
+            finance = await OzonFinanceCollector(
+                binding.scope_id,
+                httpx.MockTransport(OzonFinanceMock(period.start)),
+                max_rows=min(10000, context.max_source_rows),
+            ).collect(window)
         else:
             native = await collect_mock_yandex_analytics(
                 window,
@@ -79,11 +96,18 @@ class MarketplaceAnalyticsProvider:
             key,
             period,
             now=self.now,
-            version=NATIVE_SOURCE_VERSION,
+            version=finance.version if finance else NATIVE_SOURCE_VERSION,
             status="partial",
             origin="computed_from_mock",
-            snapshot_id=native.snapshot_id,
-            limitations=native.limitations,
+            snapshot_id=hashlib.sha256(
+                f"{native.snapshot_id}/{finance.snapshot_id}".encode()
+            ).hexdigest()
+            if finance
+            else native.snapshot_id,
+            limitations=(
+                *native.limitations,
+                *(finance.limitations if finance else ()),
+            ),
         )
         return ProviderResult[ChannelInput](
             source=source,
@@ -91,7 +115,10 @@ class MarketplaceAnalyticsProvider:
                 domain=self.domain,
                 period=period,
                 metrics=tuple(metrics),
-                upstream_ids=(native.snapshot_id,),
+                upstream_ids=(native.snapshot_id, finance.snapshot_id)
+                if finance
+                else (native.snapshot_id,),
                 operational_input=native,
+                financial_input=finance,
             ),
         )

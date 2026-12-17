@@ -5,11 +5,18 @@ from datetime import date, timedelta
 
 from src.analytics.wb_weekly import iso_week_period, year_ago_start
 from src.integrations.marketplaces.constants import OZON_METHODS
-from src.integrations.marketplaces.contracts import validate_yandex, yandex_contracts
+from src.integrations.marketplaces.contracts import (
+    ozon_snapshot,
+    validate_ozon,
+    validate_yandex,
+    yandex_contracts,
+)
 from src.integrations.marketplaces.models import (
     MarketplacePlan,
     MarketplaceScope,
+    OzonAccrualDayRequest,
     OzonAnalyticsRequest,
+    OzonRealizationListRequest,
     PlannedRequest,
     Role,
     Window,
@@ -54,7 +61,7 @@ def build_marketplace_plan(
                 path=OZON_METHODS["analytics"],
                 window=week,
                 used_by=(role,),
-                schema_status="documentation_projection",
+                schema_status="provided_snapshot",
                 body=OzonAnalyticsRequest(date_from=week.start, date_to=week.end),
                 note="revenue — сумма заказов; это не реализация. Пагинация offset, ограничение частоты/истории.",
             )
@@ -68,9 +75,11 @@ def build_marketplace_plan(
                     path=OZON_METHODS["accrual_day"],
                     window=Window(start=current, end=current),
                     used_by=(role,),
-                    schema_status="blocked_schema",
-                    body=None,
-                    note="Кандидат: дневные начисления и cursor. Нужна актуальная официальная схема; type_id нельзя классифицировать по названию.",
+                    schema_status="provided_snapshot",
+                    body=OzonAccrualDayRequest.model_validate(
+                        {"date": current, "last_id": ""}
+                    ),
+                    note="История начислений с 01.01.2022; повторять date с last_id, курсор живёт 15 минут. Соответствие схеме не доказывает доступность периода или бизнес-классификацию type_id.",
                 )
             )
         requests.append(
@@ -80,7 +89,7 @@ def build_marketplace_plan(
                 path=OZON_METHODS["accrual_types"],
                 window=week,
                 used_by=(role,),
-                schema_status="blocked_schema",
+                schema_status="provided_snapshot",
                 body=None,
                 note="Справочник начислений; запросить и сохранить его версию до финансовой нормализации.",
             )
@@ -135,9 +144,11 @@ def build_marketplace_plan(
                     path=OZON_METHODS["realization_list"],
                     window=whole,
                     used_by=(role,),
-                    schema_status="blocked_schema",
-                    body=None,
-                    note="Нужны все номера документов месяца → number/create или number/posting/create → report/info. Схемы и опубликованность документов пока не подтверждены.",
+                    schema_status="provided_snapshot",
+                    body=OzonRealizationListRequest.model_validate(
+                        {"from": whole.start, "to": whole.end}
+                    ),
+                    note="Все номера документов месяца → number/create или number/posting/create → report/info. Схема подтверждена предоставленным файлом; опубликованность документов неизвестна.",
                 )
             )
             for campaign in scope.yandex_campaign_ids:
@@ -159,6 +170,11 @@ def build_marketplace_plan(
     # Повторный месячный документ ноября нужен и текущей, и предыдущей неделе.
     unique = {}
     for request in requests:
+        if request.marketplace == "ozon":
+            validate_ozon(
+                request.kind,
+                request.body.model_dump(mode="json") if request.body else None,
+            )
         key = (
             request.marketplace,
             request.kind,
@@ -180,11 +196,12 @@ def build_marketplace_plan(
             unique[key] = request
     return MarketplacePlan(
         scope=scope,
+        ozon_contract_sha256=ozon_snapshot()["source_sha256"],
         requests=tuple(unique.values()),
         limitations=(
             "План не выполняет запросы и не доказывает права/тариф/охват моделей поставки.",
             "Временная зона дневных аналитических бакетов требует сверки с отчётной Москвой.",
             "Оперативные суммы заказов/доставок и выплата не заменяют реализацию до скидок площадки.",
-            "Ozon: официальная полная схема недоступна (HTTP 403); финансовый collector пока заблокирован.",
+            "Ozon: используется предоставленный Swagger с журналом исправлений vendor-схемы; live и финансовая методика не подтверждены.",
         ),
     )

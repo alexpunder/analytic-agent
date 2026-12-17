@@ -220,9 +220,19 @@ computed_from_mock/synthetic_stub/unavailable (и computed_from_live для бу
 MP-001 (17.12.2026): MARKETPLACE_API_PLAN.md и integrations/marketplaces содержат
 план запросов Ozon/ЯМ, официальный snapshot envelopes ЯМ и mock collectors
 Ozon analytics (offset) / ЯМ shows-sales (job → info → ZIP/CSV). Это не live.
-Ozon Swagger вернул 403; финансовые схемы новых методов пока blocked_schema.
+В MP-002 пользователь предоставил Swagger, исходник перенесён в игнорируемый
+docs/ozon-swagger.json. Runtime snapshot извлекается scripts/extract_ozon_contracts.py:
+три enum:null и пять ошибочных date pattern нормализованы с журналом, required
+не выдумывается. План v2 имеет provided_snapshot вместо blocked_schema для Ozon.
+ozon_finance.py/OzonFinanceCollector принимает только MockTransport: каталог типов,
+все дневные страницы, все номера месячных документов, оба вида отчётов и info/download.
+Money amount/currency сохраняет знаки/валюты, type_id не классифицируется по имени.
+OzonFinanceSnapshot.source_complete — полнота протокола, не финансовая достоверность.
+URL report_info скрывается в сохранённой трассе, файлы с хешами/base64 — только
+синтетическая XLSX-структура транспорта, реальный табличный формат ещё не проверен.
 Отдельный профиль load_demo_inputs(marketplace_profile="native_analytics_mock")
-работает только в full_demo и возвращает partial с operational_input; выручка
+работает только в full_demo и возвращает partial с operational_input, а Ozon также
+с financial_input; вложенные кабинет/период проверяются. Выручка
 реализации/реализованные штуки/средняя цена null, economic coverage отсутствует.
 Сумму заказов Ozon revenue и колонки доставок ЯМ не приравнивать к реализации.
 По умолчанию остаётся normalized_stub. Ни токен, ни доступ к документации

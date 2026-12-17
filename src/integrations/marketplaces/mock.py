@@ -9,7 +9,7 @@ from importlib.resources import files
 
 import httpx
 
-from src.integrations.marketplaces.contracts import validate_yandex
+from src.integrations.marketplaces.contracts import validate_ozon, validate_yandex
 from src.integrations.marketplaces.models import (
     OzonAnalyticsRequest,
     YandexShowsRequest,
@@ -25,7 +25,7 @@ def _fixture(kind):
 
 
 class OzonAnalyticsMock:
-    """Проекция /v1/analytics/data: offset и позиционные metrics; полный Swagger не заявлен."""
+    """/v1/analytics/data: offset/metrics и проверка выбранной схемы предоставленного Swagger."""
 
     def __init__(self, scenario="normal"):
         if scenario not in {"normal", "forbidden", "rate_limited", "repeat_page"}:
@@ -41,6 +41,7 @@ class OzonAnalyticsMock:
         ):
             raise ValueError("Метод не разрешён этим mock")
         body = json.loads(request.content)
+        validate_ozon("analytics", body)
         query = OzonAnalyticsRequest.model_validate(body)
         if (
             query.metrics != ("ordered_units", "revenue")
@@ -69,16 +70,15 @@ class OzonAnalyticsMock:
                 )
         offset = 0 if self.scenario == "repeat_page" else query.offset
         totals = [sum(row["metrics"][i] for row in rows) for i in range(2)]
-        return httpx.Response(
-            200,
-            json={
-                "result": {
-                    "data": rows[offset : offset + query.limit],
-                    "totals": totals,
-                },
-                "timestamp": "2026-12-17T00:00:00Z",
+        result = {
+            "result": {
+                "data": rows[offset : offset + query.limit],
+                "totals": totals,
             },
-        )
+            "timestamp": "2026-12-17T00:00:00Z",
+        }
+        validate_ozon("analytics", result, response_status=200)
+        return httpx.Response(200, json=result)
 
 
 class YandexReportsMock:
