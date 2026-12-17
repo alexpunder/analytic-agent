@@ -59,7 +59,13 @@ uv run pytest tests/test_owner_report_providers.py tests/test_owner_report_contr
 сохраняя native-строки в `operational_input`. Финансовые KPI в нём неизвестны:
 сумма заказов не становится реализацией. По умолчанию остаётся полный
 `normalized_stub`. Новые collectors принимают только MockTransport, без ключей
-и live; полная финансовая схема Ozon ждёт доступа к официальному Swagger.
+и live. В MP-002 Ozon дополнен `financial_input`: каталог, дневные начисления,
+все номера/виды документов и mock-файлы. Контракты извлечены из предоставленного
+Swagger; финансовая бизнес-методика и реальные листы XLSX ещё не подтверждены.
+
+Проверка финансового транспорта: `uv run pytest tests/test_ozon_finance_contracts.py -q`.
+Воспроизведение snapshot из локального Swagger:
+`uv run python -m scripts.extract_ozon_contracts`.
 
 В чате графики появляются после нормализованных аналитических инструментов WB
 и 1С. Например: «Покажи недельную сводку WB за неделю с 2026-11-30» или
@@ -890,13 +896,24 @@ build показывает квитанцию; полный состав выв�
   [англоязычного справочника](https://docs.ozon.ru/api/seller/en/?__rr=1).
   Форма аналитического ответа дополнительно сверена с публичной
   [коллекцией Postman](https://www.postman.com/googlesheets/ozon-seller-api/documentation/m2uvw9f/ozon-seller-api).
-  Это основание ограниченной проекции, не доказательство полного соответствия
-  mocks актуальной официальной OpenAPI Ozon. Финансовые схемы не подменены
-  примерами старых transaction-методов.
+  Это было основанием начальной проекции MP-001. В MP-002 пользователь предоставил
+  полный Swagger: он перенесён без изменения в `docs/ozon-swagger.json`
+  (игнорируется Git, переносится между компьютерами отдельно).
+  SHA-256 исходника: `6c28e5a4c0b980bad5207fd51816c68c6b42a19c6b3b3e3132c6385a6ad58bd0`.
+  В нём OpenAPI 3.0.0, info.version=2.1, 498 путей и 2382 схемы; дата публикации
+  и лицензия в info не указаны. Происхождение заявлено пользователем,
+  внешняя аутентичность/актуальность не удостоверены.
+  Извлечённый [ozon_contracts.json](src/integrations/marketplaces/assets/ozon_contracts.json)
+  содержит выбранные восемь методов и локально раскрытые ссылки. Скрипт
+  `scripts/extract_ozon_contracts.py` сохраняет журнал трёх удалений enum:null
+  и пяти замен placeholder даты на ISO-date. required не дополняется; поля
+  с именем description сохраняются. Финансовые mocks валидируются по этому
+  snapshot, но структура реальных скачиваемых XLSX ещё не воспроизведена.
 - Актуальность финансовых методов Ozon проверена по официальным новостям:
   [замена transaction/list и totals](https://dev.ozon.ru/news/783-Izmeneniia-v-metodakh-dlia-raboty-s-finansovymi-otchetami-v-Seller-API)
   от 24.08.2026 и [новый порядок получения реализации по номерам](https://dev.ozon.ru/news/844-Novye-metody-polucheniia-otchetov-o-realizatsii-v-Seller-API/)
-  от 18.11.2026. Схемы новых финансовых ответов пока не подтверждены.
+  от 18.11.2026. Наличие старого метода в предоставленном Swagger не отменяет
+  объявленный переход на новые методы.
 - **Яндекс Маркет:** официальный репозиторий
   [yandex-market/yandex-market-partner-api](https://github.com/yandex-market/yandex-market-partner-api),
   commit `9208102fbc7a1f15da7f636f7b3d198fcb36531b`.

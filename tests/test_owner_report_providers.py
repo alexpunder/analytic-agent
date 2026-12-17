@@ -351,7 +351,25 @@ def test_native_marketplace_profile_keeps_financial_gaps_explicit(services):
                 and values(result)["realized_units"] is None
             )
             assert result.data.coverage is None
+            if domain == "ozon":
+                assert result.data.financial_input.source_complete
+                assert (
+                    result.data.financial_input.accruals
+                    and result.data.financial_input.files
+                )
+                assert (
+                    result.data.financial_input.net_revenue_before_platform_discount
+                    is None
+                )
     assert all(r.source.data_status == "partial" for r in bundle.costs)
+    doc = bundle.model_dump(mode="json")
+    next(
+        r["data"]["financial_input"]
+        for r in doc["channels"]
+        if r["data"] and r["data"]["financial_input"]
+    )["client_id"] = "another-client"
+    with pytest.raises(ValidationError):
+        DemoInputs.model_validate(doc)
     assert values(select(bundle, "retail"))["revenue"] == Decimal("1600.10")
 
 

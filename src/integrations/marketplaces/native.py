@@ -13,7 +13,7 @@ import httpx
 from jsonschema.exceptions import ValidationError as SchemaError
 
 from src.integrations.marketplaces.constants import NATIVE_SOURCE_VERSION
-from src.integrations.marketplaces.contracts import validate_yandex
+from src.integrations.marketplaces.contracts import validate_ozon, validate_yandex
 from src.integrations.marketplaces.models import (
     NativeAnalytics,
     NativeRow,
@@ -93,7 +93,8 @@ async def collect_mock_ozon_analytics(
     Returns:
         NativeAnalytics с точной суммой заказов, но null реализации/выручки компании.
         Нет ключей API, дискового store или вызова модели. Серверные totals не
-        складываются со строками. Форма — проекция документации, не полный Swagger.
+        складываются со строками. Проверяется выбранная схема предоставленного
+        Swagger; collector поддерживает только фиксированную аналитическую проекцию.
     """
     if (
         not isinstance(transport, httpx.MockTransport)
@@ -123,6 +124,7 @@ async def collect_mock_ozon_analytics(
             )
             try:
                 data = raw["result"]["data"]
+                validate_ozon("analytics", raw, response_status=200)
                 if not isinstance(data, list) or len(data) > page_size:
                     raise ValueError("rows")
                 for item in data:
@@ -153,7 +155,7 @@ async def collect_mock_ozon_analytics(
                         raise ValueError("duplicate_or_outside_period")
                     seen.add((sku, day))
                     rows.append(row)
-            except (KeyError, TypeError, ValueError, InvalidOperation):
+            except (KeyError, TypeError, ValueError, InvalidOperation, SchemaError):
                 raise NativeSourceError("invalid_ozon_analytics_projection") from None
             if len(rows) > max_rows:
                 raise NativeSourceError("row_budget")
