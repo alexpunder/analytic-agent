@@ -53,6 +53,14 @@ uv run pytest tests/test_owner_report_providers.py tests/test_owner_report_contr
 
 Сборка полного отчёта, сохранение bundle и карточки запуска в UI — следующие этапы.
 
+Подготовка API Ozon/ЯМ — [MARKETPLACE_API_PLAN.md](MARKETPLACE_API_PLAN.md).
+Дополнительный профиль `load_demo_inputs(..., marketplace_profile="native_analytics_mock")`
+проверяет Ozon analytics pagination и генерацию/скачивание отчёта ЯМ на mock,
+сохраняя native-строки в `operational_input`. Финансовые KPI в нём неизвестны:
+сумма заказов не становится реализацией. По умолчанию остаётся полный
+`normalized_stub`. Новые collectors принимают только MockTransport, без ключей
+и live; полная финансовая схема Ozon ждёт доступа к официальному Swagger.
+
 В чате графики появляются после нормализованных аналитических инструментов WB
 и 1С. Например: «Покажи недельную сводку WB за неделю с 2026-11-30» или
 «Покажи магазины розницы 1С за неделю с 2026-11-30». Нужны включённые mock-tools
@@ -870,3 +878,41 @@ build показывает квитанцию; полный состав выв�
 извлечённые схемы пяти методов с раскрытыми локальными ссылками: описания и примеры
 удалены, ограничения типов и обязательности сохранены. Синтетический набор
 `demo.json` создан в этом проекте и не содержит данных кабинета.
+
+### Спецификации Ozon и Яндекс Маркета
+
+Исследовано 17.12.2026. Чужой клиентский/MCP-код Ozon/ЯМ не переносился;
+планировщик, collectors и синтетические данные написаны в этом проекте.
+
+- **Ozon:** пользовательский [раздел обучения](https://seller-edu.ozon.ru/libra/analytics-and-metrics)
+  не отдал читаемый текст. Полная [Seller API документация](https://docs.ozon.ru/api/seller/)
+  и Swagger при прямом чтении вернули 403; доступны индексированные фрагменты
+  [англоязычного справочника](https://docs.ozon.ru/api/seller/en/?__rr=1).
+  Форма аналитического ответа дополнительно сверена с публичной
+  [коллекцией Postman](https://www.postman.com/googlesheets/ozon-seller-api/documentation/m2uvw9f/ozon-seller-api).
+  Это основание ограниченной проекции, не доказательство полного соответствия
+  mocks актуальной официальной OpenAPI Ozon. Финансовые схемы не подменены
+  примерами старых transaction-методов.
+- Актуальность финансовых методов Ozon проверена по официальным новостям:
+  [замена transaction/list и totals](https://dev.ozon.ru/news/783-Izmeneniia-v-metodakh-dlia-raboty-s-finansovymi-otchetami-v-Seller-API)
+  от 24.08.2026 и [новый порядок получения реализации по номерам](https://dev.ozon.ru/news/844-Novye-metody-polucheniia-otchetov-o-realizatsii-v-Seller-API/)
+  от 18.11.2026. Схемы новых финансовых ответов пока не подтверждены.
+- **Яндекс Маркет:** официальный репозиторий
+  [yandex-market/yandex-market-partner-api](https://github.com/yandex-market/yandex-market-partner-api),
+  commit `9208102fbc7a1f15da7f636f7b3d198fcb36531b`.
+  Из `openapi/paths/v2_reports_{shows-sales,united-orders,united-returns,united-marketplace-services,goods-realization}_generate.yaml`
+  и `v2_reports_info_reportId.yaml` раскрыты зависимости 52 YAML-файлов.
+  В [yandex_contracts.json](src/integrations/marketplaces/assets/yandex_contracts.json)
+  сохранены выбранные схемы запросов/ответов с ограничениями, без описаний/примеров
+  и внешних `$ref`. Лицензия BSD-3-Clause, Copyright (c) 2023 Yandex Market LLC;
+  [полный текст](src/integrations/marketplaces/assets/YANDEX_LICENSE) включён в пакет.
+- Определения и жизненный цикл отчётов ЯМ:
+  [аналитика продаж](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateShowsSalesReport),
+  [реализация](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateGoodsRealizationReport),
+  [услуги](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateUnitedMarketplaceServicesReport),
+  [получение info](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/getReportInfo)
+  и [общий порядок получения файлов](https://yandex.ru/dev/market/partner-api/doc/ru/step-by-step/reports),
+  [авторизация](https://yandex.ru/dev/market/partner-api/doc/ru/concepts/authorization).
+  Табличные mocks — проекция опубликованных колонок, не полная схема ZIP/CSV.
+
+Методика выбора, ограничения и следующие проверки — MARKETPLACE_API_PLAN.md.

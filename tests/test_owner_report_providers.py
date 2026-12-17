@@ -326,3 +326,48 @@ def test_fixture_rejects_float_and_duplicate_mapping():
     doc["links"] *= 2
     with pytest.raises(ValidationError):
         type(fixture.sku_map).model_validate(doc)
+
+
+def test_native_marketplace_profile_keeps_financial_gaps_explicit(services):
+    bundle = asyncio.run(
+        load_demo_inputs(
+            make_context(),
+            **services,
+            now=NOW,
+            marketplace_profile="native_analytics_mock",
+        )
+    )
+    assert DemoInputs.model_validate_json(bundle.model_dump_json()) == bundle
+    for role in ("current", "previous", "year_ago"):
+        for domain in ("ozon", "yandex"):
+            result = select(bundle, domain, role)
+            assert (
+                result.source.origin == "computed_from_mock"
+                and result.source.data_status == "partial"
+            )
+            assert result.data.operational_input.rows
+            assert (
+                values(result)["revenue"] is None
+                and values(result)["realized_units"] is None
+            )
+            assert result.data.coverage is None
+    assert all(r.source.data_status == "partial" for r in bundle.costs)
+    assert values(select(bundle, "retail"))["revenue"] == Decimal("1600.10")
+
+
+def test_unknown_native_profile_or_compound_scenario_is_rejected(services):
+    with pytest.raises(ValueError, match="профиль"):
+        asyncio.run(
+            load_demo_inputs(
+                make_context(), **services, now=NOW, marketplace_profile="unknown"
+            )
+        )
+    with pytest.raises(ValueError, match="full_demo"):
+        asyncio.run(
+            load_demo_inputs(
+                make_context("zero_base"),
+                **services,
+                now=NOW,
+                marketplace_profile="native_analytics_mock",
+            )
+        )

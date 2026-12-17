@@ -217,6 +217,16 @@ Bundle/stub-входы пока не сохраняются. OR-003…007 ещё
 не подключён к UI/исполнителю. Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
+MP-001 (17.12.2026): MARKETPLACE_API_PLAN.md и integrations/marketplaces содержат
+план запросов Ozon/ЯМ, официальный snapshot envelopes ЯМ и mock collectors
+Ozon analytics (offset) / ЯМ shows-sales (job → info → ZIP/CSV). Это не live.
+Ozon Swagger вернул 403; финансовые схемы новых методов пока blocked_schema.
+Отдельный профиль load_demo_inputs(marketplace_profile="native_analytics_mock")
+работает только в full_demo и возвращает partial с operational_input; выручка
+реализации/реализованные штуки/средняя цена null, economic coverage отсутствует.
+Сумму заказов Ozon revenue и колонки доставок ЯМ не приравнивать к реализации.
+По умолчанию остаётся normalized_stub. Ни токен, ни доступ к документации
+не включают live. Native-артефакты/job IDs пока не сохраняются в SQLite.
 В `pyproject.toml`
 объявлены FastAPI, Uvicorn, PydanticAI (slim с extras `mcp,openai`), FastMCP,
 Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Версии зафиксированы

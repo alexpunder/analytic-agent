@@ -1,0 +1,13 @@
+{
+  "synthetic": true,
+  "description": "Documentation-shaped operational examples, not financial realization and not full report-file schemas.",
+  "ozon": [
+    {"sku": "1001", "day_offset": 0, "ordered_units": 2, "ordered_amount_rub": 800},
+    {"sku": "1002", "day_offset": 1, "ordered_units": 1, "ordered_amount_rub": 500},
+    {"sku": "1003", "day_offset": 2, "ordered_units": 1, "ordered_amount_rub": 200}
+  ],
+  "yandex": [
+    {"sku": "ym-001", "day_offset": 0, "ordered_units": 2, "ordered_amount_rub": 600, "delivered_units": 1, "returned_units": 1, "delivered_amount_rub": 300, "delivered_from_ordered_units": 0},
+    {"sku": "ym-002", "day_offset": 1, "ordered_units": 1, "ordered_amount_rub": 400, "delivered_units": 2, "returned_units": 0, "delivered_amount_rub": 800, "delivered_from_ordered_units": 1}
+  ]
+}
