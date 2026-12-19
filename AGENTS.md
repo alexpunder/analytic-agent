@@ -241,6 +241,10 @@ Scope: владелец, кабинет WB, база 1С и режим; один
 руководителя карточка и tool используют единый invoke_owner_report;
 owners_report_invocations хранит версию каталога, параметры и происхождение.
 Рендерер получает только готовые значения. Открытие и rerun читают SQLite.
+OR-007: AppTest проверяет общий ID карточки и чата и открытие в новой сессии.
+Контрактный тест подменяет Ozon stub через DemoChannelStub на MockTransport.
+Таблица семи страниц PDF и порядок замены источника находятся в OWNER_REPORT_PLAN.md.
+Прогон Qwen пока blocked, локальный API модели недоступен.
 Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.

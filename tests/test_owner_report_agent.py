@@ -96,6 +96,33 @@ async def test_chat_checks_model_fact_selection(owners_runtime, monkeypatch, sel
         assert "Показано шаблонное резюме" in text
 
 
+async def test_model_failure_before_tool_reports_missing_confirmation(
+    owners_runtime, monkeypatch
+):
+    async def generate(messages, info):
+        if not owner_parts(messages):
+            raise UnexpectedModelBehavior("Сбой до вызова инструмента")
+        yield "Недостижимая ветка"
+
+    monkeypatch.setattr("src.llm.create_runtime", lambda: owners_runtime)
+    monkeypatch.setattr(
+        "src.llm.OpenAIChatModel",
+        lambda *a, **k: FunctionModel(stream_function=generate),
+    )
+    status = ReplyStatus()
+    answer = [
+        chunk
+        async for chunk in stream_reply(
+            "Собери отчёт руководителю за 30 ноября 2026 года",
+            [],
+            ChatSettings(_env_file=None),
+            status=status,
+        )
+    ]
+    assert answer == ["Модель остановилась до подтверждения запуска отчёта."]
+    assert status.owner_report_id is None and status.grounding_status == "unconfirmed"
+
+
 async def test_owner_tools_publication_and_scoped_read(owners_runtime, monkeypatch):
     async with Client(create_server(owners_runtime)) as client:
         schema = {tool.name: tool for tool in await client.list_tools()}

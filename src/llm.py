@@ -187,6 +187,7 @@ async def stream_reply(
                     new_messages,
                     draft if finish_reason in (None, "stop") else "",
                     enabled=runtime.owner_reports is not None,
+                    model_failed=finish_reason not in (None, "stop"),
                 )
             else:
                 answer = (

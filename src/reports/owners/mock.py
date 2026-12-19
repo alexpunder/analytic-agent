@@ -206,15 +206,7 @@ def bind_demo_sources(
         "yandex",
         "lamoda",
     ):
-        bindings.append(
-            SourceBinding(
-                key=f"{domain}_stub",
-                provider="owners_stub",
-                scope_id="owners-demo-fixture",
-                mode="mock",
-                domain=domain,
-            )
-        )
+        bindings.append(DemoChannelStub.binding_for(domain))
     for key in ("costs", "labor", "sku_map"):
         bindings.append(
             SourceBinding(
@@ -273,6 +265,43 @@ def _stub_channel(
         native_event_ids=tuple(fixture.event_map.get(domain, {})),
         expenses=spec.expenses,
     )
+
+
+class DemoChannelStub:
+    """Привязка и получение одного нормализованного demo-входа канала."""
+
+    def __init__(
+        self, fixture: DemoFixture, domain: Domain, role: PeriodRole, *, now: datetime
+    ):
+        self.fixture, self.domain, self.role, self.now = fixture, domain, role, now
+
+    @staticmethod
+    def binding_for(domain: Domain) -> SourceBinding:
+        """Объявить scope и стабильный ключ до загрузки канала."""
+        return SourceBinding(
+            key=f"{domain}_stub",
+            provider="owners_stub",
+            scope_id="owners-demo-fixture",
+            mode="mock",
+            domain=domain,
+        )
+
+    async def load(self, context: ReportContext) -> ProviderResult[ChannelInput]:
+        """Вернуть синтетический вход для своей недели или явную недоступность."""
+        spec = self.fixture.stubs.get(self.domain, {}).get(self.role)
+        data = (
+            _stub_channel(self.fixture, context, self.domain, self.role)
+            if spec
+            else None
+        )
+        return await StubProvider[ChannelInput](
+            self.binding_for(self.domain).key,
+            self.role,
+            data,
+            now=self.now,
+            version=self.fixture.version,
+            status="complete" if data else "unavailable",
+        ).load(context)
 
 
 def _coverage(fixture: DemoFixture, data: ChannelInput) -> ChannelInput:
@@ -376,6 +405,16 @@ async def load_demo_inputs(
                     provider = None
                 try:
                     result = await provider.load(context) if provider else None
+                    # История из fixture допустима только для явно объявленных периодов.
+                    if result is None or (
+                        result.data is None
+                        and role != "current"
+                        and role in fixture.stubs.get(domain, {})
+                    ):
+                        key = DemoChannelStub.binding_for(domain).key
+                        result = await DemoChannelStub(
+                            fixture, domain, role, now=now
+                        ).load(context)
                 except (NativeSourceError, OneCError, WBError):
                     selected.append(
                         ProviderResult[ChannelInput](
@@ -393,25 +432,6 @@ async def load_demo_inputs(
                         )
                     )
                     continue
-                # Подмена допустима только для явно объявленной недостающей истории.
-                # Недоступный текущий сервис не маскируется готовыми числами fixture.
-                if result is None or (
-                    result.data is None
-                    and role != "current"
-                    and role in fixture.stubs.get(domain, {})
-                ):
-                    spec = fixture.stubs.get(domain, {}).get(role)
-                    data = (
-                        _stub_channel(fixture, context, domain, role) if spec else None
-                    )
-                    result = await StubProvider[ChannelInput](
-                        f"{domain}_stub",
-                        role,
-                        data,
-                        now=now,
-                        version=fixture.version,
-                        status="complete" if data else "unavailable",
-                    ).load(context)
                 if result.data:
                     data = (
                         _coverage(fixture, result.data)
