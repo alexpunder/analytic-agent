@@ -15,6 +15,7 @@ from src.reports.owners.constants import METHODOLOGY_VERSION, TIMEZONE, DemoScen
 from src.reports.owners.mock import bind_demo_sources, load_demo_inputs, load_fixture
 from src.reports.owners.models import OwnerReport, OwnerReportRequest, ReportContext
 from src.reports.owners.policies import load_demo_policy
+from src.reports.owners.scenarios import OwnerReportInvocation
 from src.reports.owners.sections import build_owner_report
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
 
@@ -95,15 +96,16 @@ class OwnerReportService:
         return await self._execute(self._context(request), parent=None)
 
     async def start(
-        self, request: OwnerReportRequest, *, wait_seconds: float = 0
+        self, invocation: OwnerReportInvocation, *, wait_seconds: float = 0
     ) -> OwnerReportRun:
         """Принять запрос и запустить сборку вне цикла чата или MCP-сессии.
 
         Возвращает ID и текущее состояние. wait_seconds ограничивает ожидание
         результата вызывающим кодом; отмена ожидания не отменяет сборку.
         """
-        context = self._context(request)
-        claim = await self.store.claim(context, parent=None)
+        invocation = OwnerReportInvocation.model_validate(invocation.model_dump())
+        context = self._context(invocation.parameters)
+        claim = await self.store.claim(context, parent=None, invocation=invocation)
         if not claim.acquired:
             return claim.run
 

@@ -15,7 +15,16 @@ from pydantic import AwareDatetime
 
 from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import OwnerReport, ReportContext, ReportRunRef
+from src.reports.owners.scenarios import OwnerReportInvocation
 
+INVOCATIONS = """
+CREATE TABLE IF NOT EXISTS owners_report_invocations (
+    run_id TEXT NOT NULL REFERENCES owners_report_runs(id),
+    invocation TEXT NOT NULL,
+    requested_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, invocation)
+)
+"""
 SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS owners_report_runs (
@@ -149,7 +158,11 @@ class OwnerReportStore:
             yield db if exists else None
 
     async def claim(
-        self, context: ReportContext, *, parent: OwnerReport | None
+        self,
+        context: ReportContext,
+        *,
+        parent: OwnerReport | None,
+        invocation: OwnerReportInvocation | None = None,
     ) -> RunClaim:
         """Атомарно получить право на сборку или вернуть существующий запуск."""
         recipe = context.model_dump_json()
@@ -172,6 +185,8 @@ class OwnerReportStore:
                 (self.scope, recipe, parent_id),
             )
             if row and row["status"] in ("ready", "running"):
+                if invocation is not None:
+                    await self._record_invocation(db, row["id"], invocation, started)
                 await db.commit()
                 return RunClaim(_run(row, context), False)
             if await _one(
@@ -203,9 +218,20 @@ class OwnerReportStore:
                         deadline,
                     ),
                 )
+            if invocation is not None:
+                await self._record_invocation(db, run_id, invocation, started)
             run = _run(await self._row(db, run_id), context)
             await db.commit()
             return RunClaim(run, True)
+
+    async def _record_invocation(self, db, run_id, invocation, now):
+        # Отдельная таблица позволяет открывать базы, созданные ещё в OR-004.
+        await db.execute(INVOCATIONS)
+        await db.execute(
+            """INSERT INTO owners_report_invocations VALUES (?, ?, ?)
+               ON CONFLICT(run_id, invocation) DO NOTHING""",
+            (run_id, invocation.model_dump_json(), now),
+        )
 
     async def _row(self, db, run_id):
         return await _one(

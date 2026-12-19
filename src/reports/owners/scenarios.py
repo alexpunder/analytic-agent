@@ -46,7 +46,7 @@ class RetailParameters(WeeklyParameters):
 
 class InvocationBase(Contract):
     catalog_version: Literal[SCENARIO_VERSION] = SCENARIO_VERSION
-    origin: Literal["chat", "task_card", "cli"]
+    origin: Literal["chat", "tool", "task_card", "cli"]
 
 
 class OwnerReportInvocation(InvocationBase):
