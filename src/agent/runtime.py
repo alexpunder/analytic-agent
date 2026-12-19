@@ -38,17 +38,12 @@ def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
     owner = settings.owner_id
     tools = build_tools(memory, skills, wb, owner, onec)
     reports = None
-    if (
-        settings.owner_reports_enabled
-        and wb.enabled
-        and onec.enabled
-        and wb.mode == onec.mode == "mock"
-    ):
+    if settings.owner_reports_enabled and wb.mode == onec.mode == "mock":
         reports = OwnerReportService(
             settings.resolve_path(settings.owner_reports_db_path),
             wb=WBWeeklySummaryService(WBService(wb, owner)),
             retail=RetailService(onec, owner),
             channels=ChannelService(onec, owner),
         )
-        register_owner_tools(tools, reports)
+        register_owner_tools(tools, reports, allow_create=wb.enabled and onec.enabled)
     return AgentRuntime(settings, memory, skills, tools, reports)

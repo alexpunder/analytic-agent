@@ -38,4 +38,4 @@ async def invoke_owner_report(
     wait_seconds: float = 0,
 ) -> OwnerReportRun:
     """Запустить проверенную задачу weekly и вернуть её ID и состояние."""
-    return await service.start(invocation.parameters, wait_seconds=wait_seconds)
+    return await service.start(invocation, wait_seconds=wait_seconds)

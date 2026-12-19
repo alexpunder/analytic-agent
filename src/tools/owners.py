@@ -15,7 +15,9 @@ from src.tools.registry import ToolRegistry
 OWNER_TOOLS = frozenset({"create_owner_report", "get_owner_report"})
 
 
-def register_owner_tools(registry: ToolRegistry, service: OwnerReportService) -> None:
+def register_owner_tools(
+    registry: ToolRegistry, service: OwnerReportService, *, allow_create: bool
+) -> None:
     """Зарегистрировать операции отчёта с привязкой к runtime scope."""
 
     async def create_owner_report(
@@ -49,7 +51,7 @@ def register_owner_tools(registry: ToolRegistry, service: OwnerReportService) ->
             )
             run = await invoke_owner_report(
                 service,
-                OwnerReportInvocation(origin="chat", parameters=request),
+                OwnerReportInvocation(origin="tool", parameters=request),
                 wait_seconds=8,
             )
         except OwnerReportBusy:
@@ -82,5 +84,8 @@ def register_owner_tools(registry: ToolRegistry, service: OwnerReportService) ->
             run, await service.get(run.id) if run.status == "ready" else None
         )
 
-    registry.register(create_owner_report, sequential=True, creates_local_snapshot=True)
+    if allow_create:
+        registry.register(
+            create_owner_report, sequential=True, creates_local_snapshot=True
+        )
     registry.register(get_owner_report)

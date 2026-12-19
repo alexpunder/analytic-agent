@@ -33,6 +33,13 @@ def unit_label(unit: str, currency: str | None = None) -> str:
         "hours": "ч",
         "account_statistics_currency": "валюта кабинета",
         "percent": "%",
+        "check": "чеки",
+        "client": "клиенты",
+        "document": "документы",
+        "hour": "ч",
+        "items_per_check": "шт./чек",
+        "items_per_hour": "шт./ч",
+        "ratio": "",
     }
     # В финансовой группе currency может быть задана и для количества в штуках.
     if currency in {"units/check", "RUB/check", "checks", "units"}:
@@ -47,8 +54,15 @@ def unit_label(unit: str, currency: str | None = None) -> str:
         "units/check",
     }:
         return labels[unit]
-    if unit == "money_per_item":
-        return labels.get(currency, currency or "ден. ед.") + "/шт."
+    monetary_rates = {
+        "money_per_item": "шт.",
+        "money_per_check": "чек",
+        "money_per_document": "док.",
+        "money_per_client": "клиент",
+        "money_per_hour": "ч",
+    }
+    if unit in monetary_rates:
+        return labels.get(currency, currency or "ден. ед.") + "/" + monetary_rates[unit]
     return labels.get(currency or unit, currency or labels.get(unit, unit))
 
 

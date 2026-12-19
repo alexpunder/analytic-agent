@@ -15,7 +15,11 @@ from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_wa
 from src.ui.chat_charts import render_chat_charts
 from src.ui.memory import render_memory_controls, save_conversation
 from src.ui.onec_reports import render_onec_reports
+from src.ui.owner_reports import PAGE as OWNER_PAGE
+from src.ui.owner_reports import QUERY_KEY as OWNER_QUERY_KEY
+from src.ui.owner_reports import open_owner_report, render_owner_reports
 from src.ui.reports import render_wb_reports
+from src.ui.tasks import render_task_cards
 
 
 @st.cache_resource
@@ -47,9 +51,19 @@ def main() -> None:
         st.error("Проверьте настройки в .env: адрес модели, лимиты и параметры памяти.")
         st.stop()
 
+    requested_section = st.session_state.pop("requested_section", None)
+    if requested_section:
+        st.session_state["app_section"] = requested_section
+    elif "app_section" not in st.session_state and st.query_params.get(OWNER_QUERY_KEY):
+        st.session_state["app_section"] = OWNER_PAGE
     page = st.sidebar.radio(
-        "Раздел", ["Чат", "Отчёты WB", "Отчёты 1С"], key="app_section"
+        "Раздел", ["Чат", OWNER_PAGE, "Отчёты WB", "Отчёты 1С"], key="app_section"
     )
+    if page == OWNER_PAGE:
+        render_owner_reports(runtime)
+        return
+    if OWNER_QUERY_KEY in st.query_params:
+        del st.query_params[OWNER_QUERY_KEY]
     if page == "Отчёты 1С":
         render_onec_reports(runtime.settings.owner_id)
         return
@@ -58,6 +72,7 @@ def main() -> None:
         return
     st.title("Чат с локальной моделью")
     st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
+    render_task_cards(runtime)
 
     if "messages" not in st.session_state:
         clear_chat()
@@ -86,6 +101,13 @@ def main() -> None:
                 st.caption("Данные и подписи показаны по результатам инструментов.")
             if message["content"]:
                 st.markdown(message["content"])
+            if report_id := message.get("owner_report_id"):
+                st.button(
+                    "Открыть отчёт руководителя",
+                    key=f"owner-link-{st.session_state.conversation_id}-{message_index}",
+                    on_click=open_owner_report,
+                    args=(report_id,),
+                )
             if message.get("failed"):
                 if message.get("token_limit"):
                     st.warning(message.get("error", limit_warning()))

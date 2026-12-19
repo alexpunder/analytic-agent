@@ -14,6 +14,16 @@ from src.reports.wb import WBReport, WBReportService
 from src.ui.charts import render_chart, render_metric, unit_label
 
 
+def wb_report_service(settings: WBSettings, owner_id: str) -> WBReportService:
+    """Создать сервис сохранённых WB-отчётов для формы и типовой задачи."""
+    return WBReportService(
+        WBWeeklySummaryService(WBService(settings, owner_id)),
+        WBReportStore(
+            settings.database_path, owner_id, settings.account_id, settings.mode
+        ),
+    )
+
+
 def render_report(report: WBReport) -> None:
     """Показать готовый снимок без пересчёта и вызовов источников/модели."""
     st.subheader(
@@ -99,12 +109,8 @@ def render_wb_reports(owner_id: str) -> None:
     Обновление использует неделю и YoY открытого снимка, а не значения формы.
     """
     settings = WBSettings()
-    store = WBReportStore(
-        settings.database_path, owner_id, settings.account_id, settings.mode
-    )
-    service = WBReportService(
-        WBWeeklySummaryService(WBService(settings, owner_id)), store
-    )
+    service = wb_report_service(settings, owner_id)
+    store = service.store
     st.title("Отчёты Wildberries")
     st.caption(
         "Открытие готовой версии не вызывает модель и WB. Обновление создаёт новую версию."

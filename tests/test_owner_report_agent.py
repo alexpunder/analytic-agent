@@ -16,6 +16,7 @@ from src.mcp.server import create_server
 from src.reports.owners import service as pipeline
 from src.reports.owners.grounding import POLICY, owner_parts
 from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.scenarios import OwnerReportInvocation
 from src.reports.owners.summary import OwnerReportView
 
 pytestmark = pytest.mark.anyio
@@ -135,7 +136,9 @@ async def test_build_survives_cancelled_request(owners_runtime, monkeypatch):
 
     monkeypatch.setattr(pipeline, "load_demo_inputs", hold)
     service = owners_runtime.owner_reports
-    request = OwnerReportRequest(week_start="2026-11-30")
+    request = OwnerReportInvocation(
+        origin="chat", parameters=OwnerReportRequest(week_start="2026-11-30")
+    )
     task = asyncio.create_task(service.start(request, wait_seconds=8))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
