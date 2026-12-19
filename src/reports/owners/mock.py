@@ -8,8 +8,11 @@ from typing import Literal
 
 from pydantic import Field
 
+from src.integrations.marketplaces.native import NativeSourceError
 from src.integrations.onec.channels import ChannelService
+from src.integrations.onec.client import OneCError
 from src.integrations.onec.retail import RetailService
+from src.integrations.wildberries.client import WBError
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.owners.adapters import (
     OneCChannelProvider,
@@ -19,7 +22,11 @@ from src.reports.owners.adapters import (
     product_rows,
 )
 from src.reports.owners.base import ID, Contract, Date, Exact
-from src.reports.owners.constants import ChannelId, DemoScenario
+from src.reports.owners.constants import (
+    PROVIDER_ADAPTER_VERSION,
+    ChannelId,
+    DemoScenario,
+)
 from src.reports.owners.inputs import (
     ChannelCost,
     ChannelInput,
@@ -312,7 +319,7 @@ async def load_demo_inputs(
     Returns:
         DemoInputs с явными связями и полным/неполным/unavailable результатом каждого
         входа. Существующие сервисы сохраняют свои страницы/снимки. Stub-результаты
-        здесь не сохраняются; это задача OR-004. Lamoda всегда unavailable недельно.
+        сохраняет сервис OR-004. Lamoda всегда unavailable недельно.
         Нет сборки разделов, расчёта общей прибыли, UI или вызова модели.
 
     Raises:
@@ -352,23 +359,40 @@ async def load_demo_inputs(
         for role in roles:
             period = selected_period(context, role)
             for domain in (*fixture.expected_channels, "production", "lamoda"):
+                key = domain
                 if (
                     domain in {"ozon", "yandex"}
                     and marketplace_profile == "native_analytics_mock"
                 ):
-                    result = await MarketplaceAnalyticsProvider(
-                        domain, role, now=now
-                    ).load(context)
+                    key = f"{domain}_analytics"
+                    provider = MarketplaceAnalyticsProvider(domain, role, now=now)
                 elif domain == "retail":
-                    result = await RetailProvider(retail, role).load(context)
+                    provider = RetailProvider(retail, role)
                 elif domain == "wb":
-                    result = await WBProvider(wb, role).load(context)
+                    provider = WBProvider(wb, role)
                 elif domain in {"online", "wholesale", "golden_apple", "production"}:
-                    result = await OneCChannelProvider(channels, domain, role).load(
-                        context
-                    )
+                    provider = OneCChannelProvider(channels, domain, role)
                 else:
-                    result = None
+                    provider = None
+                try:
+                    result = await provider.load(context) if provider else None
+                except (NativeSourceError, OneCError, WBError):
+                    selected.append(
+                        ProviderResult[ChannelInput](
+                            source=source_ref(
+                                context,
+                                key,
+                                period,
+                                now=now,
+                                version=PROVIDER_ADAPTER_VERSION,
+                                status="unavailable",
+                                origin="unavailable",
+                                snapshot_id=None,
+                                limitations=("Источник не завершил загрузку",),
+                            )
+                        )
+                    )
+                    continue
                 # Подмена допустима только для явно объявленной недостающей истории.
                 # Недоступный текущий сервис не маскируется готовыми числами fixture.
                 if result is None or (

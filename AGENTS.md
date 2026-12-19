@@ -225,8 +225,14 @@ calculations.py использует Decimal/localcontext/HALF_UP; опреде�
 ReportFact строится кодом со ссылками на готовые метрики; ready означает конец сборки,
 не полноту/сохранение/приёмку. Все demo-отчёты partial, business_verified=false.
 Сборщик поддерживает только встроенную demo-политику, не live/произвольные коэффициенты.
-Bundle/stub-входы пока не сохраняются. OR-004…007 ещё не реализованы; каталог пока
-не подключён к UI/исполнителю. Источники различают
+OR-004: `src/reports/owners/service.py` и `store.py` сохраняют контекст запуска,
+полный DemoInputs и готовые разделы в SQLite. `scripts/owner_report.py` принимает
+OwnerReportRequest из JSON. Повтор create читает первую ревизию, refresh создаёт
+одного преемника для готового родителя. Открытие без источников/LLM/пересчёта.
+Scope: владелец, кабинет WB, база 1С и режим; один активный запуск на файл.
+Просроченный running виден как interrupted; повтор со своим bundle не загружает
+источники. OR-005…007 ещё не реализованы; каталог пока не подключён к UI.
+Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
 MP-001 (17.12.2026): MARKETPLACE_API_PLAN.md и integrations/marketplaces содержат
@@ -248,7 +254,7 @@ URL report_info скрывается в сохранённой трассе, ф�
 реализации/реализованные штуки/средняя цена null, economic coverage отсутствует.
 Сумму заказов Ozon revenue и колонки доставок ЯМ не приравнивать к реализации.
 По умолчанию остаётся normalized_stub. Ни токен, ни доступ к документации
-не включают live. Native-артефакты/job IDs пока не сохраняются в SQLite.
+не включают live. OR-004 сохраняет native mock-артефакты и job IDs в bundle.
 В `pyproject.toml`
 объявлены FastAPI, Uvicorn, PydanticAI (slim с extras `mcp,openai`), FastMCP,
 Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Версии зафиксированы

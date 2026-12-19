@@ -59,7 +59,34 @@ created_at=...)` возвращает семь готовых разделов �
 Несовместимые определения, валюты, пересечения событий и пропуски дают null
 с причиной. Диагностические расходы МП сохраняются по группам/валютам;
 они не образуют полный P&L. Даже full_demo остаётся partial и business_verified=false.
-Сохранение bundle/отчёта и CLI — OR-004; подключение агента и экрана — OR-005/006.
+OR-004 сохраняет запуск, полный bundle входов и семь разделов в локальной SQLite.
+Команда `create` принимает JSON-файл `OwnerReportRequest`. Она выводит ID,
+ревизию, состояние, полноту и времена контрольных точек. Минимальный запрос
+для демонстрационной недели и пример открытия снимка в PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+Set-Content -Encoding ascii data/owner-request.json '{"week_start":"2026-11-30"}'
+$run = uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 create data/owner-request.json | ConvertFrom-Json
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 status $run.id
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 get $run.id
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 refresh $run.id
+```
+
+CLI явно использует mock и указанный файл для снимков отчёта, WB и 1С.
+`--owner`, `--wb-account` и `--onec-database` задают область чтения и записи.
+Для отдельного профиля перед подкомандой укажите
+`--marketplace-profile native_analytics_mock`, включая запуск `refresh`.
+Снимок `get` открывается без источников и пересчёта. Повтор `create` возвращает
+первую ревизию, а повтор `refresh` для того же родителя возвращает его преемника.
+Для дальнейшего обновления передайте ID последней ревизии.
+
+В одном файле выполняется одна сборка. Если процесс остановился, `status` покажет
+`failed/interrupted` по истечении бюджета времени. Повтор использует сохранённый
+bundle, если загрузка успела завершиться, либо заново загружает весь набор.
+Незавершённый снимок через `get` недоступен. `ready/partial` означает, что отчёт
+сохранён и содержит явные пробелы. Подключение агента и экрана запланировано
+на OR-005 и OR-006.
 
 Подготовка API Ozon/ЯМ — [MARKETPLACE_API_PLAN.md](MARKETPLACE_API_PLAN.md).
 Дополнительный профиль `load_demo_inputs(..., marketplace_profile="native_analytics_mock")`
