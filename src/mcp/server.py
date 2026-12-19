@@ -10,10 +10,15 @@ def create_server(runtime: AgentRuntime | None = None) -> FastMCP:
     runtime = runtime or create_runtime()
     server = FastMCP("Analytic Agent")
     for definition in runtime.tools.definitions:
+        annotations = {"readOnlyHint": definition.read_only}
+        if definition.creates_local_snapshot:
+            annotations.update(
+                destructiveHint=False, idempotentHint=True, openWorldHint=False
+            )
         server.add_tool(
             Tool.from_function(
                 definition.function,
-                annotations={"readOnlyHint": definition.read_only},
+                annotations=annotations,
             )
         )
     return server

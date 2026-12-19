@@ -194,6 +194,7 @@ def main() -> None:
                         if status.grounding_policy
                         else None,
                         "model_draft": status.model_draft,
+                        "owner_report_id": status.owner_report_id,
                     }
                 )
                 st.session_state.model_history = history
