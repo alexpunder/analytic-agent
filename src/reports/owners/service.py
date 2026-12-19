@@ -1,6 +1,7 @@
 """Единый прикладной сценарий сохранения и чтения полного mock-отчёта."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,8 @@ from src.reports.owners.models import OwnerReport, OwnerReportRequest, ReportCon
 from src.reports.owners.policies import load_demo_policy
 from src.reports.owners.sections import build_owner_report
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
+
+_BUILDER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="owner-report")
 
 
 class OwnerReportService:
@@ -91,6 +94,31 @@ class OwnerReportService:
         """
         return await self._execute(self._context(request), parent=None)
 
+    async def start(
+        self, request: OwnerReportRequest, *, wait_seconds: float = 0
+    ) -> OwnerReportRun:
+        """Принять запрос и запустить сборку вне цикла чата или MCP-сессии.
+
+        Возвращает ID и текущее состояние. wait_seconds ограничивает ожидание
+        результата вызывающим кодом; отмена ожидания не отменяет сборку.
+        """
+        context = self._context(request)
+        claim = await self.store.claim(context, parent=None)
+        if not claim.acquired:
+            return claim.run
+
+        def execute():
+            return asyncio.run(self._build(context, claim.run))
+
+        future = _BUILDER.submit(execute)
+        if wait_seconds > 0:
+            done, _ = await asyncio.wait(
+                {asyncio.wrap_future(future)}, timeout=wait_seconds
+            )
+            if done:
+                return future.result()
+        return claim.run
+
     async def refresh(self, report_id: str) -> OwnerReportRun:
         """Собрать следующую ревизию из новых входов для готового своего снимка.
 
@@ -120,7 +148,11 @@ class OwnerReportService:
         run = claim.run
         if not claim.acquired:
             return run
+        return await self._build(context, run)
 
+    async def _build(
+        self, context: ReportContext, run: OwnerReportRun
+    ) -> OwnerReportRun:
         failure = "inputs_failed"
         try:
             budget = (run.deadline - datetime.now(UTC)).total_seconds()

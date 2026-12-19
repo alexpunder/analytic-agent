@@ -106,6 +106,5 @@ def available_scenarios(
     Returns:
         Разрешённые описания из фиксированного каталога. Наличие токена/полнота
         источников здесь не проверяются; каталог не предоставляет новых прав.
-        Пока create_owner_report не реализован, его карточка должна быть отключена.
     """
     return tuple(s for s in SCENARIOS if set(s.required_tools) <= registered_tools)
