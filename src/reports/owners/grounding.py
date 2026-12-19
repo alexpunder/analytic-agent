@@ -50,7 +50,11 @@ def _literal(text: str) -> str:
 
 
 def owner_answer(
-    messages: list[ModelMessage], draft: str, *, enabled: bool
+    messages: list[ModelMessage],
+    draft: str,
+    *,
+    enabled: bool,
+    model_failed: bool = False,
 ) -> tuple[GroundedAnswer, str | None]:
     """Принять только выбор fact IDs. Для неверного черновика вывести шаблон."""
     parts = owner_parts(messages)
@@ -66,13 +70,14 @@ def owner_answer(
         except ValidationError:
             pass
     if view is None or view.run is None:
-        text = (
-            view.notice
-            if view and view.notice
-            else "Уточните неделю для отчёта или укажите ID готового отчёта."
-            if enabled
-            else "Отчёты руководителя недоступны в текущей конфигурации."
-        )
+        if view and view.notice:
+            text = view.notice
+        elif not enabled:
+            text = "Отчёты руководителя недоступны в текущей конфигурации."
+        elif model_failed:
+            text = "Модель остановилась до подтверждения запуска отчёта."
+        else:
+            text = "Уточните неделю для отчёта или укажите ID готового отчёта."
         return GroundedAnswer(text, "unconfirmed", 0, POLICY), None
     run = view.run
     if run.status != "ready":
