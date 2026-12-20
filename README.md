@@ -774,6 +774,17 @@ uv run python -m scripts.check_onec_odata --week-start 2026-11-30
 uv run python -m scripts.check_onec_odata --week-start 2026-11-30 --agent
 ```
 
+Для приёмки розницы возьмите ID свежего пилотного снимка из «Отчёты 1С».
+Локальная команда с `--template` выводит ID точек и пустые значения.
+Передайте через `--control` JSON с независимыми итогами УНФ за тот же период.
+Команда сравнивает суммы и чеки по ID, сообщает пропуски и разницы, читает
+снимок без сети. Формат контроля описан в [плане 1С](research/ONEC_PLAN.md).
+
+```powershell
+uv run python -m scripts.reconcile_onec_odata_week --report-id SNAPSHOT_ID --template
+uv run python -m scripts.reconcile_onec_odata_week --report-id SNAPSHOT_ID --control data/control.json
+```
+
 Список метаданных обходится по next_offset/has_more с проверкой счётчиков,
 прогресса, дубликатов и изменения count. Для query запрашивается L+1; лишняя
 строка означает partial, без выдуманного query-offset. Проверяются ожидаемые
