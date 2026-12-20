@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from src.core.config import AppSettings
 from src.integrations.onec.channels import ChannelService
 from src.integrations.onec.config import OneCSettings
+from src.integrations.onec.odata import ODataSettings
 from src.integrations.onec.retail import RetailService
 from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
@@ -27,7 +28,9 @@ class AgentRuntime:
     owner_reports: OwnerReportService | None = None
 
 
-def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
+def create_runtime(
+    settings: AppSettings | None = None, *, odata: ODataSettings | None = None
+) -> AgentRuntime:
     settings = settings or AppSettings()
     memory = MemoryStore(
         SQLiteDatabase(settings.resolve_path(settings.memory_db_path)),
@@ -36,7 +39,9 @@ def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
     skills = SkillCatalog(settings.resolve_path(settings.skills_dir))
     wb, onec = WBSettings(), OneCSettings()
     owner = settings.owner_id
-    tools = build_tools(memory, skills, wb, owner, onec)
+    tools = build_tools(
+        memory, skills, wb, owner, onec, odata if odata is not None else ODataSettings()
+    )
     reports = None
     if settings.owner_reports_enabled and wb.mode == onec.mode == "mock":
         reports = OwnerReportService(

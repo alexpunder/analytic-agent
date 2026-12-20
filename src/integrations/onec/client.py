@@ -48,7 +48,7 @@ def _reject_constant(_):
     raise ValueError("Неконечное JSON-число")
 
 
-def decode_body(body: str | bytes) -> dict:
+def decode_json_object(body: str | bytes) -> dict:
     """Разобрать JSON без float, NaN, повторных ключей и предположений о датах.
 
     Возвращает исходный объект; даты, в том числе с Z, остаются строками до
@@ -61,13 +61,21 @@ def decode_body(body: str | bytes) -> dict:
             parse_constant=_reject_constant,
             object_pairs_hook=_object,
         )
-        if not isinstance(result, dict) or type(result.get("success")) is not bool:
+        if not isinstance(result, dict):
             raise ValueError()
-        if not result["success"]:
-            raise OneCError("source")
         return result
     except (ValueError, UnicodeError, RecursionError):
         raise OneCError("contract") from None
+
+
+def decode_body(body: str | bytes) -> dict:
+    """Разобрать JSON-объект и проверить признак успеха прямого REST."""
+    result = decode_json_object(body)
+    if type(result.get("success")) is not bool:
+        raise OneCError("contract")
+    if not result["success"]:
+        raise OneCError("source")
+    return result
 
 
 @dataclass

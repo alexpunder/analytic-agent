@@ -17,6 +17,7 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setenv("WB_API_TOKEN", "")
     monkeypatch.setenv("WB_DB_PATH", str(tmp_path / "wb.sqlite3"))
     monkeypatch.setenv("ONEC_ENABLED", "false")
+    monkeypatch.setenv("ONEC_ODATA_ENABLED", "false")
     monkeypatch.setenv("ONEC_MODE", "mock")
     monkeypatch.setenv("ONEC_ACCESS_TOKEN", "")
     monkeypatch.setenv("ONEC_LIVE_PROFILE_CONFIRMED", "false")

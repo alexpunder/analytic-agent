@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_ai import capture_run_messages
@@ -33,6 +34,7 @@ from src.analytics.wb_grounding import (
     wb_parts,
     with_grounded_response,
 )
+from src.integrations.onec.odata import ODATA_TOOL
 from src.memory.context import recent_turns
 from src.reports.owners.grounding import POLICY as OWNER_POLICY
 from src.reports.owners.grounding import (
@@ -106,11 +108,20 @@ async def stream_reply(
         OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
+    runtime = create_runtime()
+    if urlsplit(settings.api_url).hostname not in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    } and (
+        ODATA_TOOL in runtime.tools.names
+        or any(part.tool_name == ODATA_TOOL for part in onec_parts(history))
+    ):
+        raise ValueError("Рабочий пилот 1С разрешён только с локальной моделью")
     provider = OpenAIProvider(
         base_url=settings.api_url,
         api_key=settings.api_key.get_secret_value(),
     )
-    runtime = create_runtime()
 
     async with provider.client:
         agent = build_agent(
