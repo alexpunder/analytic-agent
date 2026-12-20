@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID
 
 import httpx
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictBool, ValidationError
 
 from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.odata import (
@@ -18,6 +18,8 @@ from src.integrations.onec.odata import (
     LINE_FIELDS,
     MAX_DOCUMENTS,
     RECEIPTS,
+    SALES_REGISTER,
+    SALES_REGISTER_FIELDS,
     STORE_RESOURCE,
     WEEK_CATALOG_FIELDS,
     WEEK_HEADER_FIELDS,
@@ -35,6 +37,7 @@ from src.reports.owners.base import Contract, Exact
 DOCUMENT_BATCH = 24
 MAX_BATCH_LINES = 1000
 MAX_WEEK_LINES_PER_KIND = 50_000
+MAX_REGISTER_ROWS_PER_DAY = 2000
 WEEK_TIMEOUT = 90
 STOCK = "Запас"
 SERVICE = "Услуга"
@@ -55,6 +58,47 @@ class _StockLine(Contract):
     amount: Exact = Field(validation_alias="Сумма")
     total: Exact = Field(validation_alias="Всего")
     store_key: UUID = Field(validation_alias="СтруктурнаяЕдиница_Key")
+
+
+class _SalesRegisterRow(Contract):
+    recorder: str = Field(validation_alias="Recorder", max_length=250)
+    recorder_type: str = Field(validation_alias="Recorder_Type")
+    period: datetime = Field(validation_alias="Period")
+    active: StrictBool = Field(validation_alias="Active")
+    number: int = Field(validation_alias="LineNumber", gt=0)
+    quantity: Exact = Field(validation_alias="Количество")
+    amount: Exact = Field(validation_alias="Сумма")
+
+
+class RegisterComparison(Contract):
+    """Расхождения по регистратору между чеками и движениями в регистре."""
+
+    receipt_documents: int
+    register_documents: int
+    register_rows: int
+    missing_in_register: int
+    extra_in_register: int
+    amount_mismatches: int
+    quantity_mismatches: int
+
+    @property
+    def matched(self) -> bool:
+        return not any(
+            (
+                self.missing_in_register,
+                self.extra_in_register,
+                self.amount_mismatches,
+                self.quantity_mismatches,
+            )
+        )
+
+
+class ODataSalesRegisterCheck(Contract):
+    status: Literal["matched", "mismatch"]
+    week_start: date
+    sales: RegisterComparison
+    returns: RegisterComparison
+    business_verified: Literal[False] = False
 
 
 class WeekDocumentAudit(Contract):
@@ -113,6 +157,7 @@ class ODataWeekSnapshot(Contract):
 
     audit: ODataWeekAudit
     stores: tuple[ODataStoreEvidence, ...] | None
+    register_check: ODataSalesRegisterCheck | None = None
 
 
 async def _counted_rows(client, base, resource, fields, filter_text, limit) -> list:
@@ -214,6 +259,70 @@ async def _catalog_types(client, base, resource, refs: set[UUID]) -> dict[UUID, 
                 raise ODataIssue("invalid_rows")
             types[ref] = kind
     return types
+
+
+async def _compare_sales_register(client, base, entity, start, lines, item_types, sign):
+    uuid_pattern = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    recorder_type = f"StandardODATA.{entity}"
+    register_totals = defaultdict(lambda: (Decimal(0), Decimal(0)))
+    seen = set()
+    with localcontext() as context:
+        context.prec = 40
+        expected = {}
+        for ref, document in lines.items():
+            included = [
+                line for line in document if item_types[line.item_key] in INCLUDED_TYPES
+            ]
+            if included:
+                expected[ref] = (
+                    sum((line.total for line in included), Decimal(0)),
+                    sum((line.quantity for line in included), Decimal(0)),
+                )
+        for offset in range(7):
+            day = start + timedelta(days=offset)
+            end = day + timedelta(days=1)
+            raw = await _counted_rows(
+                client,
+                base,
+                SALES_REGISTER,
+                SALES_REGISTER_FIELDS,
+                f"Period ge datetime'{day}T00:00:00' and Period lt datetime'{end}T00:00:00'"
+                f" and Active eq true and Recorder_Type eq '{recorder_type}'",
+                MAX_REGISTER_ROWS_PER_DAY,
+            )
+            for record in raw:
+                row = _SalesRegisterRow.model_validate(record)
+                refs = re.findall(uuid_pattern, row.recorder, flags=re.IGNORECASE)
+                if (
+                    len(refs) != 1
+                    or row.recorder_type != recorder_type
+                    or not row.active
+                    or row.period.tzinfo is not None
+                    or row.period.date() != day
+                ):
+                    raise ODataIssue("invalid_register_rows")
+                ref = UUID(refs[0])
+                key = (ref, row.number)
+                if not ref.int or key in seen:
+                    raise ODataIssue("invalid_register_rows")
+                seen.add(key)
+                amount, quantity = register_totals[ref]
+                register_totals[ref] = (
+                    amount + sign * row.amount,
+                    quantity + sign * row.quantity,
+                )
+    common = expected.keys() & register_totals.keys()
+    return RegisterComparison(
+        receipt_documents=len(expected),
+        register_documents=len(register_totals),
+        register_rows=len(seen),
+        missing_in_register=len(expected.keys() - common),
+        extra_in_register=len(register_totals.keys() - common),
+        amount_mismatches=sum(expected[k][0] != register_totals[k][0] for k in common),
+        quantity_mismatches=sum(
+            expected[k][1] != register_totals[k][1] for k in common
+        ),
+    )
 
 
 def _candidate(sale_lines, return_lines, item_types) -> WeekRetailCandidate:
@@ -350,6 +459,7 @@ async def read_odata_week_snapshot(
     week_start: date,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    check_register: bool = False,
 ) -> ODataWeekSnapshot:
     """Прочитать одну закрытую ISO-неделю с детализацией для локальной сверки."""
     today = datetime.now(MOSCOW).date()
@@ -363,7 +473,9 @@ async def read_odata_week_snapshot(
     try:
         async with (
             asyncio.timeout(WEEK_TIMEOUT),
-            open_odata_client(settings, base, transport, weekly=True) as client,
+            open_odata_client(
+                settings, base, transport, weekly=True, register=check_register
+            ) as client,
         ):
             sales = await _read_kind(client, base, RECEIPTS[0], week_start)
             returns = await _read_kind(client, base, RECEIPTS[1], week_start)
@@ -382,6 +494,29 @@ async def read_odata_week_snapshot(
             store_refs = {h.store_key for group, _ in groups for h in group.values()}
             item_types = await _catalog_types(client, base, ITEM_RESOURCE, item_refs)
             store_types = await _catalog_types(client, base, STORE_RESOURCE, store_refs)
+            register_result = None
+            if (
+                check_register
+                and rub
+                and all(
+                    item_types.get(ref) in INCLUDED_TYPES | {GIFT_CERTIFICATE}
+                    for ref in item_refs
+                )
+            ):
+                sale_check = await _compare_sales_register(
+                    client, base, RECEIPTS[0], week_start, sales[1], item_types, 1
+                )
+                return_check = await _compare_sales_register(
+                    client, base, RECEIPTS[1], week_start, returns[1], item_types, -1
+                )
+                register_result = ODataSalesRegisterCheck(
+                    status="matched"
+                    if sale_check.matched and return_check.matched
+                    else "mismatch",
+                    week_start=week_start,
+                    sales=sale_check,
+                    returns=return_check,
+                )
     except ValidationError:
         raise ODataIssue("invalid_rows") from None
     except TimeoutError:
@@ -418,6 +553,7 @@ async def read_odata_week_snapshot(
             candidate_issues=tuple(issues),
         ),
         stores=stores,
+        register_check=register_result if not issues else None,
     )
 
 
