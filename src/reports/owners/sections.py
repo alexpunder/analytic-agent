@@ -41,6 +41,7 @@ from src.reports.owners.constants import (
     ChannelId,
     SectionId,
 )
+from src.reports.owners.costing import ManualCosting
 from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
@@ -88,8 +89,12 @@ class _Builder:
             r.source.id: r.source
             for r in (*inputs.channels, *inputs.costs, *inputs.labor, inputs.sku_map)
         }
+        self.manual_costing = None
         if inputs.manual is not None:
             self.sources[inputs.manual.source.id] = inputs.manual.source
+            self.manual_costing = ManualCosting(
+                inputs.manual.data, inputs.manual.source.id
+            )
 
     def source(self, domain, role):
         return self.channels.get((domain, self.periods[role].start))
@@ -186,6 +191,16 @@ class _Builder:
 
     def cost(self, domain, role) -> Point:
         revenue = self.input_point(domain, role, "revenue")
+        if self.manual_costing is not None and domain in self.manual_costing.domains:
+            source = self.source(domain, role)
+            unit_key = "realized_units" if domain in MARKETPLACE_CHANNELS else "units"
+            return self.manual_costing.cost(
+                domain,
+                self.periods[role],
+                revenue,
+                source.data.coverage if source and source.data else None,
+                self.input_point(domain, role, unit_key),
+            )
         result = self.costs.get(self.periods[role].start)
         refs = references(revenue, Point(refs=(result.source.id,) if result else ()))
         if revenue.value is None:
@@ -216,6 +231,12 @@ class _Builder:
         if key == "revenue":
             return revenue
         if key == "operating_profit":
+            if (
+                self.manual_costing is not None
+                and domain in self.manual_costing.domains
+            ):
+                margin = difference(revenue, self.cost(domain, role))
+                return self.manual_costing.profit(domain, self.periods[role], margin)
             return Point(refs=revenue.refs, reason="full_pnl_unavailable")
         cost = self.cost(domain, role)
         if key == "cost":
@@ -725,7 +746,9 @@ class _Builder:
                         MARKETPLACE_METRICS,
                     ),
                 ),
-                ("expense inputs are diagnostic; full marketplace P&L unavailable",),
+                (
+                    "Расходы площадок показаны справочно. Для расчёта прибыли нужен отдельный полный реестр.",
+                ),
             ),
             self.section(
                 SectionId.COMMERCIAL_CHANNELS,
@@ -758,7 +781,8 @@ class _Builder:
             "Сложение каналов требует одинаковой семантики/RUB и непересекающихся событий demo-fixture.",
             "Процент изменения: Δ/abs(база) × 100; нулевая база — null. Отношения округляются HALF_UP до 2 знаков.",
             "Ставки и табель относятся к своей неделе; прямой труд — оценка без налогов и надбавок.",
-            "Операционная прибыль недоступна; коэффициенты Раска не применяются к demo-себестоимости.",
+            "Прибыль площадки рассчитывается из выручки, себестоимости и полного синтетического реестра расходов.",
+            "Коэффициенты Раска не применяются к demo-себестоимости.",
             "Ozon/ЯМ native-профиль partial; заказы/доставки/начисления не являются подтверждённой реализацией.",
             "Архивные/помеченные документы реальной УНФ не проверены; demo не подтверждает правила live.",
         )
