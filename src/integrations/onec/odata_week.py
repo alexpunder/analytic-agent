@@ -101,6 +101,20 @@ class ODataWeekAudit(Contract):
     candidate_issues: tuple[str, ...]
 
 
+class ODataStoreEvidence(Contract):
+    """Локальный агрегат УНФ по ID структурной единицы из заголовка."""
+
+    store_id: UUID
+    candidate: WeekRetailCandidate
+
+
+class ODataWeekSnapshot(Contract):
+    """Публичная диагностика и локальная детализация для сверки."""
+
+    audit: ODataWeekAudit
+    stores: tuple[ODataStoreEvidence, ...] | None
+
+
 async def _counted_rows(client, base, resource, fields, filter_text, limit) -> list:
     data = await _read_json(
         client,
@@ -238,6 +252,49 @@ def _candidate(sale_lines, return_lines, item_types) -> WeekRetailCandidate:
         )
 
 
+def _store_candidates(sales, returns, item_types) -> tuple[ODataStoreEvidence, ...]:
+    by_kind = []
+    for headers, lines in (sales, returns):
+        by_store = defaultdict(dict)
+        for ref, header in headers.items():
+            by_store[header.store_key][ref] = lines[ref]
+        by_kind.append(by_store)
+    sales_by_store, returns_by_store = by_kind
+    return tuple(
+        ODataStoreEvidence(
+            store_id=store,
+            candidate=_candidate(
+                sales_by_store.get(store, {}),
+                returns_by_store.get(store, {}),
+                item_types,
+            ),
+        )
+        for store in sorted(sales_by_store.keys() | returns_by_store.keys())
+    )
+
+
+def _aggregate_stores(stores: tuple[ODataStoreEvidence, ...]) -> WeekRetailCandidate:
+    with localcontext() as context:
+        context.prec = 40
+        rows = [store.candidate for store in stores]
+        sales = sum((row.sales_after_exclusions for row in rows), Decimal(0))
+        returns = sum((row.returns_after_exclusions for row in rows), Decimal(0))
+        return WeekRetailCandidate(
+            sales_after_exclusions=sales,
+            returns_after_exclusions=returns,
+            net_revenue=sales - returns,
+            sale_documents_with_included_lines=sum(
+                row.sale_documents_with_included_lines for row in rows
+            ),
+            net_stock_quantity=sum(
+                (row.net_stock_quantity for row in rows), Decimal(0)
+            ),
+            net_quantity_including_services=sum(
+                (row.net_quantity_including_services for row in rows), Decimal(0)
+            ),
+        )
+
+
 def _summarize(
     headers: dict[UUID, _Header],
     by_document: dict[UUID, list[_StockLine]],
@@ -288,13 +345,13 @@ def _summarize(
         )
 
 
-async def read_odata_week_audit(
+async def read_odata_week_snapshot(
     settings: ODataSettings,
     week_start: date,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> ODataWeekAudit:
-    """Прочитать одну закрытую ISO-неделю и вернуть диагностические агрегаты."""
+) -> ODataWeekSnapshot:
+    """Прочитать одну закрытую ISO-неделю с детализацией для локальной сверки."""
     today = datetime.now(MOSCOW).date()
     if (
         not settings.enabled
@@ -349,12 +406,27 @@ async def read_odata_week_audit(
         for audit in audits
     ):
         issues.append("stock_lines_not_reconciled")
-    return ODataWeekAudit(
-        week_start=week_start,
-        week_end_exclusive=week_start + timedelta(days=7),
-        currency="RUB" if rub else None,
-        sales=sale_audit,
-        returns=return_audit,
-        candidate=_candidate(sales[1], returns[1], item_types) if not issues else None,
-        candidate_issues=tuple(issues),
+    stores = _store_candidates(sales, returns, item_types) if not issues else None
+    return ODataWeekSnapshot(
+        audit=ODataWeekAudit(
+            week_start=week_start,
+            week_end_exclusive=week_start + timedelta(days=7),
+            currency="RUB" if rub else None,
+            sales=sale_audit,
+            returns=return_audit,
+            candidate=_aggregate_stores(stores) if stores is not None else None,
+            candidate_issues=tuple(issues),
+        ),
+        stores=stores,
     )
+
+
+async def read_odata_week_audit(
+    settings: ODataSettings,
+    week_start: date,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> ODataWeekAudit:
+    """Вернуть только диагностические агрегаты, без ID торговых точек."""
+    snapshot = await read_odata_week_snapshot(settings, week_start, transport=transport)
+    return snapshot.audit

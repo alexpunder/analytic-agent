@@ -5,12 +5,18 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, TypeAdapter
 
 from src.integrations.onec.odata import ODataIssue, ODataSettings
-from src.integrations.onec.odata_week import ODataWeekAudit, read_odata_week_audit
+from src.integrations.onec.odata_week import (
+    ODataStoreEvidence,
+    ODataWeekAudit,
+    read_odata_week_snapshot,
+)
 from src.reports.owners.base import Contract
 from src.storage.sqlite import SQLiteDatabase
+
+STORE_EVIDENCE = TypeAdapter(tuple[ODataStoreEvidence, ...])
 
 
 class ODataWeekReport(Contract):
@@ -40,6 +46,13 @@ class ODataWeekReports:
             owner_id TEXT NOT NULL, id TEXT NOT NULL, created_at TEXT NOT NULL,
             body TEXT NOT NULL, PRIMARY KEY (owner_id, id))""")
 
+    async def _evidence_table(self, connection) -> None:
+        await connection.execute("""CREATE TABLE IF NOT EXISTS onec_odata_store_evidence (
+            owner_id TEXT NOT NULL, report_id TEXT NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY (owner_id, report_id),
+            FOREIGN KEY (owner_id, report_id) REFERENCES onec_odata_week_reports(owner_id, id)
+            ON DELETE CASCADE)""")
+
     async def collect(
         self, settings: ODataSettings, week_start: date
     ) -> ODataWeekResult:
@@ -47,11 +60,11 @@ class ODataWeekReports:
         if not settings.enabled or week_start != settings.pilot_week_start:
             return ODataWeekResult(issue="week_not_enabled")
         try:
-            audit = await read_odata_week_audit(settings, week_start)
+            snapshot = await read_odata_week_snapshot(settings, week_start)
         except ODataIssue as exc:
             return ODataWeekResult(issue=exc.code)
         report = ODataWeekReport(
-            report_id=str(uuid4()), created_at=datetime.now(UTC), audit=audit
+            report_id=str(uuid4()), created_at=datetime.now(UTC), audit=snapshot.audit
         )
         try:
             async with self.database.connect() as connection:
@@ -65,6 +78,16 @@ class ODataWeekReports:
                         report.model_dump_json(),
                     ),
                 )
+                if snapshot.stores is not None:
+                    await self._evidence_table(connection)
+                    await connection.execute(
+                        "INSERT INTO onec_odata_store_evidence VALUES (?, ?, ?)",
+                        (
+                            self.owner_id,
+                            report.report_id,
+                            STORE_EVIDENCE.dump_json(snapshot.stores).decode(),
+                        ),
+                    )
                 await connection.commit()
         except (OSError, sqlite3.Error, RuntimeError):
             return ODataWeekResult(issue="local_storage")
@@ -92,6 +115,20 @@ class ODataWeekReports:
             ) as cursor:
                 rows = await cursor.fetchall()
         return tuple(ODataWeekReport.model_validate_json(row["body"]) for row in rows)
+
+    async def get_store_evidence(
+        self, report_id: str
+    ) -> tuple[ODataStoreEvidence, ...] | None:
+        """Прочитать детализацию владельца для офлайн-сверки по ID магазинов."""
+        async with self.database.connect() as connection:
+            await self._table(connection)
+            await self._evidence_table(connection)
+            async with connection.execute(
+                "SELECT body FROM onec_odata_store_evidence WHERE owner_id=? AND report_id=?",
+                (self.owner_id, report_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return STORE_EVIDENCE.validate_json(row["body"]) if row else None
 
 
 ODATA_WEEK_ISSUES = {
