@@ -4,7 +4,7 @@ from hashlib import sha256
 from itertools import pairwise
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from src.integrations.marketplaces.models import NativeAnalytics
 from src.integrations.marketplaces.ozon_models import OzonFinanceSnapshot
@@ -18,6 +18,7 @@ from src.reports.owners.base import (
     require_unique,
 )
 from src.reports.owners.constants import (
+    MARKETPLACE_CHANNELS,
     MAX_ROWS,
     MAX_SERIES,
     METRIC_SPECS,
@@ -246,6 +247,36 @@ class RealizationInput(Contract):
         return self
 
 
+ExpenseCategory = Literal[
+    "commission", "logistics", "advertising", "seller_tax", "other"
+]
+PROFIT_CATEGORIES = frozenset(
+    {"commission", "logistics", "advertising", "seller_tax", "other"}
+)
+
+
+class ProfitExpense(Contract):
+    """Нормализованное начисление в RUB: расходы положительны, сторно отрицательно."""
+
+    id: ID
+    category: ExpenseCategory
+    amount: Exact
+
+
+class ProfitExpensesInput(Contract):
+    domain: ChannelId
+    period: WeekPeriod
+    ledger_version: ID
+    complete: StrictBool
+    rows: tuple[ProfitExpense, ...] = Field(max_length=10000)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.domain not in MARKETPLACE_CHANNELS:
+            raise ValueError("Реестр расходов предназначен для маркетплейсов")
+        return self
+
+
 class ManualInput(Contract):
     """Локальный нормализованный синтетический файл для существующего отчёта."""
 
@@ -256,6 +287,7 @@ class ManualInput(Contract):
     sku_links: tuple[CostSkuLink, ...] = Field(default=(), max_length=10000)
     realization: tuple[RealizationInput, ...] = Field(default=(), max_length=24)
     labor: tuple[LaborInput, ...] = Field(default=(), max_length=3)
+    profit_expenses: tuple[ProfitExpensesInput, ...] = Field(default=(), max_length=24)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -264,6 +296,18 @@ class ManualInput(Contract):
             [(r.domain, r.period) for r in self.realization], "manual.realization"
         )
         require_unique([r.period for r in self.labor], "manual.labor")
+        require_unique(
+            [(r.domain, r.period) for r in self.profit_expenses],
+            "manual.profit_expenses",
+        )
+        require_unique(
+            [
+                (ledger.domain, row.id)
+                for ledger in self.profit_expenses
+                for row in ledger.rows
+            ],
+            "manual.profit_operations",
+        )
         cards = {}
         for card in self.cards:
             cards.setdefault(card.id, []).append(card.valid)
@@ -273,7 +317,7 @@ class ManualInput(Contract):
                 raise ValueError("Пересекающиеся версии карточки")
         if any(link.card_id not in cards for link in self.sku_links):
             raise ValueError("Ссылка на отсутствующую карточку")
-        if not (self.cards or self.realization or self.labor):
+        if not (self.cards or self.realization or self.labor or self.profit_expenses):
             raise ValueError("Файл ручных входов пуст")
         return self
 
@@ -353,7 +397,8 @@ class DemoInputs(Contract):
                 self.context.periods.year_ago,
             }
             if any(
-                row.period not in periods for row in (*data.labor, *data.realization)
+                row.period not in periods
+                for row in (*data.labor, *data.realization, *data.profit_expenses)
             ):
                 raise ValueError("Ручной вход содержит постороннюю неделю")
         elif MANUAL_BINDING in bindings:

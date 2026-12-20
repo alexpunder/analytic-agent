@@ -106,6 +106,14 @@ def _missing_reason(metric: ReportMetric) -> str:
         "zero_denominator": "Нулевая база для расчёта",
         "negative_units": "Отрицательное количество после возвратов",
         "incompatible_definition": "Определение показателя не совпадает с методикой",
+        "manual_realization_missing": "Нет строк реализации из ручного файла за эту неделю",
+        "cost_card_missing": "Для SKU нет действующей карточки калькулятора",
+        "cost_event_coverage_mismatch": "Строки себестоимости покрывают другой набор событий",
+        "return_original_date_missing": "Нет даты исходной продажи для возврата",
+        "manual_revenue_mismatch": "Сумма реализации в файле расходится со снимком",
+        "manual_units_mismatch": "Количество в файле расходится со снимком",
+        "profit_expenses_incomplete": "Нет полного реестра расходов площадки и налогов",
+        "full_pnl_unavailable": "Нет согласованной базы для расчёта прибыли",
     }.get(metric.reason, "См. ограничения раздела")
 
 

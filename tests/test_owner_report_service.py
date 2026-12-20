@@ -103,6 +103,120 @@ def test_import_manual_labor_is_scoped_idempotent_and_offline(
     asyncio.run(exercise())
 
 
+def test_cost_cards_and_profit_survive_a_saved_revision(service_factory):
+    async def exercise():
+        service = service_factory()
+        base = await service.create(REQUEST)
+        document = {
+            "version": "owners-manual-v1",
+            "data_kind": "synthetic",
+            "calculator_version": "calculator-example-1",
+            "cards": [
+                {
+                    "id": "article-a",
+                    "valid": {"start": "2026-12-01", "end": "2026-12-31"},
+                    "materials": "42.005",
+                    "box": "8",
+                    "direct_labor": "50",
+                },
+                {
+                    "id": "article-a",
+                    "valid": {"start": "2026-11-01", "end": "2026-11-30"},
+                    "materials": "22",
+                    "box": "8",
+                    "direct_labor": "50",
+                },
+            ],
+            "sku_links": [{"domain": "ozon", "sku": "demo-a", "card_id": "article-a"}],
+            "realization": [
+                {
+                    "domain": "ozon",
+                    "period": {"start": "2026-11-30", "end": "2026-12-06"},
+                    "rows": [
+                        {
+                            "id": "sale",
+                            "event_id": "2026-11-30:oz-sale",
+                            "sku": "demo-a",
+                            "date": "2026-12-01",
+                            "kind": "sale",
+                            "quantity": "4",
+                            "revenue": "1600",
+                        },
+                        {
+                            "id": "return",
+                            "event_id": "2026-11-30:oz-return",
+                            "sku": "demo-a",
+                            "date": "2026-12-05",
+                            "original_sale_date": "2026-11-30",
+                            "kind": "return",
+                            "quantity": "1",
+                            "revenue": "400",
+                        },
+                    ],
+                }
+            ],
+            "profit_expenses": [
+                {
+                    "domain": "ozon",
+                    "period": {"start": "2026-11-30", "end": "2026-12-06"},
+                    "ledger_version": "example-ledger-1",
+                    "complete": True,
+                    "rows": [
+                        {"id": "c", "category": "commission", "amount": "120"},
+                        {"id": "l", "category": "logistics", "amount": "30"},
+                        {"id": "a", "category": "advertising", "amount": "20"},
+                        {"id": "t", "category": "seller_tax", "amount": "10"},
+                        {"id": "o", "category": "other", "amount": "0"},
+                        {"id": "refund-c", "category": "commission", "amount": "-5"},
+                    ],
+                }
+            ],
+        }
+
+        async def import_metrics():
+            result = await service.import_manual(
+                base.id, ManualInput.model_validate(document)
+            )
+            assert result.status == "ready"
+            report = await service_factory().get(result.id)
+            economics = next(s for s in report.sections if s.id == "channel_economics")
+            ozon = next(row for row in economics.payload.rows if row.channel == "ozon")
+            return {row.current.definition_id: row for row in ozon.series}
+
+        rows = await import_metrics()
+        assert rows["cost"].current.value == Decimal("320.02")
+        assert rows["gross_margin"].current.value == Decimal("879.98")
+        assert rows["operating_profit"].current.value == Decimal("704.98")
+        assert rows["cost"].previous.reason == "manual_realization_missing"
+        assert any(
+            ref.startswith("manual-")
+            for ref in rows["operating_profit"].current.source_refs
+        )
+
+        ledger = document["profit_expenses"][0]
+        ledger["complete"] = False
+        rows = await import_metrics()
+        assert rows["gross_margin"].current.value == Decimal("879.98")
+        assert rows["operating_profit"].current.reason == "profit_expenses_incomplete"
+        ledger["rows"].append(dict(ledger["rows"][0], category="advertising"))
+        with pytest.raises(ValueError, match="manual.profit_operations"):
+            ManualInput.model_validate(document)
+        ledger["rows"].pop()
+
+        realization = document["realization"][0]["rows"]
+        realization[0]["sku"] = "unmapped"
+        rows = await import_metrics()
+        assert rows["cost"].current.reason == "cost_card_missing"
+        assert rows["operating_profit"].current.value is None
+        realization[0]["sku"] = "demo-a"
+        realization.pop()
+        assert (await import_metrics())[
+            "cost"
+        ].current.reason == "cost_event_coverage_mismatch"
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("profile", ["normalized_stub", "native_analytics_mock"])
 def test_snapshot_revision_and_offline_read(service_factory, monkeypatch, profile):
     loader = pipeline.load_demo_inputs
