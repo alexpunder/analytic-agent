@@ -5,6 +5,7 @@
 Обсуждённые идеи и будущие задачи — в [BACKLOG.md](BACKLOG.md).
 Структура, память и точки расширения описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 Методики, планы и материалы по источникам собраны в [research/](research/).
+Текущая работа над полноценным отчётом описана в [плане MVP](research/OWNER_REPORT_MVP_PLAN.md).
 Требования полученной методики отчёта и открытые вопросы к расчётам — в
 [REPORT_METHODOLOGY.md](research/REPORT_METHODOLOGY.md).
 
@@ -117,6 +118,21 @@ bundle, если загрузка успела завершиться, либо 
 Swagger; финансовая бизнес-методика и реальные листы XLSX ещё не подтверждены.
 
 Проверка финансового транспорта: `uv run pytest tests/test_ozon_finance_contracts.py -q`.
+
+### Учебная Excel-книга RASK
+
+Из корня проекта создайте учебный файл и проверьте его чтение.
+
+```powershell
+uv run python -m scripts.rask_workbook demo data/rask-demo.xlsx
+uv run python -m scripts.rask_workbook read data/rask-demo.xlsx
+```
+
+Чтение возвращает JSON с площадкой, демонстрационным кабинетом, валютой,
+хешем файла и двумя неделями. Денежные значения сохраняются точно, пустые
+ячейки становятся null. CLI принимает учебный профиль `rask-demo-xlsx-v1`
+и отклоняет несовместимые книги и формулы. Импорт в итоговый отчёт ЛПР
+запланирован после проверки реальной схемы и семантики полей.
 Воспроизведение snapshot из локального Swagger:
 `uv run python -m scripts.extract_ozon_contracts`.
 
@@ -884,6 +900,10 @@ build показывает квитанцию; полный состав выв�
 кабинетами или конфигурацией компании.
 
 ### Использованный код
+
+Для локального чтения учебного XLSX используется openpyxl (MIT).
+Публичные скриншоты RASK использованы при выборе полей учебной книги.
+[Галерея RASK](https://rask.pro/index.html) · [Недельный отчёт](https://rask.pro/media/1.jpg) · [Месячный ОПиУ](https://rask.pro/media/3.jpg) · [Загрузчик Excel openpyxl](https://openpyxl.readthedocs.io/en/stable/api/openpyxl.reader.excel.html)
 
 Временный сервер использует официальные веса Apache 2.0 с шаблоном агента
 Qwen3 и совместимый с OpenAI режим вызова инструментов llama.cpp.
