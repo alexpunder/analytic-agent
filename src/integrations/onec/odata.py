@@ -4,6 +4,7 @@ import re
 import ssl
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
+from functools import partial
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
@@ -21,6 +22,9 @@ ODATA_TOOL = "get_onec_odata_receipt_probe"
 MAX_DOCUMENTS = 500
 MAX_BYTES = 512 * 1024
 RECEIPTS = ("Document_ЧекККМ", "Document_ЧекККМВозврат")
+CURRENCY_RESOURCE = re.compile(
+    r"Catalog_Валюты\(guid'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'\)"
+)
 DATA_FIELDS = (
     "Ref_Key",
     "Date",
@@ -124,6 +128,37 @@ class ODataReceiptProbe(Contract):
     issue: str | None = None
 
 
+async def require_read_only(request: httpx.Request, *, base: httpx.URL) -> None:
+    """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
+    url = request.url
+    prefix = f"{base.path.rstrip('/')}/"
+    resource = url.path.removeprefix(prefix) if url.path.startswith(prefix) else ""
+    fields = (
+        ",".join(DATA_FIELDS)
+        if resource in RECEIPTS
+        else "Code"
+        if CURRENCY_RESOURCE.fullmatch(resource)
+        else None
+    )
+    try:
+        body = request.content
+    except httpx.RequestNotRead:
+        raise ODataIssue("read_only") from None
+    if (
+        request.method != "GET"
+        or body
+        or (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port)
+        or any(
+            name in request.headers
+            for name in ("X-HTTP-Method", "X-HTTP-Method-Override", "X-Method-Override")
+        )
+        or fields is None
+        or url.params.get_list("$select") != [fields]
+        or set(url.params) - {"$format", "$select", "$filter", "$top"}
+    ):
+        raise ODataIssue("read_only")
+
+
 async def _read_json(
     client: httpx.AsyncClient, base: str, path: str, params: dict
 ) -> dict:
@@ -225,6 +260,7 @@ async def read_odata_receipt_probe(
         verify=ssl.create_default_context(),
         timeout=12,
         transport=transport,
+        event_hooks={"request": [partial(require_read_only, base=httpx.URL(base))]},
     ) as client:
         sales, sale_rows = await _read_receipts(client, base, RECEIPTS[0], day)
         returns, return_rows = (
