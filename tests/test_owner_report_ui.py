@@ -1,6 +1,7 @@
 """Экран семи сохранённых разделов, навигация и каталог типовых задач."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,16 @@ def test_snapshot_direct_link_and_read_with_sources_disabled(
     assert app.sidebar.radio[0].value == PAGE
     assert [tab.label for tab in app.tabs] == list(SECTION_TITLES.values())
     assert app.metric and app.dataframe and app.get("plotly_chart")
+    overview = app.tabs[0]
+    cards = {card.label: card.value for card in overview.metric}
+    assert cards["Выручка выбранных каналов"] == "10\u202f700,10 ₽"
+    assert cards["Изменение к прошлой неделе"] == "-700 (-6,14 %)"
+    assert cards["Изменение к прошлому году"] == "2\u202f800 (35,44 %)"
+    assert cards["Розница"] == "1\u202f600,10 ₽"
+    assert cards["Ламода"] == "—"
+    chart = json.loads(overview.get("plotly_chart")[0].proto.spec)["data"][0]
+    assert chart["orientation"] == "h"
+    assert "Розница" in chart["y"] and "Ламода" not in chart["y"]
     assert any("Демонстрационные показатели" in note.value for note in app.warning)
     assert next(b for b in app.button if b.label == "Обновить отчёт").disabled
     app.run()
