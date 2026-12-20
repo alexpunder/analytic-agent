@@ -246,6 +246,11 @@ OR-007: AppTest проверяет общий ID карточки и чата и
 Таблица семи страниц PDF и порядок замены источника находятся в research/OWNER_REPORT_PLAN.md.
 Первый прогон исходной Qwen3.6 получил blocked. На временной Qwen3-4B
 в Docker проверен направленный вызов create_owner_report и сохранение mock-отчёта.
+Дальнейшие этапы MVP ведутся от dev в feature/owner-report-mvp по
+`research/OWNER_REPORT_MVP_PLAN.md`. OR-008 читает только учебный профиль
+rask-demo-xlsx-v1 через scripts/rask_workbook.py. Снимок хранит точные поля и
+SHA-256 файла. Скриншоты помогли выбрать поля, бизнес-маппинг и структура
+рабочей книги RASK ещё не подтверждены. Импорт не участвует в расчёте отчёта.
 Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
