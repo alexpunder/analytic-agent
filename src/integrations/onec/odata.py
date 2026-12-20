@@ -24,6 +24,16 @@ LIVE_ODATA_TOOLS = {ODATA_TOOL, ODATA_WEEK_TOOL}
 MAX_DOCUMENTS = 500
 MAX_BYTES = 512 * 1024
 RECEIPTS = ("Document_ЧекККМ", "Document_ЧекККМВозврат")
+SALES_REGISTER = "AccumulationRegister_Продажи_RecordType"
+SALES_REGISTER_FIELDS = (
+    "Recorder",
+    "Recorder_Type",
+    "Period",
+    "Active",
+    "LineNumber",
+    "Количество",
+    "Сумма",
+)
 CURRENCY_RESOURCE = re.compile(
     r"Catalog_Валюты\(guid'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'\)"
 )
@@ -148,7 +158,11 @@ class ODataReceiptProbe(Contract):
 
 
 async def require_read_only(
-    request: httpx.Request, *, base: httpx.URL, weekly: bool = False
+    request: httpx.Request,
+    *,
+    base: httpx.URL,
+    weekly: bool = False,
+    register: bool = False,
 ) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
     url = request.url
@@ -159,6 +173,8 @@ async def require_read_only(
         projections.update(dict.fromkeys(RECEIPTS, WEEK_HEADER_FIELDS))
         projections.update({entity + "_Запасы": LINE_FIELDS for entity in RECEIPTS})
         projections.update(WEEK_CATALOG_FIELDS)
+        if register:
+            projections[SALES_REGISTER] = SALES_REGISTER_FIELDS
     fields = (
         ("Code",)
         if CURRENCY_RESOURCE.fullmatch(resource)
@@ -193,13 +209,16 @@ def open_odata_client(
     transport: httpx.AsyncBaseTransport | None,
     *,
     weekly: bool = False,
+    register: bool = False,
 ) -> httpx.AsyncClient:
     """Создать клиент чтения для одного ограниченного запуска."""
     username = settings.username.get_secret_value()
     password = settings.password.get_secret_value()
     if not username.strip() or not password:
         raise ODataIssue("configuration")
-    guard = partial(require_read_only, base=httpx.URL(base), weekly=weekly)
+    guard = partial(
+        require_read_only, base=httpx.URL(base), weekly=weekly, register=register
+    )
     return httpx.AsyncClient(
         auth=httpx.BasicAuth(username, password),
         follow_redirects=False,

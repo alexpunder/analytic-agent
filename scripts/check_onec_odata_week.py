@@ -7,16 +7,25 @@ from datetime import date
 from pydantic import ValidationError
 
 from src.integrations.onec.odata import ODataIssue, ODataSettings
-from src.integrations.onec.odata_week import read_odata_week_audit
+from src.integrations.onec.odata_week import read_odata_week_snapshot
 
 
 def main() -> int:
     """Прочитать явно выбранную неделю через локальные настройки подключения."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--week-start", required=True, type=date.fromisoformat)
+    parser.add_argument(
+        "--sales-register",
+        action="store_true",
+        help="Сверить чековые итоги с регистром «Продажи»",
+    )
     args = parser.parse_args()
     try:
-        audit = asyncio.run(read_odata_week_audit(ODataSettings(), args.week_start))
+        snapshot = asyncio.run(
+            read_odata_week_snapshot(
+                ODataSettings(), args.week_start, check_register=args.sales_register
+            )
+        )
     except ValidationError:
         print("Проверка 1С остановлена (configuration).")
         return 2
@@ -28,7 +37,13 @@ def main() -> int:
         )
         print(f"Проверка 1С остановлена ({reason}).")
         return 2
-    print(audit.model_dump_json(indent=2))
+    if args.sales_register:
+        if snapshot.register_check is None:
+            print("Сверка с регистром недоступна по результатам проверки чеков.")
+            return 2
+        print(snapshot.register_check.model_dump_json(indent=2))
+        return int(snapshot.register_check.status != "matched")
+    print(snapshot.audit.model_dump_json(indent=2))
     return 0
 
 

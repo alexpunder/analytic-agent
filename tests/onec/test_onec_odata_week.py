@@ -20,9 +20,12 @@ from src.integrations.onec.odata import (
     ITEM_RESOURCE,
     ODATA_WEEK_TOOL,
     RECEIPTS,
+    SALES_REGISTER,
+    SALES_REGISTER_FIELDS,
     STORE_RESOURCE,
     ODataIssue,
     ODataSettings,
+    require_read_only,
 )
 from src.integrations.onec.odata_week import (
     read_odata_week_audit,
@@ -177,6 +180,53 @@ async def test_returns_reduce_revenue_and_units_but_preserve_sale_count(settings
     assert audit.candidate.net_revenue == Decimal("14.90")
     assert audit.candidate.net_stock_quantity == Decimal("0.5")
     assert audit.candidate.sale_documents_with_included_lines == 1
+
+
+@pytest.mark.parametrize("difference", ["0", "0.01"])
+async def test_sales_register_control_compares_signed_amount_and_quantity(
+    settings, difference
+):
+    seen = []
+
+    def endpoint(request):
+        if not request.url.path.endswith(SALES_REGISTER):
+            return _endpoint(request, include_return=True)
+        seen.append(request)
+        query = request.url.params
+        assert query["$select"] == ",".join(SALES_REGISTER_FIELDS)
+        recorder = next(e for e in RECEIPTS if query["$filter"].endswith(f".{e}'"))
+        rows = []
+        if f"datetime'{MONDAY}T00:00:00'" in query["$filter"].split(" and ")[0]:
+            sale = recorder == RECEIPTS[0]
+            rows = [
+                {
+                    "Recorder": KEY,
+                    "Recorder_Type": f"StandardODATA.{recorder}",
+                    "Period": f"{MONDAY}T11:00:00",
+                    "Active": True,
+                    "LineNumber": "1",
+                    "Количество": "1" if sale else "-0.5",
+                    "Сумма": str(Decimal("19.91") + Decimal(difference))
+                    if sale
+                    else "-5.01",
+                }
+            ]
+        return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+
+    snapshot = await read_odata_week_snapshot(
+        settings, MONDAY, transport=httpx.MockTransport(endpoint), check_register=True
+    )
+    check = snapshot.register_check
+    assert check.status == ("matched" if difference == "0" else "mismatch")
+    assert check.sales.register_documents == check.returns.register_documents == 1
+    assert check.sales.amount_mismatches == int(difference != "0")
+    assert check.returns.amount_mismatches == check.returns.quantity_mismatches == 0
+    assert check.business_verified is False and KEY not in check.model_dump_json()
+    assert len(seen) == 14
+    with pytest.raises(ODataIssue, match="read_only"):
+        await require_read_only(
+            seen[0], base=httpx.URL(settings.endpoint()), weekly=True
+        )
 
 
 @pytest.mark.parametrize("item_kind", ["ПодарочныйСертификат", "", "НеизвестныйТип"])
