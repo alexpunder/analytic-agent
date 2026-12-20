@@ -39,7 +39,14 @@ COMMERCIAL_METRICS = (
     "revenue_per_client",
     "top5_share",
 )
-MARKETPLACE_METRICS = ("revenue", "orders_units", "realized_units", "average_price")
+MARKETPLACE_METRICS = (
+    "revenue",
+    "orders_units",
+    "orders_value",
+    "realized_units",
+    "realization_to_orders",
+    "average_price",
+)
 PRODUCTION_METRICS = (
     "output_units",
     "hours",
@@ -134,7 +141,9 @@ METRIC_SPECS = MappingProxyType(
         "average_check": ("Средний чек", Unit.MONEY_PER_CHECK),
         "items_per_check": ("Товаров в чеке", Unit.ITEMS_PER_CHECK),
         "orders_units": ("Заказы в штуках", Unit.ITEM),
+        "orders_value": ("Сумма заказов", Unit.MONEY),
         "realized_units": ("Реализация в штуках", Unit.ITEM),
+        "realization_to_orders": ("Реализация к заказам за неделю", Unit.PERCENT),
         "average_price": ("Средняя цена", Unit.MONEY_PER_ITEM),
         "shipment_documents": ("Документы отгрузки", Unit.DOCUMENT),
         "clients": ("Клиенты", Unit.CLIENT),

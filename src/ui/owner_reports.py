@@ -6,8 +6,10 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from src.agent.runtime import AgentRuntime
-from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId
+from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
+from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
+    ChannelEconomicsPayload,
     MarketplacesPayload,
     MethodologyPayload,
     MetricSeries,
@@ -87,10 +89,32 @@ def _table(series: tuple[MetricSeries, ...]) -> None:
             "Изменение к предыдущей": _change(row.previous_change),
             "Год назад": _point(row.year_ago),
             "Изменение к прошлому году": _change(row.year_ago_change),
+            "Причина пропуска": _missing_reason(row.current),
         }
         for row in series
     ]
     st.dataframe(rows, hide_index=True)
+
+
+def _missing_reason(metric: ReportMetric) -> str:
+    if metric.value is not None:
+        return ""
+    return {
+        "source_missing": "Нет источника за этот период",
+        "source_not_complete": "Источник загружен частично или недоступен",
+        "metric_missing": "Источник не предоставил этот показатель",
+        "zero_denominator": "Нулевая база для расчёта",
+        "negative_units": "Отрицательное количество после возвратов",
+        "incompatible_definition": "Определение показателя не совпадает с методикой",
+        "manual_realization_missing": "Нет строк реализации из ручного файла за эту неделю",
+        "cost_card_missing": "Для SKU нет действующей карточки калькулятора",
+        "cost_event_coverage_mismatch": "Строки себестоимости покрывают другой набор событий",
+        "return_original_date_missing": "Нет даты исходной продажи для возврата",
+        "manual_revenue_mismatch": "Сумма реализации в файле расходится со снимком",
+        "manual_units_mismatch": "Количество в файле расходится со снимком",
+        "profit_expenses_incomplete": "Нет полного реестра расходов площадки и налогов",
+        "full_pnl_unavailable": "Нет согласованной базы для расчёта прибыли",
+    }.get(metric.reason, "См. ограничения раздела")
 
 
 def _trend(series: MetricSeries, title: str, *, key: str) -> None:
@@ -174,6 +198,88 @@ def _coverage(payload: SummaryPayload | RetailPayload, *, key: str) -> None:
                 _trend(revenue, label, key=f"{key}-{revenue.current.id}")
 
 
+def _render_summary(
+    payload: SummaryPayload, economics: ChannelEconomicsPayload, *, key: str
+) -> None:
+    current = next(
+        (
+            row.current
+            for row in payload.series
+            if row.current.definition_id == "revenue"
+        ),
+        None,
+    )
+    comparisons = []
+    for label, series, coverage, is_year in (
+        (
+            "Изменение к прошлой неделе",
+            payload.comparable_previous,
+            payload.previous_channels,
+            False,
+        ),
+        (
+            "Изменение к прошлому году",
+            payload.comparable_year_ago,
+            payload.year_ago_channels,
+            True,
+        ),
+    ):
+        for row in series:
+            if row.current.definition_id == "revenue":
+                change = row.year_ago_change if is_year else row.previous_change
+                comparisons.append((label, change, coverage))
+                break
+
+    total, *columns = st.columns(1 + len(comparisons))
+    with total:
+        render_metric(
+            "Выручка выбранных каналов",
+            current.value if current else None,
+            unit_label(current.unit, current.currency) if current else "",
+        )
+        if payload.total_channels:
+            st.caption(
+                "В итоге " + ", ".join(CHANNELS[c] for c in payload.total_channels)
+            )
+
+    for column, (label, change, coverage) in zip(columns, comparisons, strict=True):
+        with column:
+            st.metric(label, _change(change))
+            if coverage:
+                st.caption("Сравниваем " + ", ".join(CHANNELS[c] for c in coverage))
+
+    by_channel = {
+        row.channel: next(
+            (s for s in row.series if s.current.definition_id == "revenue"), None
+        )
+        for row in economics.rows
+    }
+    channels = tuple(by_channel)
+    for start in range(0, len(channels), 3):
+        for column, channel in zip(
+            st.columns(3), channels[start : start + 3], strict=False
+        ):
+            with column:
+                series = by_channel[channel]
+                metric = series.current if series else None
+                unit = unit_label(metric.unit, metric.currency) if metric else ""
+                render_metric(CHANNELS[channel], metric.value if metric else None, unit)
+                if series is not None and series.previous is not None:
+                    st.caption(f"К прошлой неделе {_change(series.previous_change)}")
+                if series is not None and series.year_ago is not None:
+                    st.caption(f"К прошлому году {_change(series.year_ago_change)}")
+
+    _breakdown(
+        tuple(series for series in by_channel.values() if series is not None),
+        "revenue",
+        "Выручка по направлениям",
+        key=f"{key}-channels",
+    )
+    with st.expander("Показатели выбранных каналов"):
+        _table(payload.series)
+    _coverage(payload, key=key)
+
+
 def _sources(report: OwnerReport, payload: MethodologyPayload) -> None:
     st.caption(
         f"Методика {report.context.methodology_version} · "
@@ -215,6 +321,9 @@ def render_owner_snapshot(report: OwnerReport) -> None:
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
     st.warning("Демонстрационные показатели. Пропуски в данных отображаются как «—».")
+    economics = next(
+        s.payload for s in report.sections if s.id == SectionId.CHANNEL_ECONOMICS
+    )
     tabs = st.tabs([section.title for section in report.sections])
     for section, tab in zip(report.sections, tabs, strict=True):
         with tab:
@@ -225,26 +334,15 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 continue
             st.caption(DATA_STATES[section.data_status])
             if isinstance(payload, SummaryPayload):
-                st.text(
-                    "Выбранные каналы: "
-                    + ", ".join(CHANNELS[c] for c in payload.total_channels)
-                )
-                for column, series in zip(
-                    st.columns(3), payload.series[:3], strict=False
-                ):
-                    with column:
-                        metric = series.current
-                        render_metric(
-                            METRIC_SPECS[metric.definition_id][0],
-                            metric.value,
-                            unit_label(metric.unit, metric.currency),
-                        )
-                _table(payload.series)
-                _coverage(payload, key=key)
+                _render_summary(payload, economics, key=key)
             elif isinstance(payload, RetailPayload):
                 _table(payload.series)
                 with st.expander("Показатели магазинов"):
-                    _table(tuple(s for row in payload.stores for s in row.series))
+                    stores = tuple(s for row in payload.stores for s in row.series)
+                    _table(stores)
+                    _breakdown(
+                        stores, "revenue", "Выручка магазинов", key=f"{key}-stores"
+                    )
                 _coverage(payload, key=key)
             elif isinstance(payload, ProductionProductsPayload):
                 _table(payload.series)
@@ -264,9 +362,33 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 series = tuple(s for row in payload.rows for s in row.series)
                 _table(series)
                 _breakdown(series, "revenue", "Выручка по каналам", key=key)
-                if isinstance(payload, MarketplacesPayload) and payload.expense_series:
-                    with st.expander("Диагностические расходы площадок"):
-                        _table(payload.expense_series)
+                if isinstance(payload, ChannelEconomicsPayload):
+                    _breakdown(
+                        series,
+                        "gross_margin",
+                        "Валовая маржа по каналам",
+                        key=f"{key}-margin",
+                    )
+                if isinstance(payload, MarketplacesPayload):
+                    st.caption(
+                        "Реализация к заказам сопоставляет два потока за одну неделю. "
+                        "Заказы могут выкупаться в следующих неделях."
+                    )
+                    _breakdown(
+                        series,
+                        "orders_units",
+                        "Заказы по площадкам",
+                        key=f"{key}-orders",
+                    )
+                    _breakdown(
+                        series,
+                        "realized_units",
+                        "Реализация по площадкам",
+                        key=f"{key}-realized",
+                    )
+                    if payload.expense_series:
+                        with st.expander("Диагностические расходы площадок"):
+                            _table(payload.expense_series)
             if section.facts or section.limitations:
                 with st.expander("Наблюдения и ограничения"):
                     for fact in section.facts:
@@ -317,8 +439,14 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
     if report is None:
         st.error("Готовый снимок недоступен.")
         return
+    imported = any(b.key == MANUAL_BINDING for b in report.context.bindings)
+    if imported:
+        st.caption(
+            "Чтобы заменить ручные входы, загрузите новый файл к исходному отчёту."
+        )
     if st.button(
-        "Обновить отчёт", disabled="create_owner_report" not in runtime.tools.names
+        "Обновить отчёт",
+        disabled=imported or "create_owner_report" not in runtime.tools.names,
     ):
         try:
             with st.spinner("Собирается следующая версия…"):
