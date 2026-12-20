@@ -13,7 +13,9 @@ def create_server(runtime: AgentRuntime | None = None) -> FastMCP:
         annotations = {"readOnlyHint": definition.read_only}
         if definition.creates_local_snapshot:
             annotations.update(
-                destructiveHint=False, idempotentHint=True, openWorldHint=False
+                destructiveHint=False,
+                idempotentHint=definition.idempotent,
+                openWorldHint=definition.open_world,
             )
         server.add_tool(
             Tool.from_function(

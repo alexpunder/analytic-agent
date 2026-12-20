@@ -9,6 +9,7 @@ from src.integrations.onec.odata import (
     ReceiptRead,
     read_odata_receipt_probe,
 )
+from src.reports.onec_odata import ODataWeekReports, ODataWeekResult
 from src.tools.registry import ToolRegistry
 
 
@@ -51,3 +52,37 @@ def register_onec_odata_tool(registry: ToolRegistry, settings: ODataSettings) ->
             )
 
     registry.register(get_onec_odata_receipt_probe, sequential=True)
+
+
+def register_onec_odata_week_tool(
+    registry: ToolRegistry, settings: ODataSettings, reports: ODataWeekReports
+) -> None:
+    """Опубликовать сбор пилотного отчёта только на разрешённую неделю."""
+
+    async def get_onec_odata_week_pilot(week_start: date) -> ODataWeekResult:
+        """Собрать пилотную сводку реальной розницы через OData за закрытую неделю.
+
+        Используйте для недельной выручки розницы и числа чеков рабочей УНФ.
+        Читает строки и справочники через HTTPS GET. При успешном чтении
+        сохраняет агрегаты в локальном отчёте. Бизнес-приёмка ожидается.
+
+        Args:
+            week_start: Понедельник YYYY-MM-DD. Читается ровно неделя,
+                разрешённая оператором, от полуночи понедельника до начала
+                следующего понедельника по календарю 1С.
+
+        Returns:
+            ID и время сохранения, признаки режима live, готовые суммы в RUB
+            и количества при сверенном источнике. Если показатели неполны,
+            поле candidate равно null. Ошибка сбора или сохранения даёт
+            безопасный код причины и не создаёт отчёт.
+        """
+        return await reports.collect(settings, week_start)
+
+    registry.register(
+        get_onec_odata_week_pilot,
+        sequential=True,
+        creates_local_snapshot=True,
+        idempotent=False,
+        open_world=True,
+    )

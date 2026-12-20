@@ -1,6 +1,7 @@
 """Страница готовых demo-отчётов 1С; rerun не запускает сбор."""
 
 import asyncio
+import sqlite3
 from datetime import date
 
 import streamlit as st
@@ -8,16 +9,74 @@ import streamlit as st
 from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.config import OneCSettings
 from src.integrations.onec.retail import RetailService
+from src.memory.store import MemoryStore
 from src.reports.onec import RetailReportService, retail_breakdown_charts
+from src.reports.onec_odata import ODataWeekReports, ODataWeekResult, render_odata_week
 from src.ui.charts import render_chart, render_metric, unit_label
 
 
-def render_onec_reports(owner_id: str) -> None:
-    """Открыть сохранённый снимок или явно создать/обновить mock-версию кнопкой."""
+def open_odata_report(report_id: str) -> None:
+    """Перейти из ответа чата в готовый отчёт розницы."""
+    st.session_state.requested_section = "Отчёты 1С"
+    st.session_state.onec_report_source = "Рабочая УНФ · пилот OData"
+    st.session_state.onec_odata_report_selection = report_id
+
+
+def render_onec_reports(memory: MemoryStore) -> None:
+    """Открыть сохранённый отчёт выбранного источника."""
+    st.title("Отчёты розницы 1С")
+    source = st.radio(
+        "Источник",
+        ["Демонстрационные данные", "Рабочая УНФ · пилот OData"],
+        key="onec_report_source",
+        horizontal=True,
+    )
+    if source == "Рабочая УНФ · пилот OData":
+        _render_odata_reports(ODataWeekReports(memory.database, memory.owner_id))
+    else:
+        _render_demo_reports(memory.owner_id)
+
+
+def _render_odata_reports(reports: ODataWeekReports) -> None:
+    try:
+        rows = list(asyncio.run(reports.recent()))
+        selected = st.session_state.get("onec_odata_report_selection")
+        if selected and all(report.report_id != selected for report in rows):
+            older = asyncio.run(reports.get(selected))
+            if older is not None:
+                rows.insert(0, older)
+            else:
+                st.session_state.pop("onec_odata_report_selection", None)
+                st.warning("Выбранный отчёт недоступен.")
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        st.error("Не удалось прочитать локальные отчёты OData.")
+        return
+    if not rows:
+        st.info("Соберите пилот розницы за разрешённую неделю через чат.")
+        return
+    by_id = {report.report_id: report for report in rows}
+
+    def label(report_id: str) -> str:
+        row = by_id[report_id]
+        created = row.created_at.astimezone(MOSCOW)
+        return f"Неделя с {row.audit.week_start:%d.%m.%Y} · сбор {created:%d.%m.%Y %H:%M:%S}"
+
+    report_id = st.selectbox(
+        "Пилотный отчёт",
+        list(by_id),
+        format_func=label,
+        key="onec_odata_report_selection",
+    )
+    report = by_id[report_id]
+    text, _ = render_odata_week(ODataWeekResult(report=report))
+    st.markdown(text)
+    st.caption(f"Снимок {report.report_id}")
+
+
+def _render_demo_reports(owner_id: str) -> None:
     settings = OneCSettings()
     reports = RetailReportService(RetailService(settings, owner_id))
-    st.title("Отчёты розницы 1С")
-    st.warning("Синтетические данные. Рабочая УНФ не подключена.")
+    st.warning("Демонстрационные показатели рассчитаны по синтетическим данным.")
     can_collect = settings.enabled and settings.mode == "mock"
     with st.form("onec_report_form"):
         week = st.date_input("Понедельник закрытой недели", value=date(2026, 11, 30))
