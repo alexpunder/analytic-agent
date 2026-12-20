@@ -192,6 +192,17 @@ def test_zero_base_absolute_known_but_percent_undefined(inputs_factory):
     assert metric(row.series, "average_price").previous.value is None
 
 
+def test_marketplace_period_flows_and_missing_order_value(inputs_factory):
+    report = build_owner_report(inputs_factory(), created_at=NOW)
+    row = next(
+        r for r in section(report, "marketplaces").payload.rows if r.channel == "ozon"
+    )
+    ratio = metric(row.series, "realization_to_orders")
+    assert ratio.current.value == Decimal("75")
+    assert ratio.previous.value == Decimal("66.67")
+    assert metric(row.series, "orders_value").current.reason == "metric_missing"
+
+
 def test_native_profile_remains_partial_without_financial_inference(inputs_factory):
     report = build_owner_report(
         inputs_factory(profile="native_analytics_mock"), created_at=NOW

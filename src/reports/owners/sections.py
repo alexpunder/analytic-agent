@@ -142,6 +142,21 @@ class _Builder:
                 return revenue
         return Point(metric.value, refs, metric.reason)
 
+    def channel_point(self, domain, role, key) -> Point:
+        if key in ECONOMIC_METRICS:
+            return self.economics(domain, role, key)
+        if key == "realization_to_orders":
+            realized = self.input_point(domain, role, "realized_units")
+            ordered = self.input_point(domain, role, "orders_units")
+            if (realized.value is not None and realized.value < 0) or (
+                ordered.value is not None and ordered.value < 0
+            ):
+                return Point(
+                    refs=references(realized, ordered), reason="negative_units"
+                )
+            return ratio(realized, ordered, percent=True)
+        return self.input_point(domain, role, key)
+
     def coverage(self, domains, role) -> Point:
         """Проверить непересечение канонических событий, а не UUID отдельных API."""
         seen, versions, points = set(), set(), []
@@ -317,10 +332,8 @@ class _Builder:
                     self.series(
                         section,
                         key,
-                        lambda role, key=key, domain=domain: (
-                            self.economics(domain, role, key)
-                            if key in ECONOMIC_METRICS
-                            else self.input_point(domain, role, key)
+                        lambda role, key=key, domain=domain: self.channel_point(
+                            domain, role, key
                         ),
                         channel=domain,
                     )

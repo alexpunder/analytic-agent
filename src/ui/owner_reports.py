@@ -88,10 +88,24 @@ def _table(series: tuple[MetricSeries, ...]) -> None:
             "Изменение к предыдущей": _change(row.previous_change),
             "Год назад": _point(row.year_ago),
             "Изменение к прошлому году": _change(row.year_ago_change),
+            "Причина пропуска": _missing_reason(row.current),
         }
         for row in series
     ]
     st.dataframe(rows, hide_index=True)
+
+
+def _missing_reason(metric: ReportMetric) -> str:
+    if metric.value is not None:
+        return ""
+    return {
+        "source_missing": "Нет источника за этот период",
+        "source_not_complete": "Источник загружен частично или недоступен",
+        "metric_missing": "Источник не предоставил этот показатель",
+        "zero_denominator": "Нулевая база для расчёта",
+        "negative_units": "Отрицательное количество после возвратов",
+        "incompatible_definition": "Определение показателя не совпадает с методикой",
+    }.get(metric.reason, "См. ограничения раздела")
 
 
 def _trend(series: MetricSeries, title: str, *, key: str) -> None:
@@ -315,7 +329,11 @@ def render_owner_snapshot(report: OwnerReport) -> None:
             elif isinstance(payload, RetailPayload):
                 _table(payload.series)
                 with st.expander("Показатели магазинов"):
-                    _table(tuple(s for row in payload.stores for s in row.series))
+                    stores = tuple(s for row in payload.stores for s in row.series)
+                    _table(stores)
+                    _breakdown(
+                        stores, "revenue", "Выручка магазинов", key=f"{key}-stores"
+                    )
                 _coverage(payload, key=key)
             elif isinstance(payload, ProductionProductsPayload):
                 _table(payload.series)
@@ -335,9 +353,33 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 series = tuple(s for row in payload.rows for s in row.series)
                 _table(series)
                 _breakdown(series, "revenue", "Выручка по каналам", key=key)
-                if isinstance(payload, MarketplacesPayload) and payload.expense_series:
-                    with st.expander("Диагностические расходы площадок"):
-                        _table(payload.expense_series)
+                if isinstance(payload, ChannelEconomicsPayload):
+                    _breakdown(
+                        series,
+                        "gross_margin",
+                        "Валовая маржа по каналам",
+                        key=f"{key}-margin",
+                    )
+                if isinstance(payload, MarketplacesPayload):
+                    st.caption(
+                        "Реализация к заказам сопоставляет два потока за одну неделю. "
+                        "Заказы могут выкупаться в следующих неделях."
+                    )
+                    _breakdown(
+                        series,
+                        "orders_units",
+                        "Заказы по площадкам",
+                        key=f"{key}-orders",
+                    )
+                    _breakdown(
+                        series,
+                        "realized_units",
+                        "Реализация по площадкам",
+                        key=f"{key}-realized",
+                    )
+                    if payload.expense_series:
+                        with st.expander("Диагностические расходы площадок"):
+                            _table(payload.expense_series)
             if section.facts or section.limitations:
                 with st.expander("Наблюдения и ограничения"):
                     for fact in section.facts:
