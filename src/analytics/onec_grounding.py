@@ -9,6 +9,7 @@ from pydantic_ai.messages import ModelResponse, ToolReturnPart
 from src.analytics.onec_contracts import METRICS
 from src.analytics.onec_shipments import ChannelResult
 from src.analytics.wb_grounding import GroundedAnswer
+from src.integrations.onec.odata import ODATA_TOOL, ODataReceiptProbe
 from src.tools.onec import OneCToolIssue, RetailView
 
 POLICY = "onec-grounded-v1"
@@ -18,6 +19,7 @@ TOOLS = {
     "get_onec_retail_details",
     "get_onec_metric_definition",
     "get_onec_status",
+    ODATA_TOOL,
 }
 
 
@@ -43,9 +45,9 @@ def has_onec_context(messages):
 def is_onec_request(prompt: str) -> bool:
     """Распознать явный запрос данных 1С/УНФ; неоднозначность требует уточнения."""
     return bool(
-        re.search(r"(?<!\w)(?:1с|1c|унф)(?!\w)", prompt, re.I)
+        re.search(r"(?<!\w)(?:1с|1c|унф|odata)(?!\w)", prompt, re.I)
         and re.search(
-            r"выруч|розниц|чек|товар|свод|отч[её]т|прибыл|показател|магазин|продаж|производ|выпуск|отгруз|опт",
+            r"выруч|розниц|чек|товар|свод|отч[её]т|прибыл|показател|магазин|продаж|производ|выпуск|отгруз|опт|подключ|возврат",
             prompt,
             re.I,
         )
@@ -175,7 +177,37 @@ def build_onec_answer(messages) -> GroundedAnswer:
                 OneCToolIssue.model_validate(content)
                 missing_snapshot = True
                 continue
-            if part.tool_name == "get_onec_channel_summary":
+            if part.tool_name == ODATA_TOOL:
+                probe = ODataReceiptProbe.model_validate(content)
+                lines = [
+                    f"**Проверка 1С через OData · {probe.day:%d.%m.%Y}**",
+                    "Рабочая база, заголовки документов. Полнота относится к выборке "
+                    "видимых учётной записи проведённых чеков без пометки удаления.",
+                ]
+                for label, item in (
+                    ("Продажи", probe.sales),
+                    ("Возвраты", probe.returns),
+                ):
+                    if item.documents is None:
+                        reason = (
+                            f", HTTP {item.http_status}" if item.http_status else ""
+                        )
+                        lines.append(
+                            f"- {label}: недоступно ({item.issue or probe.issue or item.status}{reason})."
+                        )
+                        continue
+                    suffix = (
+                        f", сумма заголовков **{item.document_amount_sum} {probe.currency}**"
+                        if item.document_amount_sum is not None
+                        else ""
+                    )
+                    lines.append(f"- {label}: документов **{item.documents}**{suffix}.")
+                    count += 1 + (item.document_amount_sum is not None)
+                if probe.issue == "currency_not_confirmed":
+                    lines.append("Суммы скрыты, поскольку валюта не подтверждена.")
+                lines.append("Выручка отчёта ЛПР по этому пилоту не рассчитана.")
+                texts.append("\n\n".join(lines))
+            elif part.tool_name == "get_onec_channel_summary":
                 result = ChannelResult.model_validate(content)
                 texts.append(render_channel(result))
                 count += (

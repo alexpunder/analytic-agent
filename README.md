@@ -728,11 +728,28 @@ complete означает полноту выбранной техническо
 | `ONEC_ENABLED=false`, `ONEC_MODE=mock` | Явное включение и выбор режима; наличие токена ничего не переключает |
 | `ONEC_DATABASE_ID=synthetic`, `ONEC_DB_PATH=data/onec.sqlite3` | Идентификатор базы и локальное хранилище; относительный путь от корня проекта |
 | `ONEC_BASE_URL=http://127.0.0.1:6003`, `ONEC_ACCESS_TOKEN` | Адрес прямого REST и секрет Bearer; в mock не используются, даже если заданы |
+| `ONEC_ODATA_ENABLED=false`, `ONEC_ODATA_PILOT_DAY` | Независимый временный доступ к заголовкам чеков через OData за одну закрытую дату |
+| `ONEC_ODATA_WEB_URL`, `ONEC_ODATA_USERNAME`, `ONEC_ODATA_PASSWORD` | HTTPS-адрес публикации и Basic-аутентификация из локального `.env`. Поддерживаются прежние `LINK_1C`, `LOGIN_1C` и `PASSORD_1C` |
 | `ONEC_LIVE_PROFILE_CONFIRMED=false` | Утверждение оператора о подготовленном источнике, не автоматическая проверка прав/журналов/установленной версии |
 | `ONEC_PAGE_SIZE=100`, `ONEC_MAX_PAGES=10`, `ONEC_MAX_ROWS=2000` | Размер страницы 1–999, предел страниц и принятых строк |
 | `ONEC_MAX_RESPONSE_BYTES=1000000`, `ONEC_MAX_TOTAL_BYTES=4000000` | Предел распакованных байтов ответа и всей загрузки |
 | `ONEC_TIMEOUT_SECONDS=15`, `ONEC_TOTAL_TIMEOUT_SECONDS=60` | HTTP-таймаут и бюджет получения страниц, включая их запись; короткие начальная/финальная транзакции выполняются отдельно |
 | `ONEC_MOCK_SCENARIO=normal` | normal, empty, forbidden, source_error, truncated, partial, timeout, malformed |
+
+Временный пилот публикует `get_onec_odata_receipt_probe` в чате с локальной
+моделью и локальном MCP. Дата задаётся оператором. Суммы заголовков показываются
+после проверки кода валюты RUB, полнота касается только документов, видимых
+учётной записи по выбранным фильтрам. Сырые ответы OData не сохраняются.
+Для самостоятельного прогона откройте локальную модель из smoke Compose и
+используйте команды ниже. Первая проверяет MCP, вторая — вызов через модель.
+
+```powershell
+uv run python -m scripts.check_onec_odata --day 2026-12-18
+uv run python -m scripts.check_onec_odata --day 2026-12-18 --agent
+```
+
+Этот инструмент не участвует в расчёте отчёта ЛПР. Рабочий маппинг строк и
+сверка показателей по-прежнему описаны в [плане 1С](research/ONEC_PLAN.md).
 
 Список метаданных обходится по next_offset/has_more с проверкой счётчиков,
 прогресса, дубликатов и изменения count. Для query запрашивается L+1; лишняя
