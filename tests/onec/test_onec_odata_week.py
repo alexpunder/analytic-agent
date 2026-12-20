@@ -3,18 +3,28 @@
 import re
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import httpx
 import pytest
+from fastmcp import Client
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
+from streamlit.testing.v1 import AppTest
 
+from src.agent.runtime import create_runtime
+from src.analytics.onec_grounding import build_onec_answer, odata_report_id
 from src.integrations.onec.odata import (
     ITEM_RESOURCE,
+    ODATA_WEEK_TOOL,
     RECEIPTS,
     STORE_RESOURCE,
     ODataIssue,
     ODataSettings,
 )
 from src.integrations.onec.odata_week import read_odata_week_audit
+from src.llm import ChatSettings, stream_reply
+from src.mcp.server import create_server
+from src.reports.onec_odata import ODataWeekReports, ODataWeekResult
 
 pytestmark = pytest.mark.anyio
 MONDAY = date(2026, 11, 30)
@@ -192,3 +202,107 @@ async def test_invalid_week_is_rejected_before_network(settings):
             await read_odata_week_audit(
                 settings, day, transport=httpx.MockTransport(endpoint)
             )
+
+
+async def test_mcp_week_tool_saves_and_reopens_only_owned_snapshot(
+    settings, monkeypatch
+):
+    settings.pilot_week_start = MONDAY
+    reads = []
+
+    async def audit(config, day):
+        reads.append(day)
+        return await read_odata_week_audit(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_audit", audit)
+    runtime = create_runtime(odata=settings)
+    assert ODATA_WEEK_TOOL not in create_runtime().tools.names
+    assert (
+        ODATA_WEEK_TOOL
+        not in create_runtime(
+            odata=settings.model_copy(update={"pilot_week_start": None})
+        ).tools.names
+    )
+    model_tools = {entry.name: entry for entry in runtime.tools.agent_tools()}
+    async with Client(create_server(runtime)) as client:
+        tools = {entry.name: entry for entry in await client.list_tools()}
+        assert not tools[ODATA_WEEK_TOOL].annotations.read_only_hint
+        assert not tools[ODATA_WEEK_TOOL].annotations.destructive_hint
+        assert not tools[ODATA_WEEK_TOOL].annotations.idempotent_hint
+        assert tools[ODATA_WEEK_TOOL].annotations.open_world_hint
+        assert tools[ODATA_WEEK_TOOL].input_schema == (
+            model_tools[ODATA_WEEK_TOOL].function_schema.json_schema
+        )
+        refused = await client.call_tool(ODATA_WEEK_TOOL, {"week_start": "2026-11-23"})
+        assert refused.structured_content["issue"] == "week_not_enabled"
+        assert not reads
+        result = await client.call_tool(ODATA_WEEK_TOOL, {"week_start": str(MONDAY)})
+    pilot = ODataWeekResult.model_validate(result.structured_content)
+    database = runtime.memory.database
+    reports = ODataWeekReports(database, runtime.memory.owner_id)
+    assert pilot.report and await reports.get(pilot.report.report_id) == pilot.report
+    assert await reports.recent() == (pilot.report,)
+    assert await ODataWeekReports(database, "other-owner").recent() == ()
+    assert (
+        await ODataWeekReports(database, "other-owner").get(pilot.report.report_id)
+        is None
+    )
+    assert reads == [MONDAY]
+    messages = [
+        ModelRequest(parts=[ToolReturnPart(ODATA_WEEK_TOOL, result.structured_content)])
+    ]
+    assert odata_report_id(messages) == pilot.report.report_id
+    answer = build_onec_answer(messages)
+    assert answer.fact_count == 5 and "19.91 ₽" in answer.text
+    assert "Бизнес-приёмка ожидается" in answer.text and "20.01" not in answer.text
+    with pytest.raises(ValueError, match="локальной моделью"):
+        _ = [
+            part
+            async for part in stream_reply(
+                "Продолжи",
+                messages,
+                ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
+            )
+        ]
+
+
+async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monkeypatch):
+    settings.pilot_week_start = MONDAY
+
+    async def audit(config, day):
+        return await read_odata_week_audit(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_audit", audit)
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    result = await reports.collect(settings, MONDAY)
+    assert result.report
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Открытие снимка должно читать только локальную SQLite")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_audit", forbidden)
+    app_path = Path(__file__).resolve().parents[2] / "src/main.py"
+    app = AppTest.from_file(app_path, default_timeout=20)
+    app.session_state.messages = [
+        {
+            "role": "assistant",
+            "content": "Пилотный отчёт",
+            "onec_odata_report_id": result.report.report_id,
+        }
+    ]
+    app.run()
+    next(b for b in app.button if b.label == "Открыть недельный пилот 1С").click().run()
+    assert not app.exception
+    assert "19.91 ₽" in "\n".join(m.value for m in app.markdown)
+    reopened = AppTest.from_file(app_path, default_timeout=20).run()
+    reopened.sidebar.radio[0].set_value("Отчёты 1С").run()
+    reopened.radio(key="onec_report_source").set_value(
+        "Рабочая УНФ · пилот OData"
+    ).run()
+    assert not reopened.exception
+    assert "19.91 ₽" in "\n".join(m.value for m in reopened.markdown)

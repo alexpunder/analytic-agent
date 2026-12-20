@@ -19,6 +19,8 @@ from src.integrations.onec.client import OneCError, decode_json_object
 from src.reports.owners.base import Contract, Exact
 
 ODATA_TOOL = "get_onec_odata_receipt_probe"
+ODATA_WEEK_TOOL = "get_onec_odata_week_pilot"
+LIVE_ODATA_TOOLS = {ODATA_TOOL, ODATA_WEEK_TOOL}
 MAX_DOCUMENTS = 500
 MAX_BYTES = 512 * 1024
 RECEIPTS = ("Document_ЧекККМ", "Document_ЧекККМВозврат")
@@ -63,6 +65,7 @@ class ODataSettings(BaseSettings):
     )
     enabled: bool = False
     pilot_day: date | None = None
+    pilot_week_start: date | None = None
     web_url: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ONEC_ODATA_WEB_URL", "LINK_1C"),

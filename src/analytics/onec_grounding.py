@@ -9,7 +9,8 @@ from pydantic_ai.messages import ModelResponse, ToolReturnPart
 from src.analytics.onec_contracts import METRICS
 from src.analytics.onec_shipments import ChannelResult
 from src.analytics.wb_grounding import GroundedAnswer
-from src.integrations.onec.odata import ODATA_TOOL, ODataReceiptProbe
+from src.integrations.onec.odata import ODATA_TOOL, ODATA_WEEK_TOOL, ODataReceiptProbe
+from src.reports.onec_odata import ODataWeekResult, render_odata_week
 from src.tools.onec import OneCToolIssue, RetailView
 
 POLICY = "onec-grounded-v1"
@@ -20,6 +21,7 @@ TOOLS = {
     "get_onec_metric_definition",
     "get_onec_status",
     ODATA_TOOL,
+    ODATA_WEEK_TOOL,
 }
 
 
@@ -40,6 +42,24 @@ def has_onec_context(messages):
         and (m.metadata or {}).get("onec_grounding_policy") == POLICY
         for m in messages
     )
+
+
+def odata_report_id(messages) -> str | None:
+    """Найти ID последнего сохранённого недельного снимка в данном ходе."""
+    for part in reversed(onec_parts(messages)):
+        if part.tool_name != ODATA_WEEK_TOOL:
+            continue
+        try:
+            result = (
+                ODataWeekResult.model_validate_json(part.content)
+                if isinstance(part.content, str)
+                else ODataWeekResult.model_validate(part.content)
+            )
+        except ValidationError:
+            continue
+        if result.report is not None:
+            return result.report.report_id
+    return None
 
 
 def is_onec_request(prompt: str) -> bool:
@@ -207,6 +227,10 @@ def build_onec_answer(messages) -> GroundedAnswer:
                     lines.append("Суммы скрыты, поскольку валюта не подтверждена.")
                 lines.append("Выручка отчёта ЛПР по этому пилоту не рассчитана.")
                 texts.append("\n\n".join(lines))
+            elif part.tool_name == ODATA_WEEK_TOOL:
+                text, facts = render_odata_week(ODataWeekResult.model_validate(content))
+                texts.append(text)
+                count += facts
             elif part.tool_name == "get_onec_channel_summary":
                 result = ChannelResult.model_validate(content)
                 texts.append(render_channel(result))
