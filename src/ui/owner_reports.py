@@ -418,7 +418,7 @@ def _render_working_retail(
     )
     st.warning(
         "Частичный отчёт ЛПР. Доступна розница за выбранную неделю. "
-        "Итоги компании, другие каналы, прибыль и исторические сравнения недоступны."
+        "Итоги компании, другие каналы, прибыль и сравнение год к году недоступны."
     )
     if not (candidate := audit.candidate):
         st.info("Сверка источника завершилась без доступных показателей розницы.")
@@ -457,6 +457,35 @@ def _render_working_retail(
             for index, row in enumerate(stores, 1)
         ]
         st.dataframe(rows, hide_index=True)
+    if previous := report.previous:
+        st.subheader(f"К неделе с {previous.week_start:%d.%m.%Y}")
+        rows = []
+        for label, change, places in (
+            ("Нетто-выручка, ₽", previous.net_revenue, 2),
+            ("Чеки продажи", previous.sale_checks, 0),
+            ("Средний чек, ₽", previous.average_check, 2),
+            ("Товаров и услуг в чеке", previous.items_per_check, 2),
+        ):
+            rows.append(
+                {
+                    "Показатель": label,
+                    "Предыдущая неделя": exact_label(change.previous, min_places=places)
+                    if change
+                    else "—",
+                    "Изменение": exact_label(change.absolute, min_places=places)
+                    if change
+                    else "—",
+                    "Изменение, %": exact_label(change.percent, min_places=2)
+                    if change and change.percent is not None
+                    else "—",
+                }
+            )
+        st.dataframe(rows, hide_index=True)
+        st.caption(f"Снимок сравнения {previous.report_id}")
+    else:
+        st.caption(
+            "Для сравнения нужна сохранённая предыдущая неделя той же учётной записи 1С."
+        )
     st.caption("Подарочные сертификаты исключены. Возвраты учтены по дате документа.")
     st.caption(f"Снимок {report.report_id}")
 
