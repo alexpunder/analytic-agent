@@ -1,0 +1,67 @@
+name: analytic-agent-smoke
+
+services:
+  llm-smoke:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-b11277
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -c /dev/dxg ] && [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]; then
+          # Под WSL нужен драйвер хоста, смонтированный NVIDIA Container Toolkit.
+          export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libcuda.so.1
+        fi
+        if [ ! -s /model-cache/Qwen3-4B-Q4_K_M.gguf ]; then
+          set -- --model-url https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/a9a60d009fa7ff9606305047c2bf77ac25dbec49/Qwen3-4B-Q4_K_M.gguf "$$@"
+        fi
+        exec /app/llama-server "$$@"
+      - --
+    command:
+      - --model
+      - /model-cache/Qwen3-4B-Q4_K_M.gguf
+      - --alias
+      - qwen3-4b-smoke
+      - --jinja
+      - --reasoning
+      - "off"
+      - --gpu-layers
+      - auto
+      - --fit
+      - "on"
+      - --ctx-size
+      - "${LLM_SMOKE_CTX_SIZE:-16384}"
+      - --parallel
+      - "1"
+      - --cache-ram
+      - "0"
+      - --ctx-checkpoints
+      - "0"
+      - --flash-attn
+      - "on"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    environment:
+      NVIDIA_REQUIRE_CUDA: "cuda>=13.0"
+    volumes:
+      - model-cache:/model-cache
+    ports:
+      - "127.0.0.1:${LLM_SMOKE_PORT:-8081}:8080"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 30m
+
+volumes:
+  model-cache:

@@ -1,5 +1,6 @@
 """Проверка локальной модели на запросе демонстрационного отчёта."""
 
+import argparse
 import asyncio
 import json
 import os
@@ -22,11 +23,16 @@ PROMPT = (
 )
 
 
-async def check() -> bool:
-    """Записать трассу одного запроса на синтетике и статус passed/failed/blocked."""
+async def check(*, tool_call_only: bool = False) -> bool:
+    """Записать трассу запроса и проверить инструмент либо инструмент вместе с резюме."""
     settings = ChatSettings()
     if urlparse(settings.api_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("Для проверки требуется локальный API модели")
+    prompt = PROMPT
+    if tool_call_only:
+        prompt += (
+            ' Вызови create_owner_report с аргументами {"week_start":"2026-11-30"}.'
+        )
     directory = (Path("data") / f"owners-agent-{uuid4()}").resolve()
     directory.mkdir(parents=True)
     os.environ.update(
@@ -53,7 +59,8 @@ async def check() -> bool:
         "max_tokens": settings.max_tokens,
         "packages": {name: version(name) for name in ("pydantic-ai-slim", "fastmcp")},
         "policy": POLICY,
-        "case": PROMPT,
+        "case": prompt,
+        "criterion": "tool_call" if tool_call_only else "grounded_summary",
         "status": "blocked",
     }
     try:
@@ -75,7 +82,7 @@ async def check() -> bool:
                 [
                     chunk
                     async for chunk in stream_reply(
-                        PROMPT, history, settings, status=status
+                        prompt, history, settings, status=status
                     )
                 ]
             )
@@ -92,16 +99,23 @@ async def check() -> bool:
                 if status.owner_report_id
                 else None
             )
-            if (
+            tool_verified = bool(
                 report
                 and report.context.request.week_start.isoformat() == "2026-11-30"
-                and status.grounding_policy == POLICY
-                and status.fact_count
-                and "Показано шаблонное резюме" not in trace["answer"]
                 and any(
                     call["tool"] == "create_owner_report" for call in trace["calls"]
                 )
-            ):
+            )
+            summary_verified = bool(
+                tool_verified
+                and status.grounding_policy == POLICY
+                and status.fact_count
+                and "Показано шаблонное резюме" not in trace["answer"]
+            )
+            trace["tool_call_verified"] = tool_verified
+            trace["summary_verified"] = summary_verified
+            passed = tool_verified if tool_call_only else summary_verified
+            if passed:
                 trace["status"] = "passed"
         except Exception as exc:
             trace["reason"] = type(exc).__name__
@@ -113,4 +127,11 @@ async def check() -> bool:
 
 
 if __name__ == "__main__":
-    raise SystemExit(0 if asyncio.run(check()) else 1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--tool-call-only",
+        action="store_true",
+        help="Проверить фактический вызов и готовый mock-отчёт. Выбор фактов в резюме оценивается отдельно.",
+    )
+    args = parser.parse_args()
+    raise SystemExit(0 if asyncio.run(check(tool_call_only=args.tool_call_only)) else 1)

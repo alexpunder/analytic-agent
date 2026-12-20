@@ -244,7 +244,8 @@ owners_report_invocations хранит версию каталога, парам
 OR-007: AppTest проверяет общий ID карточки и чата и открытие в новой сессии.
 Контрактный тест подменяет Ozon stub через DemoChannelStub на MockTransport.
 Таблица семи страниц PDF и порядок замены источника находятся в OWNER_REPORT_PLAN.md.
-Прогон Qwen пока blocked, локальный API модели недоступен.
+Первый прогон исходной Qwen3.6 получил blocked. На временной Qwen3-4B
+в Docker проверен направленный вызов create_owner_report и сохранение mock-отчёта.
 Источники различают
 computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
 Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
@@ -279,6 +280,9 @@ Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Ве
 Backend и Streamlit ещё не контейнеризированы. Compose работает с текстом,
 не загружает mmproj и не включает поисковые сервисы. Начальный контекст в Compose —
 16384, один слот; сохраняй возможность переопределения параметров через `.env`.
+`docker-compose.smoke.yml` — отдельный временный сервис Qwen3-4B Q4_K_M
+с шаблоном tool calling, одним слотом и контекстом 16384 на localhost:8081.
+Он загружает веса в свой Docker-том. Порядок запуска и проверки описан в README.
 
 ### Целевой стек MVP
 
