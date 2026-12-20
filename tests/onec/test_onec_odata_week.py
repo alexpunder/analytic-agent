@@ -33,7 +33,7 @@ from src.integrations.onec.odata_week import (
 )
 from src.llm import ChatSettings, stream_reply
 from src.mcp.server import create_server
-from src.reports.onec_odata import ODataWeekReports, ODataWeekResult
+from src.reports.onec_odata import ODataWeekReports, ODataWeekResult, retail_drivers
 from src.reports.onec_odata_reconciliation import (
     ODataStoreControl,
     reconcile_odata_stores,
@@ -312,6 +312,14 @@ async def test_mcp_week_tool_saves_and_reopens_only_owned_snapshot(
     database = runtime.memory.database
     reports = ODataWeekReports(database, runtime.memory.owner_id)
     assert pilot.report and await reports.get(pilot.report.report_id) == pilot.report
+    assert pilot.report.drivers.average_check == Decimal("19.91")
+    assert pilot.report.drivers.items_per_check == Decimal("1.00")
+    zero = retail_drivers(
+        pilot.report.audit.candidate.model_copy(
+            update={"sale_documents_with_included_lines": 0}
+        )
+    )
+    assert zero.average_check is zero.items_per_check is None
     assert await reports.recent() == (pilot.report,)
     evidence = await reports.get_store_evidence(pilot.report.report_id)
     assert str(evidence[0].store_id) == KEY

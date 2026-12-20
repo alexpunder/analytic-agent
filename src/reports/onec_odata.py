@@ -2,6 +2,7 @@
 
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, localcontext
 from typing import Literal
 from uuid import uuid4
 
@@ -11,12 +12,34 @@ from src.integrations.onec.odata import ODataIssue, ODataSettings
 from src.integrations.onec.odata_week import (
     ODataStoreEvidence,
     ODataWeekAudit,
+    WeekRetailCandidate,
     read_odata_week_snapshot,
 )
 from src.reports.owners.base import Contract
+from src.reports.owners.calculations import rounded
 from src.storage.sqlite import SQLiteDatabase
 
 STORE_EVIDENCE = TypeAdapter(tuple[ODataStoreEvidence, ...])
+
+
+class ODataRetailDrivers(Contract):
+    """Готовые показатели чека по рабочей неделе."""
+
+    average_check: Decimal | None
+    items_per_check: Decimal | None
+
+
+def retail_drivers(candidate: WeekRetailCandidate) -> ODataRetailDrivers:
+    """Рассчитать средний чек и количество запасов и услуг на чек продажи."""
+    checks = candidate.sale_documents_with_included_lines
+    if not checks:
+        return ODataRetailDrivers(average_check=None, items_per_check=None)
+    with localcontext() as context:
+        context.prec = 40
+        return ODataRetailDrivers(
+            average_check=rounded(candidate.net_revenue / checks),
+            items_per_check=rounded(candidate.net_quantity_including_services / checks),
+        )
 
 
 class ODataWeekReport(Contract):
@@ -28,6 +51,7 @@ class ODataWeekReport(Contract):
         "onec-odata-retail-pilot-v1"
     )
     audit: ODataWeekAudit
+    drivers: ODataRetailDrivers | None = None
 
 
 class ODataWeekResult(Contract):
@@ -64,7 +88,12 @@ class ODataWeekReports:
         except ODataIssue as exc:
             return ODataWeekResult(issue=exc.code)
         report = ODataWeekReport(
-            report_id=str(uuid4()), created_at=datetime.now(UTC), audit=snapshot.audit
+            report_id=str(uuid4()),
+            created_at=datetime.now(UTC),
+            audit=snapshot.audit,
+            drivers=retail_drivers(snapshot.audit.candidate)
+            if snapshot.audit.candidate
+            else None,
         )
         try:
             async with self.database.connect() as connection:
