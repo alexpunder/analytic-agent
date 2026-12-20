@@ -230,6 +230,41 @@ docker compose down
 существующие контейнеры другого Compose-проекта. Одновременный запуск нескольких
 моделей на одной GPU всё равно использует общую VRAM.
 
+### Временная модель для проверки вызова инструментов
+
+`docker-compose.smoke.yml` запускает Qwen3-4B в Q4_K_M одним слотом с контекстом
+16 384 токена. Веса занимают около 2,5 ГБ диска и загружаются при первом запуске
+в отдельный Docker-том. Контекст и рабочие буферы тоже занимают видеопамять.
+Конфигурация рассчитана на бюджет 6 ГБ VRAM. При необходимости контекст можно
+уменьшить через `LLM_SMOKE_CTX_SIZE`. Сервис использует NVIDIA GPU и отдельный
+адрес `127.0.0.1:8081`. При смене `LLM_SMOKE_PORT` укажите тот же порт в
+`LLM_BASE_URL`.
+В Docker Desktop с WSL2 сервис использует библиотеку драйвера, смонтированную из
+Windows. Для временного профиля достаточно совместимого драйвера семейства CUDA 13.
+После проверочного вызова с контекстом 16 384 на RTX 3070 Laptop было занято
+5095 МиБ VRAM по `nvidia-smi`.
+
+```powershell
+docker compose -f docker-compose.smoke.yml up -d --wait --wait-timeout 1800
+$env:LLM_BASE_URL = 'http://127.0.0.1:8081/v1'
+$env:LLM_MODEL = 'qwen3-4b-smoke'
+uv run python -m scripts.check_owner_report_agent --tool-call-only
+```
+
+В режиме `--tool-call-only` инструмент и аргументы указаны прямо в запросе.
+Скрипт проверяет, что вызов `create_owner_report` сохранил отчёт на синтетических
+данных. В `trace.json` поле `calls` показывает вызовы и аргументы, а
+`reply.owner_report_id` содержит ID результата. Без `--tool-call-only` скрипт
+дополнительно требует, чтобы модель выбрала допустимые факты для резюме.
+Для обычного чата с этой моделью в том же PowerShell запустите
+`uv run streamlit run src/main.py`.
+
+Команда ниже останавливает временный сервис и сохраняет веса в томе.
+
+```powershell
+docker compose -f docker-compose.smoke.yml down
+```
+
 ## Проверки
 
 ```powershell
@@ -848,6 +883,12 @@ build показывает квитанцию; полный состав выв�
 кабинетами или конфигурацией компании.
 
 ### Использованный код
+
+Временный сервер использует официальные веса Apache 2.0 с шаблоном агента
+Qwen3 и совместимый с OpenAI режим вызова инструментов llama.cpp.
+[Qwen3-4B GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF)
+[Режим инструментов llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#tool-call-support)
+[Совместимость CUDA внутри одного поколения](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
 
 **[DeviceIngineering/wb-mcp-server](https://github.com/DeviceIngineering/wb-mcp-server)**
 
