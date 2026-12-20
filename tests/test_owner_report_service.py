@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -14,6 +15,7 @@ from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.owners import service as pipeline
+from src.reports.owners.inputs import ManualInput
 from src.reports.owners.marketplaces import MarketplaceAnalyticsProvider
 from src.reports.owners.models import OwnerReportRequest
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
@@ -55,6 +57,50 @@ def service_factory(tmp_path, monkeypatch):
         )
 
     return factory
+
+
+def test_import_manual_labor_is_scoped_idempotent_and_offline(
+    service_factory, monkeypatch
+):
+    async def exercise():
+        service = service_factory()
+        base = await service.create(REQUEST)
+        original = await service.store.get_inputs(base.id)
+        current = next(
+            row.data
+            for row in original.labor
+            if row.data.period == original.context.periods.current
+        )
+        changed = current.rows[0].model_copy(update={"hours": Decimal(0)})
+        manual = ManualInput(
+            version="owners-manual-v1",
+            data_kind="synthetic",
+            calculator_version="example",
+            labor=(current.model_copy(update={"rows": (changed, *current.rows[1:])}),),
+        )
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Ручной вход заново загружает источники")
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", unexpected)
+        run = await service.import_manual(base.id, manual)
+        assert (run.status, run.revision, run.parent_id) == ("ready", 2, base.id)
+        assert await service.import_manual(base.id, manual) == run
+        with pytest.raises(ValueError, match="недоступен"):
+            await service_factory(owner="other").import_manual(base.id, manual)
+        report = await service_factory().get(run.id)
+        stored = await service.store.get_inputs(run.id)
+        assert stored.manual.data == manual
+        assert stored.manual.source.snapshot_id == manual.snapshot_id()
+        production = next(
+            s.payload for s in report.sections if s.id == "production_products"
+        )
+        hours = next(s for s in production.series if s.current.definition_id == "hours")
+        assert hours.current.value == sum(r.hours for r in current.rows[1:])
+        assert any(ref.startswith("manual-") for ref in hours.current.source_refs)
+        assert await service.store.get_inputs(base.id) == original
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("profile", ["normalized_stub", "native_analytics_mock"])

@@ -7,6 +7,7 @@ import streamlit as st
 
 from src.agent.runtime import AgentRuntime
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
+from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
     MarketplacesPayload,
@@ -430,8 +431,14 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
     if report is None:
         st.error("Готовый снимок недоступен.")
         return
+    imported = any(b.key == MANUAL_BINDING for b in report.context.bindings)
+    if imported:
+        st.caption(
+            "Чтобы заменить ручные входы, загрузите новый файл к исходному отчёту."
+        )
     if st.button(
-        "Обновить отчёт", disabled="create_owner_report" not in runtime.tools.names
+        "Обновить отчёт",
+        disabled=imported or "create_owner_report" not in runtime.tools.names,
     ):
         try:
             with st.spinner("Собирается следующая версия…"):
