@@ -33,6 +33,22 @@ DATA_FIELDS = (
     "СуммаДокумента",
     "ВалютаДокумента_Key",
 )
+WEEK_HEADER_FIELDS = (*DATA_FIELDS, "СтруктурнаяЕдиница_Key")
+LINE_FIELDS = (
+    "Ref_Key",
+    "LineNumber",
+    "Номенклатура_Key",
+    "Количество",
+    "Сумма",
+    "Всего",
+    "СтруктурнаяЕдиница_Key",
+)
+ITEM_RESOURCE = "Catalog_Номенклатура"
+STORE_RESOURCE = "Catalog_СтруктурныеЕдиницы"
+WEEK_CATALOG_FIELDS = {
+    ITEM_RESOURCE: ("Ref_Key", "ТипНоменклатуры"),
+    STORE_RESOURCE: ("Ref_Key", "ТипСтруктурнойЕдиницы"),
+}
 
 
 class ODataSettings(BaseSettings):
@@ -128,18 +144,26 @@ class ODataReceiptProbe(Contract):
     issue: str | None = None
 
 
-async def require_read_only(request: httpx.Request, *, base: httpx.URL) -> None:
+async def require_read_only(
+    request: httpx.Request, *, base: httpx.URL, weekly: bool = False
+) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
     url = request.url
     prefix = f"{base.path.rstrip('/')}/"
     resource = url.path.removeprefix(prefix) if url.path.startswith(prefix) else ""
+    projections = dict.fromkeys(RECEIPTS, DATA_FIELDS)
+    if weekly:
+        projections.update(dict.fromkeys(RECEIPTS, WEEK_HEADER_FIELDS))
+        projections.update({entity + "_Запасы": LINE_FIELDS for entity in RECEIPTS})
+        projections.update(WEEK_CATALOG_FIELDS)
     fields = (
-        ",".join(DATA_FIELDS)
-        if resource in RECEIPTS
-        else "Code"
+        ("Code",)
         if CURRENCY_RESOURCE.fullmatch(resource)
-        else None
+        else projections.get(resource)
     )
+    options = {"$format", "$select", "$filter", "$top"}
+    if weekly and resource in projections:
+        options.add("$inlinecount")
     try:
         body = request.content
     except httpx.RequestNotRead:
@@ -153,10 +177,35 @@ async def require_read_only(request: httpx.Request, *, base: httpx.URL) -> None:
             for name in ("X-HTTP-Method", "X-HTTP-Method-Override", "X-Method-Override")
         )
         or fields is None
-        or url.params.get_list("$select") != [fields]
-        or set(url.params) - {"$format", "$select", "$filter", "$top"}
+        or url.params.get_list("$select") != [",".join(fields)]
+        or set(url.params) - options
+        or any(len(url.params.get_list(name)) != 1 for name in url.params)
     ):
         raise ODataIssue("read_only")
+
+
+def open_odata_client(
+    settings: ODataSettings,
+    base: str,
+    transport: httpx.AsyncBaseTransport | None,
+    *,
+    weekly: bool = False,
+) -> httpx.AsyncClient:
+    """Создать клиент чтения для одного ограниченного запуска."""
+    username = settings.username.get_secret_value()
+    password = settings.password.get_secret_value()
+    if not username.strip() or not password:
+        raise ODataIssue("configuration")
+    guard = partial(require_read_only, base=httpx.URL(base), weekly=weekly)
+    return httpx.AsyncClient(
+        auth=httpx.BasicAuth(username, password),
+        follow_redirects=False,
+        trust_env=False,
+        verify=ssl.create_default_context(),
+        timeout=12,
+        transport=transport,
+        event_hooks={"request": [guard]},
+    )
 
 
 async def _read_json(
@@ -190,14 +239,10 @@ async def _read_json(
 async def _read_receipts(
     client, base, entity, day
 ) -> tuple[ReceiptRead, tuple[_Receipt, ...]]:
-    end = day + timedelta(days=1)
     params = {
         "$format": "json",
         "$select": ",".join(DATA_FIELDS),
-        "$filter": (
-            f"Date ge datetime'{day}T00:00:00' and Date lt datetime'{end}T00:00:00'"
-            " and Posted eq true and DeletionMark eq false"
-        ),
+        "$filter": receipt_day_filter(day),
         "$top": MAX_DOCUMENTS + 1,
     }
     try:
@@ -211,15 +256,7 @@ async def _read_receipts(
         if next_page or len(raw) > MAX_DOCUMENTS:
             return ReceiptRead(status="partial", issue="document_limit"), ()
         rows = tuple(_Receipt.model_validate(row) for row in raw)
-        if len({r.reference for r in rows}) != len(rows) or any(
-            not row.reference.int
-            or row.timestamp.tzinfo is not None
-            or row.timestamp.date() != day
-            or not row.posted
-            or row.deleted
-            for row in rows
-        ):
-            raise ODataIssue("invalid_rows")
+        validate_receipt_day(rows, day)
     except ValidationError:
         return ReceiptRead(status="unavailable", issue="invalid_rows"), ()
     except ODataIssue as exc:
@@ -227,6 +264,41 @@ async def _read_receipts(
             status="unavailable", issue=exc.code, http_status=exc.http_status
         ), ()
     return ReceiptRead(status="complete", documents=len(rows)), rows
+
+
+def receipt_day_filter(day: date) -> str:
+    """Ограничить чтение проведёнными документами за локальный день."""
+    end = day + timedelta(days=1)
+    return (
+        f"Date ge datetime'{day}T00:00:00' and Date lt datetime'{end}T00:00:00'"
+        " and Posted eq true and DeletionMark eq false"
+    )
+
+
+def validate_receipt_day(rows: tuple[_Receipt, ...], day: date) -> None:
+    """Проверить идентичность, дату и статус документов из ответа 1С."""
+    if len({r.reference for r in rows}) != len(rows) or any(
+        not row.reference.int
+        or row.timestamp.tzinfo is not None
+        or row.timestamp.date() != day
+        or not row.posted
+        or row.deleted
+        for row in rows
+    ):
+        raise ODataIssue("invalid_rows")
+
+
+async def is_rub(client: httpx.AsyncClient, base: str, keys: set[UUID]) -> bool:
+    """Подтвердить общий рублёвый код валюты по справочнику публикации."""
+    if len(keys) != 1 or not (key := next(iter(keys))).int:
+        return False
+    data = await _read_json(
+        client,
+        base,
+        f"Catalog_Валюты(guid'{key}')",
+        {"$format": "json", "$select": "Code"},
+    )
+    return str(data.get("Code")) == "643"
 
 
 async def read_odata_receipt_probe(
@@ -242,26 +314,14 @@ async def read_odata_receipt_probe(
     возвращаются только для подтверждённого общего кода RUB. Сырые ответы
     и учётные данные из процесса не выходят.
     """
-    username = settings.username.get_secret_value()
-    password = settings.password.get_secret_value()
     if (
         not settings.enabled
         or settings.pilot_day != day
         or day >= datetime.now(MOSCOW).date()
     ):
         raise ODataIssue("day_not_enabled")
-    if not username.strip() or not password:
-        raise ODataIssue("configuration")
     base = settings.endpoint()
-    async with httpx.AsyncClient(
-        auth=httpx.BasicAuth(username, password),
-        follow_redirects=False,
-        trust_env=False,
-        verify=ssl.create_default_context(),
-        timeout=12,
-        transport=transport,
-        event_hooks={"request": [partial(require_read_only, base=httpx.URL(base))]},
-    ) as client:
+    async with open_odata_client(settings, base, transport) as client:
         sales, sale_rows = await _read_receipts(client, base, RECEIPTS[0], day)
         returns, return_rows = (
             (sales, ())
@@ -273,15 +333,9 @@ async def read_odata_receipt_probe(
         if sales.status == returns.status == "complete":
             status = "complete"
             keys = {row.currency_key for row in (*sale_rows, *return_rows)}
-            if len(keys) == 1 and (key := next(iter(keys))).int:
+            if keys:
                 try:
-                    data = await _read_json(
-                        client,
-                        base,
-                        f"Catalog_Валюты(guid'{key}')",
-                        {"$format": "json", "$select": "Code"},
-                    )
-                    if str(data.get("Code")) == "643":
+                    if await is_rub(client, base, keys):
                         currency = "RUB"
                         with localcontext() as context:
                             context.prec = 32
