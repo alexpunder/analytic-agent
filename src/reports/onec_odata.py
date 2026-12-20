@@ -19,14 +19,21 @@ from src.reports.owners.base import Contract
 from src.reports.owners.calculations import rounded
 from src.storage.sqlite import SQLiteDatabase
 
-STORE_EVIDENCE = TypeAdapter(tuple[ODataStoreEvidence, ...])
-
 
 class ODataRetailDrivers(Contract):
     """Готовые показатели чека по рабочей неделе."""
 
     average_check: Decimal | None
     items_per_check: Decimal | None
+
+
+class ODataReportStore(ODataStoreEvidence):
+    """Локальный разрез рабочей розницы с готовыми показателями чека."""
+
+    drivers: ODataRetailDrivers | None = None
+
+
+STORE_EVIDENCE = TypeAdapter(tuple[ODataReportStore, ...])
 
 
 def retail_drivers(candidate: WeekRetailCandidate) -> ODataRetailDrivers:
@@ -108,13 +115,22 @@ class ODataWeekReports:
                     ),
                 )
                 if snapshot.stores is not None:
+                    stores = tuple(
+                        ODataReportStore(
+                            store_id=row.store_id,
+                            candidate=row.candidate,
+                            label=row.label,
+                            drivers=retail_drivers(row.candidate),
+                        )
+                        for row in snapshot.stores
+                    )
                     await self._evidence_table(connection)
                     await connection.execute(
                         "INSERT INTO onec_odata_store_evidence VALUES (?, ?, ?)",
                         (
                             self.owner_id,
                             report.report_id,
-                            STORE_EVIDENCE.dump_json(snapshot.stores).decode(),
+                            STORE_EVIDENCE.dump_json(stores).decode(),
                         ),
                     )
                 await connection.commit()
@@ -147,7 +163,7 @@ class ODataWeekReports:
 
     async def get_store_evidence(
         self, report_id: str
-    ) -> tuple[ODataStoreEvidence, ...] | None:
+    ) -> tuple[ODataReportStore, ...] | None:
         """Прочитать детализацию владельца для офлайн-сверки по ID магазинов."""
         async with self.database.connect() as connection:
             await self._table(connection)

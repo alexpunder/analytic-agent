@@ -115,6 +115,12 @@ def main() -> None:
                     on_click=open_odata_report,
                     args=(report_id,),
                 )
+                st.button(
+                    "Открыть в отчёте ЛПР",
+                    key=f"onec-owner-link-{st.session_state.conversation_id}-{message_index}",
+                    on_click=open_owner_report,
+                    args=(report_id,),
+                )
             if message.get("failed"):
                 if message.get("token_limit"):
                     st.warning(message.get("error", limit_warning()))
