@@ -89,6 +89,10 @@ uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 import-manua
 
 CLI явно использует mock и указанный файл для снимков отчёта, WB и 1С.
 `--owner`, `--wb-account` и `--onec-database` задают область чтения и записи.
+Для импорта в снимок, созданный в интерфейсе, передайте перед подкомандой
+`--db` из `AGENT_OWNER_REPORTS_DB_PATH` и те же значения
+`AGENT_OWNER_ID`, `WB_ACCOUNT_ID` и `ONEC_DATABASE_ID` в соответствующих
+параметрах CLI. Новая ревизия откроется по ID в том же интерфейсе.
 Для отдельного профиля перед подкомандой укажите
 `--marketplace-profile native_analytics_mock`, включая запуск `refresh`.
 Снимок `get` открывается без источников и пересчёта. Повтор `create` возвращает
