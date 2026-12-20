@@ -2,14 +2,14 @@
 
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import httpx
 import pytest
 from fastmcp import Client
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from streamlit.testing.v1 import AppTest
 
@@ -33,7 +33,12 @@ from src.integrations.onec.odata_week import (
 )
 from src.llm import ChatSettings, stream_reply
 from src.mcp.server import create_server
-from src.reports.onec_odata import ODataWeekReports, ODataWeekResult, retail_drivers
+from src.reports.onec_odata import (
+    ODataWeekReports,
+    ODataWeekResult,
+    compare_retail_weeks,
+    retail_drivers,
+)
 from src.reports.onec_odata_reconciliation import (
     ODataStoreControl,
     reconcile_odata_stores,
@@ -413,6 +418,60 @@ async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monke
     assert [item.value for item in restored.metric] == [
         item.value for item in reopened.metric
     ]
+
+
+async def test_week_comparison_uses_saved_prior_version_and_source_scope(
+    settings, monkeypatch
+):
+    previous_week = MONDAY - timedelta(days=7)
+    sample = await read_odata_week_snapshot(
+        settings, MONDAY, transport=httpx.MockTransport(_endpoint)
+    )
+    prior_amount = Decimal("10")
+    days_read = []
+
+    async def audit(config, day):
+        days_read.append(day)
+        candidate = sample.audit.candidate
+        if day == previous_week:
+            candidate = candidate.model_copy(update={"net_revenue": prior_amount})
+        return sample.model_copy(
+            update={
+                "audit": sample.audit.model_copy(
+                    update={
+                        "week_start": day,
+                        "week_end_exclusive": day + timedelta(days=7),
+                        "candidate": candidate,
+                    }
+                )
+            }
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    prev_settings = settings.model_copy(update={"pilot_week_start": previous_week})
+    current_settings = settings.model_copy(update={"pilot_week_start": MONDAY})
+    first = (await reports.collect(prev_settings, previous_week)).report
+    current = (await reports.collect(current_settings, MONDAY)).report
+    assert first.previous is None
+    assert current.previous.report_id == first.report_id
+    assert current.previous.net_revenue.absolute == Decimal("9.91")
+    assert current.previous.net_revenue.percent == Decimal("99.10")
+    assert current.previous.sale_checks.absolute == 0
+    prior_amount = Decimal("0")
+    zero = (await reports.collect(prev_settings, previous_week)).report
+    change = compare_retail_weeks(current, zero)
+    assert change.net_revenue.absolute == Decimal("19.91")
+    assert change.net_revenue.percent is None
+    assert (await reports.get(current.report_id)).previous.report_id == first.report_id
+    other_scope = current_settings.model_copy(
+        update={"web_url": SecretStr("https://onec.example.test/other/")}
+    )
+    assert (await reports.collect(other_scope, MONDAY)).report.previous is None
+    other = ODataWeekReports(runtime.memory.database, "other")
+    assert (await other.collect(current_settings, MONDAY)).report.previous is None
+    assert days_read == [previous_week, MONDAY, previous_week, MONDAY, MONDAY]
 
 
 async def test_offline_store_control_detects_offsetting_errors(
