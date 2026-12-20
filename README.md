@@ -75,6 +75,18 @@ uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 get $run.id
 uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 refresh $run.id
 ```
 
+Для локальной проверки можно создать ревизию из исходного снимка и файла
+`owners-manual-v1` с синтетическими карточками, привязками SKU, строками
+реализации и табелем. Повтор с тем же файлом и исходным ID возвращает ту же
+ревизию. Для другого файла укажите исходный ID. Файл до 2 МиБ, суммы в
+десятичных строках, даты в формате YYYY-MM-DD. Табель заменяется по указанным
+ISO-неделям. Схема и пример приведены в
+[плане MVP](research/OWNER_REPORT_MVP_PLAN.md#ручной-файл).
+
+```powershell
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 import-manual $run.id data/owners-manual.json
+```
+
 CLI явно использует mock и указанный файл для снимков отчёта, WB и 1С.
 `--owner`, `--wb-account` и `--onec-database` задают область чтения и записи.
 Для отдельного профиля перед подкомандой укажите

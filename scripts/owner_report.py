@@ -14,8 +14,11 @@ from src.integrations.onec.retail import RetailService
 from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
+from src.reports.owners.inputs import ManualInput
 from src.reports.owners.models import OwnerReportRequest
 from src.reports.owners.service import OwnerReportService
+
+MAX_MANUAL_BYTES = 2 * 1024 * 1024
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -49,6 +52,14 @@ async def _run(args: argparse.Namespace) -> int:
     if args.command == "create":
         request = OwnerReportRequest.model_validate_json(args.request.read_bytes())
         result = await service.create(request)
+    elif args.command == "import-manual":
+        with args.input.open("rb") as file:
+            content = file.read(MAX_MANUAL_BYTES + 1)
+        if len(content) > MAX_MANUAL_BYTES:
+            raise ValueError("Размер файла ручных входов больше 2 МиБ")
+        result = await service.import_manual(
+            args.id, ManualInput.model_validate_json(content)
+        )
     elif args.command == "refresh":
         result = await service.refresh(args.id)
     elif args.command == "status":
@@ -77,6 +88,11 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", help="Собрать отчёт из OwnerReportRequest")
     create.add_argument("request", type=Path, help="Файл запроса в JSON")
+    manual = commands.add_parser(
+        "import-manual", help="Сохранить ревизию из синтетических локальных входов"
+    )
+    manual.add_argument("id", help="ID исходного демонстрационного отчёта")
+    manual.add_argument("input", type=Path, help="Файл owners-manual-v1 в JSON")
     for action, help_text in (
         ("get", "Открыть готовый снимок"),
         ("status", "Прочитать состояние запуска"),
@@ -87,7 +103,9 @@ def main() -> int:
     try:
         return asyncio.run(_run(args))
     except ValidationError:
-        parser.exit(2, "Некорректный OwnerReportRequest или параметры источников.\n")
+        parser.exit(
+            2, "Некорректная схема запроса, ручных входов или параметров источников.\n"
+        )
     except ValueError as exc:
         parser.exit(2, f"{exc}\n")
     except (OSError, sqlite3.Error):

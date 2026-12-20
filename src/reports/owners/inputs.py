@@ -1,12 +1,22 @@
 """Нормализованные входы providers; это данные для сборщиков, не готовые разделы UI."""
 
+from hashlib import sha256
+from itertools import pairwise
 from typing import Literal
 
 from pydantic import Field, model_validator
 
 from src.integrations.marketplaces.models import NativeAnalytics
 from src.integrations.marketplaces.ozon_models import OzonFinanceSnapshot
-from src.reports.owners.base import ID, Contract, Currency, Exact, Text, require_unique
+from src.reports.owners.base import (
+    ID,
+    Contract,
+    Currency,
+    Date,
+    Exact,
+    Text,
+    require_unique,
+)
 from src.reports.owners.constants import (
     MAX_ROWS,
     MAX_SERIES,
@@ -17,6 +27,7 @@ from src.reports.owners.constants import (
 )
 from src.reports.owners.models import (
     DataStatus,
+    DateSpan,
     DimensionRef,
     ProviderResult,
     ReportContext,
@@ -179,6 +190,100 @@ class LaborInput(Contract):
         return self
 
 
+MANUAL_BINDING = "manual_inputs"
+MANUAL_VERSION = "owners-manual-v1"
+
+
+class CostCard(Contract):
+    """Версия карточки с применимостью по дате операции, суммы за штуку в RUB."""
+
+    id: ID
+    valid: DateSpan
+    materials: Exact = Field(ge=0)
+    box: Exact = Field(ge=0)
+    direct_labor: Exact = Field(ge=0)
+
+
+class CostSkuLink(Contract):
+    domain: ChannelId
+    sku: ID
+    card_id: ID
+
+
+class RealizationLine(Contract):
+    """Синтетическая строка реализации, привязанная к каноническому событию."""
+
+    id: ID
+    event_id: ID
+    sku: ID
+    date: Date
+    kind: Literal["sale", "return"]
+    quantity: Exact = Field(gt=0)
+    revenue: Exact = Field(ge=0)
+    original_sale_date: Date | None = None
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.original_sale_date is not None and (
+            self.kind != "return" or self.original_sale_date > self.date
+        ):
+            raise ValueError(
+                "Дата исходной продажи допустима для возврата после продажи"
+            )
+        return self
+
+
+class RealizationInput(Contract):
+    domain: ChannelId
+    period: WeekPeriod
+    rows: tuple[RealizationLine, ...] = Field(max_length=10000)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        require_unique([r.id for r in self.rows], "realization.lines")
+        if any(not self.period.start <= r.date <= self.period.end for r in self.rows):
+            raise ValueError("Строка реализации вне недели")
+        return self
+
+
+class ManualInput(Contract):
+    """Локальный нормализованный синтетический файл для существующего отчёта."""
+
+    version: Literal["owners-manual-v1"]
+    data_kind: Literal["synthetic"]
+    calculator_version: ID
+    cards: tuple[CostCard, ...] = Field(default=(), max_length=10000)
+    sku_links: tuple[CostSkuLink, ...] = Field(default=(), max_length=10000)
+    realization: tuple[RealizationInput, ...] = Field(default=(), max_length=24)
+    labor: tuple[LaborInput, ...] = Field(default=(), max_length=3)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        require_unique([(r.domain, r.sku) for r in self.sku_links], "manual.sku")
+        require_unique(
+            [(r.domain, r.period) for r in self.realization], "manual.realization"
+        )
+        require_unique([r.period for r in self.labor], "manual.labor")
+        cards = {}
+        for card in self.cards:
+            cards.setdefault(card.id, []).append(card.valid)
+        for periods in cards.values():
+            ordered = sorted(periods, key=lambda span: span.start)
+            if any(left.end >= right.start for left, right in pairwise(ordered)):
+                raise ValueError("Пересекающиеся версии карточки")
+        if any(link.card_id not in cards for link in self.sku_links):
+            raise ValueError("Ссылка на отсутствующую карточку")
+        if not (self.cards or self.realization or self.labor):
+            raise ValueError("Файл ручных входов пуст")
+        return self
+
+    def snapshot_id(self) -> str:
+        """Получить стабильный ID из нормализованного содержимого."""
+        return sha256(
+            self.model_dump_json(exclude_defaults=True).encode("utf-8")
+        ).hexdigest()
+
+
 class SkuLink(Contract):
     domain: Literal["retail", "online"]
     product_id: ID
@@ -220,6 +325,7 @@ class DemoInputs(Contract):
     costs: tuple[ProviderResult[CostInput], ...] = Field(max_length=3)
     labor: tuple[ProviderResult[LaborInput], ...] = Field(max_length=3)
     sku_map: ProviderResult[SkuMapInput]
+    manual: ProviderResult[ManualInput] | None = None
     expected_channels: tuple[ChannelId, ...]
     comparable_channels: ComparisonChannels
 
@@ -227,6 +333,31 @@ class DemoInputs(Contract):
     def scoped(self):
         bindings = {b.key: b for b in self.context.bindings}
         results = (*self.channels, *self.costs, *self.labor, self.sku_map)
+        if self.manual is not None:
+            results += (self.manual,)
+            source = self.manual.source
+            data = self.manual.data
+            if (
+                source.binding_key != MANUAL_BINDING
+                or source.kind != "reference"
+                or source.period is not None
+                or source.data_status != "complete"
+                or data is None
+                or source.snapshot_id != source.scope_id
+                or source.scope_id != data.snapshot_id()
+            ):
+                raise ValueError("Ручной вход расходится с привязкой снимка")
+            periods = {
+                self.context.periods.current,
+                self.context.periods.previous,
+                self.context.periods.year_ago,
+            }
+            if any(
+                row.period not in periods for row in (*data.labor, *data.realization)
+            ):
+                raise ValueError("Ручной вход содержит постороннюю неделю")
+        elif MANUAL_BINDING in bindings:
+            raise ValueError("Отсутствует сохранённый ручной вход")
         require_unique([r.source.id for r in results], "provider.sources")
         keys = []
         for result in results:

@@ -88,6 +88,8 @@ class _Builder:
             r.source.id: r.source
             for r in (*inputs.channels, *inputs.costs, *inputs.labor, inputs.sku_map)
         }
+        if inputs.manual is not None:
+            self.sources[inputs.manual.source.id] = inputs.manual.source
 
     def source(self, domain, role):
         return self.channels.get((domain, self.periods[role].start))
