@@ -1,0 +1,172 @@
+"""Структурные ID, единицы, версии и лимиты; не ставки/коэффициенты бизнеса."""
+
+from enum import StrEnum
+from types import MappingProxyType
+
+SCHEMA_VERSION = 1
+LAYOUT_VERSION = "owners-layout-v1"
+ANALYSIS_POLICY_VERSION = "owners-facts-v1"
+METHODOLOGY_VERSION = "owners-demo-methodology-v1"
+SCENARIO_VERSION = "analytics-scenarios-v1"
+PROVIDER_ADAPTER_VERSION = "owners-adapters-v1"
+DEMO_REVENUE_SEMANTICS = "demo-net-revenue-after-seller-discount-v1"
+DEMO_CURRENCY = "RUB"
+DEMO_COST_BASIS = "synthetic-channel-cost-v1"
+RATIO_PLACES = 2
+CALCULATION_PRECISION = 64
+TIMEZONE = "Europe/Moscow"
+MAX_SOURCES = 100
+MAX_SERIES = 32
+MAX_ROWS = 100
+TOP_PRODUCTS = 5
+MAX_FACTS = 100
+FACTS_PER_SECTION = 6
+SUMMARY_FACTS_LIMIT = 9
+ECONOMIC_METRICS = (
+    "revenue",
+    "cost",
+    "gross_margin",
+    "margin_percent",
+    "operating_profit",
+)
+RETAIL_METRICS = ("revenue", "sale_checks", "units", "average_check", "items_per_check")
+COMMERCIAL_METRICS = (
+    "revenue",
+    "shipment_documents",
+    "units",
+    "clients",
+    "average_shipment",
+    "revenue_per_client",
+    "top5_share",
+)
+MARKETPLACE_METRICS = ("revenue", "orders_units", "realized_units", "average_price")
+PRODUCTION_METRICS = (
+    "output_units",
+    "hours",
+    "productivity",
+    "estimated_labor",
+    "labor_per_item",
+)
+
+
+class SectionId(StrEnum):
+    SUMMARY = "summary"
+    CHANNEL_ECONOMICS = "channel_economics"
+    RETAIL = "retail"
+    MARKETPLACES = "marketplaces"
+    COMMERCIAL_CHANNELS = "commercial_channels"
+    PRODUCTION_PRODUCTS = "production_products"
+    METHODOLOGY = "methodology"
+
+
+class ChannelId(StrEnum):
+    RETAIL = "retail"
+    ONLINE = "online"
+    WHOLESALE = "wholesale"
+    GOLDEN_APPLE = "golden_apple"
+    WB = "wb"
+    OZON = "ozon"
+    YANDEX = "yandex"
+    LAMODA = "lamoda"
+
+
+class Unit(StrEnum):
+    MONEY = "money"
+    ITEM = "item"
+    CHECK = "check"
+    DOCUMENT = "document"
+    CLIENT = "client"
+    HOUR = "hour"
+    PERCENT = "percent"
+    MONEY_PER_CHECK = "money_per_check"
+    ITEMS_PER_CHECK = "items_per_check"
+    MONEY_PER_ITEM = "money_per_item"
+    MONEY_PER_DOCUMENT = "money_per_document"
+    MONEY_PER_CLIENT = "money_per_client"
+    ITEMS_PER_HOUR = "items_per_hour"
+    MONEY_PER_HOUR = "money_per_hour"
+    RATIO = "ratio"
+
+
+MONETARY_UNITS = frozenset(
+    {
+        Unit.MONEY,
+        Unit.MONEY_PER_CHECK,
+        Unit.MONEY_PER_ITEM,
+        Unit.MONEY_PER_DOCUMENT,
+        Unit.MONEY_PER_CLIENT,
+        Unit.MONEY_PER_HOUR,
+    }
+)
+SECTION_ORDER = tuple(SectionId)
+SECTION_TITLES = MappingProxyType(
+    dict(
+        zip(
+            SECTION_ORDER,
+            (
+                "Главное за неделю",
+                "Каналы: выручка и маржа",
+                "Розница по магазинам",
+                "Маркетплейсы",
+                "Интернет-магазин, опт и ЗЯ",
+                "Производство и товары",
+                "Источники и методика",
+            ),
+            strict=True,
+        )
+    )
+)
+MARKETPLACE_CHANNELS = frozenset(
+    {ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX, ChannelId.LAMODA}
+)
+COMMERCIAL_CHANNELS = frozenset(
+    {ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE}
+)
+METRIC_SPECS = MappingProxyType(
+    {
+        "revenue": ("Выручка", Unit.MONEY),
+        "cost": ("Себестоимость", Unit.MONEY),
+        "gross_margin": ("Валовая маржа", Unit.MONEY),
+        "margin_percent": ("Маржинальность", Unit.PERCENT),
+        "operating_profit": ("Операционная прибыль", Unit.MONEY),
+        "sale_checks": ("Чеки продажи", Unit.CHECK),
+        "units": ("Товарные единицы", Unit.ITEM),
+        "average_check": ("Средний чек", Unit.MONEY_PER_CHECK),
+        "items_per_check": ("Товаров в чеке", Unit.ITEMS_PER_CHECK),
+        "orders_units": ("Заказы в штуках", Unit.ITEM),
+        "realized_units": ("Реализация в штуках", Unit.ITEM),
+        "average_price": ("Средняя цена", Unit.MONEY_PER_ITEM),
+        "shipment_documents": ("Документы отгрузки", Unit.DOCUMENT),
+        "clients": ("Клиенты", Unit.CLIENT),
+        "average_shipment": ("Средняя отгрузка", Unit.MONEY_PER_DOCUMENT),
+        "revenue_per_client": ("Выручка на клиента", Unit.MONEY_PER_CLIENT),
+        "top5_share": ("Доля пяти крупнейших клиентов", Unit.PERCENT),
+        "output_units": ("Выпуск", Unit.ITEM),
+        "hours": ("Рабочие часы", Unit.HOUR),
+        "productivity": ("Производительность", Unit.ITEMS_PER_HOUR),
+        "estimated_labor": ("Оценка прямой оплаты труда", Unit.MONEY),
+        "labor_per_item": ("Оценка труда на единицу", Unit.MONEY_PER_ITEM),
+        "expense_logistics": ("Логистика площадки", Unit.MONEY),
+        "expense_storage": ("Хранение", Unit.MONEY),
+        "expense_acceptance": ("Приёмка", Unit.MONEY),
+        "expense_penalties": ("Штрафы", Unit.MONEY),
+        "expense_deductions": ("Удержания", Unit.MONEY),
+        "expense_remuneration_adjustment": ("Корректировка вознаграждения", Unit.MONEY),
+        "expense_sales_commission": ("Комиссия площадки", Unit.MONEY),
+        "expense_acquiring": ("Эквайринг", Unit.MONEY),
+    }
+)
+
+
+class ScenarioId(StrEnum):
+    OWNERS_WEEKLY = "owners_weekly"
+    WB_WEEKLY = "wb_weekly"
+    RETAIL_STORES = "retail_stores"
+
+
+class DemoScenario(StrEnum):
+    FULL = "full_demo"
+    MISSING_SOURCE = "missing_source"
+    PARTIAL = "partial_data"
+    ZERO_BASE = "zero_base"
+    INCOMPATIBLE = "incompatible_definition"

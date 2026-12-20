@@ -21,8 +21,8 @@ MVP предназначен для одного пользователя. Се�
 Методика расчётов и источников —
 `docs/Еженедельный_отчёт_для_Владельцев_—_методика_и_источники_данных.pdf`
 (07.12.2026). Разбор требований, формул и нерешённых вопросов —
-`REPORT_METHODOLOGY.md`; читай его перед изменением аналитических расчётов.
-Технические определения прямого WB API — `WB_METRICS.md` и типизированный каталог
+`research/REPORT_METHODOLOGY.md`; читай его перед изменением аналитических расчётов.
+Технические определения прямого WB API — `research/WB_METRICS.md` и типизированный каталог
 `src/analytics/assets/wb_methodology.json` (`wb-metrics-v1`). Для реализации
 до СПП использовать retailPriceWithDisc поддержанных продаж/возвратов,
 не retailAmount и не forPay. Неизвестные операции делают зависимые показатели
@@ -145,13 +145,13 @@ running после перезапуска может быть прерванны
 Не объявляй ready_to_attempt проверкой прав токена, а matched — подтверждением
 полного отчёта/рабочего API. WB-007 ждёт отдельного предоставления доступа,
 недели и контрольных итогов; mock → live автоматически не переключать.
-План 1С — `ONEC_PLAN.md`, ветка `feature/add-1c-tools` от dev (11.12.2026).
+План 1С — `research/ONEC_PLAN.md`, ветка `feature/add-1c-tools` от dev (11.12.2026).
 Первый сценарий — розница; подключение и профиль реальной УНФ ещё не проверены.
 Кандидаты перечислены только в README. Перед реализацией этапа сверяй план,
 не выдавай синтетические метаданные за объекты компании и не открывай агенту
 произвольные запросы/код 1С вместо проверенных прикладных операций.
 ONEC-001 (11.12.2026) выбрал прямой REST встроенного сервера обработки и JSON,
-без чужого Python-прокси/импорта его tools. Контракт и условия — ONEC_PLAN.md,
+без чужого Python-прокси/импорта его tools. Контракт и условия — research/ONEC_PLAN.md,
 исходная версия/лицензия и доказательства — только README. В query нет флага
 усечения: адаптеру нужна проверка L+1 и утверждённые шаблоны, не выдуманный offset.
 Z в выходной дате не доказывает преобразование в UTC. До live нужно подтвердить
@@ -178,7 +178,7 @@ context_checked — сравнение описаний оператора, не
 Реальный профиль УНФ/расширения и пробное чтение ждут подключения. Raw detail
 остаётся partial; офлайн-проверка не переписывает результат загрузки.
 ONEC-004…006: нормализованная mock-розница отделена от REST-коннектора:
-onec_contracts/onec_retail и integrations/onec/retail.py. Методика — ONEC_METRICS.md.
+onec_contracts/onec_retail и integrations/onec/retail.py. Методика — research/ONEC_METRICS.md.
 При ONEC_ENABLED четыре узких tools общие для агента/MCP; live-розница запрещена.
 Политика onec-grounded-v1 использует результаты tools и каталог; draft отдельно.
 Сохраняй одинаковое представление в RES-001, не выдавай demo-правила за принятые.
@@ -191,7 +191,7 @@ reports/company.py складывает выбранные mock-каналы т�
 локальные UUID/rrdId разных API не доказательство. Полная выручка/прибыль null.
 scripts/check_onec_pilot.py: preflight/demo/reconcile офлайн, matched касается
 только выбранных контрольных метрик, не готовности УНФ. ONEC-010 live не завершён.
-Подробности — `WB_API.md` и README.
+Подробности — `research/WB_API.md` и README.
 Структура и инструкции расширения — в `ARCHITECTURE.md`.
 VIS-001: общий рендерер Plotly — ui/charts.py, графики сообщений —
 reports/chat_charts.py и ui/chat_charts.py. JSON-снимки charts/chart_notes в
@@ -201,7 +201,74 @@ Conversation.messages сохраняют точные значения/исто�
 Выбор проекции задан кодом по завершённым нормализованным tools, без новых прав
 агента и без изменения регламента RES-001. Старые сообщения без charts допустимы.
 Экраны WB/розницы используют тот же рендерер; исходные схемы отчётов сохранены.
-План/результаты — VISUALIZATION_PLAN.md; экспорт отложен по просьбе пользователя.
+План/результаты — research/VISUALIZATION_PLAN.md; экспорт отложен по просьбе пользователя.
+План полного mock-пайплайна отчёта ЛПР — research/OWNER_REPORT_PLAN.md, OR-001…007,
+ветка feature/owner-report-pipeline. OR-001 завершён: `src/reports/owners/`
+содержит контракты семи payload, пустой mock-blueprint, отдельные constants/policies
+и типизированный каталог задач. Шаблон pending/unavailable не вызывает источники,
+не сохраняется и не запускает LLM. OR-002: inputs/providers/adapters/mock.py
+и assets/demo_inputs.json дают типизированный набор текущей/предыдущей/годовой
+недель для anchor 2026-11-30. load_demo_inputs принимает явно включённые mock-сервисы,
+проверяет scope и встроенную demo-политику. Полные входы каналов читаются через
+ChannelService.get_inputs, без top-N. В SourceBinding добавлен необязательный domain;
+primary и stub привязки разделены. Карты событий/SKU и состав WoW/YoY заданы явно
+для demo; это не подтверждение live или отсутствия пересечений реальных источников.
+OR-003: sections.build_owner_report — чистая сборка семи разделов без I/O/LLM.
+calculations.py использует Decimal/localcontext/HALF_UP; определения/лимиты — constants.
+Итог выбранных demo-каналов отделён от comparable_previous/year_ago с собственным
+составом. Сложение требует совместимой семантики/RUB и непересекающегося
+канонического покрытия; себестоимость — точного покрытия тех же событий и demo-базы.
+Сравнения: Δ/abs(база) × 100, при базе 0 процент null; неделя 53 без пары не подменяется.
+Розница хранит все и общие активные магазины; неизвестный состав не заменяется пустым.
+Товарный топ объединяет полные товары по явной SKU-карте до top-N; труд требует
+отдельного табеля/ставок своей недели. Диагностические расходы МП не являются P&L.
+ReportFact строится кодом со ссылками на готовые метрики; ready означает конец сборки,
+не полноту/сохранение/приёмку. Все demo-отчёты partial, business_verified=false.
+Сборщик поддерживает только встроенную demo-политику, не live/произвольные коэффициенты.
+OR-004: `src/reports/owners/service.py` и `store.py` сохраняют контекст запуска,
+полный DemoInputs и готовые разделы в SQLite. `scripts/owner_report.py` принимает
+OwnerReportRequest из JSON. Повтор create читает первую ревизию, refresh создаёт
+одного преемника для готового родителя. Открытие без источников/LLM/пересчёта.
+Scope: владелец, кабинет WB, база 1С и режим; один активный запуск на файл.
+Просроченный running виден как interrupted; повтор со своим bundle не загружает
+источники. OR-005: `create_owner_report` и `get_owner_report` работают через
+общий реестр, только при явном разрешении mock-профиля. Сборка выполняется
+за пределами цикла генерации чата через `invoke_owner_report`. Политика
+`owners-grounded-v1` выбирает готовые факты по ID; черновик остаётся в аудите.
+В истории фиксируется owner_report_id. Проверку локальной модели запускает
+`scripts/check_owner_report_agent.py`. OR-006 добавляет страницу полного
+снимка, навигацию по ID из чата и типовые задачи из каталога. Для отчёта
+руководителя карточка и tool используют единый invoke_owner_report;
+owners_report_invocations хранит версию каталога, параметры и происхождение.
+Рендерер получает только готовые значения. Открытие и rerun читают SQLite.
+OR-007: AppTest проверяет общий ID карточки и чата и открытие в новой сессии.
+Контрактный тест подменяет Ozon stub через DemoChannelStub на MockTransport.
+Таблица семи страниц PDF и порядок замены источника находятся в research/OWNER_REPORT_PLAN.md.
+Первый прогон исходной Qwen3.6 получил blocked. На временной Qwen3-4B
+в Docker проверен направленный вызов create_owner_report и сохранение mock-отчёта.
+Источники различают
+computed_from_mock/synthetic_stub/unavailable (и computed_from_live для будущего live).
+Не выдавай stub-результаты за проверенные формулы или реальные интеграции.
+MP-001 (17.12.2026): research/MARKETPLACE_API_PLAN.md и integrations/marketplaces содержат
+план запросов Ozon/ЯМ, официальный snapshot envelopes ЯМ и mock collectors
+Ozon analytics (offset) / ЯМ shows-sales (job → info → ZIP/CSV). Это не live.
+В MP-002 пользователь предоставил Swagger, исходник перенесён в игнорируемый
+docs/ozon-swagger.json. Runtime snapshot извлекается scripts/extract_ozon_contracts.py:
+три enum:null и пять ошибочных date pattern нормализованы с журналом, required
+не выдумывается. План v2 имеет provided_snapshot вместо blocked_schema для Ozon.
+ozon_finance.py/OzonFinanceCollector принимает только MockTransport: каталог типов,
+все дневные страницы, все номера месячных документов, оба вида отчётов и info/download.
+Money amount/currency сохраняет знаки/валюты, type_id не классифицируется по имени.
+OzonFinanceSnapshot.source_complete — полнота протокола, не финансовая достоверность.
+URL report_info скрывается в сохранённой трассе, файлы с хешами/base64 — только
+синтетическая XLSX-структура транспорта, реальный табличный формат ещё не проверен.
+Отдельный профиль load_demo_inputs(marketplace_profile="native_analytics_mock")
+работает только в full_demo и возвращает partial с operational_input, а Ozon также
+с financial_input; вложенные кабинет/период проверяются. Выручка
+реализации/реализованные штуки/средняя цена null, economic coverage отсутствует.
+Сумму заказов Ozon revenue и колонки доставок ЯМ не приравнивать к реализации.
+По умолчанию остаётся normalized_stub. Ни токен, ни доступ к документации
+не включают live. OR-004 сохраняет native mock-артефакты и job IDs в bundle.
 В `pyproject.toml`
 объявлены FastAPI, Uvicorn, PydanticAI (slim с extras `mcp,openai`), FastMCP,
 Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Версии зафиксированы
@@ -213,6 +280,9 @@ Streamlit и aiosqlite; в dev-группе — pre-commit, Ruff и pytest. Ве
 Backend и Streamlit ещё не контейнеризированы. Compose работает с текстом,
 не загружает mmproj и не включает поисковые сервисы. Начальный контекст в Compose —
 16384, один слот; сохраняй возможность переопределения параметров через `.env`.
+`docker-compose.smoke.yml` — отдельный временный сервис Qwen3-4B Q4_K_M
+с шаблоном tool calling, одним слотом и контекстом 16384 на localhost:8081.
+Он загружает веса в свой Docker-том. Порядок запуска и проверки описан в README.
 
 ### Целевой стек MVP
 

@@ -1,0 +1,250 @@
+"""OR-004: сохранение, scoped-чтение, повтор и восстановление запуска."""
+
+import asyncio
+import sqlite3
+
+import httpx
+import pytest
+
+from src.integrations.marketplaces.native import NativeSourceError
+from src.integrations.onec.channels import ChannelService
+from src.integrations.onec.config import OneCSettings
+from src.integrations.onec.retail import RetailService
+from src.integrations.wildberries.config import WBSettings
+from src.integrations.wildberries.service import WBService
+from src.integrations.wildberries.summary import WBWeeklySummaryService
+from src.reports.owners import service as pipeline
+from src.reports.owners.marketplaces import MarketplaceAnalyticsProvider
+from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
+
+REQUEST = OwnerReportRequest(week_start="2026-11-30")
+
+
+@pytest.fixture
+def service_factory(tmp_path, monkeypatch):
+    async def no_network(*args, **kwargs):
+        pytest.fail("Mock-отчёт обратился к сетевому транспорту")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
+
+    def factory(owner="owner", account="account", database="database", **options):
+        path = tmp_path / "report.sqlite3"
+        wb = WBSettings(
+            _env_file=None,
+            enabled=True,
+            mode="mock",
+            account_id=account,
+            db_path=path,
+            mock_scenario="normal",
+        )
+        onec = OneCSettings(
+            _env_file=None,
+            enabled=True,
+            mode="mock",
+            database_id=database,
+            db_path=path,
+            mock_scenario="normal",
+        )
+        return pipeline.OwnerReportService(
+            path,
+            wb=WBWeeklySummaryService(WBService(wb, owner)),
+            retail=RetailService(onec, owner),
+            channels=ChannelService(onec, owner),
+            **options,
+        )
+
+    return factory
+
+
+@pytest.mark.parametrize("profile", ["normalized_stub", "native_analytics_mock"])
+def test_snapshot_revision_and_offline_read(service_factory, monkeypatch, profile):
+    loader = pipeline.load_demo_inputs
+    builder = pipeline.build_owner_report
+
+    async def exercise():
+        service = service_factory(marketplace_profile=profile)
+        assert await service.get("missing") is None
+        assert not service.store.path.exists()
+        run = await service.create(REQUEST)
+        assert (run.status, run.data_status, run.revision) == ("ready", "partial", 1)
+        assert run.started_at <= run.inputs_at <= run.finished_at
+        snapshot = await service.get(run.id)
+        bundle = await service.store.get_inputs(run.id)
+        assert snapshot.context == bundle.context
+        assert len(snapshot.sections) == 7
+        assert snapshot.business_verified is False
+        assert any(
+            row.data and row.data.financial_input for row in bundle.channels
+        ) == (profile == "native_analytics_mock")
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Сохранённая версия повторно запускает сборку или источники")
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", unexpected)
+        monkeypatch.setattr(pipeline, "build_owner_report", unexpected)
+        reopened = service_factory(marketplace_profile=profile)
+        assert await reopened.get(run.id) == snapshot
+        assert await reopened.create(REQUEST) == run
+        for scope in ({"owner": "other"}, {"account": "other"}, {"database": "other"}):
+            foreign = service_factory(**scope)
+            assert await foreign.status(run.id) is None
+            assert await foreign.get(run.id) is None
+            assert await foreign.store.get_inputs(run.id) is None
+            with pytest.raises(ValueError, match="недоступен"):
+                await foreign.refresh(run.id)
+        live = OwnerReportStore(
+            service.store.path,
+            owner_id="owner",
+            wb_account="account",
+            onec_database="database",
+            mode="live",
+        )
+        assert await live.get(run.id) is None
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", loader)
+        monkeypatch.setattr(pipeline, "build_owner_report", builder)
+        revision = await reopened.refresh(run.id)
+        assert (revision.status, revision.revision, revision.parent_id) == (
+            "ready",
+            2,
+            run.id,
+        )
+        updated = await reopened.get(revision.id)
+        assert updated.sources != snapshot.sources
+        assert await reopened.get(run.id) == snapshot
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", unexpected)
+        assert await reopened.refresh(run.id) == revision
+        assert await reopened.create(REQUEST) == run
+
+    asyncio.run(exercise())
+
+
+def test_retry_reuses_checkpoint_without_publishing_failed_sections(
+    service_factory, monkeypatch
+):
+    builder = pipeline.build_owner_report
+
+    def fail_build(*args, **kwargs):
+        raise RuntimeError("sensitive source details")
+
+    async def exercise():
+        service = service_factory()
+        monkeypatch.setattr(pipeline, "build_owner_report", fail_build)
+        first = await service.create(REQUEST)
+        assert first.error == "assembly_failed"
+        assert "sensitive" not in first.model_dump_json()
+        assert await service.get(first.id) is None
+        stored = await service.store.get_inputs(first.id)
+        assert stored is not None
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("Повтор должен использовать входы контрольной точки")
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", unexpected)
+        monkeypatch.setattr(pipeline, "build_owner_report", builder)
+        retry = await service_factory().create(REQUEST)
+        assert (retry.id, retry.attempt, retry.status) == (first.id, 2, "ready")
+        assert retry.inputs_at == first.inputs_at
+        assert await service.store.get_inputs(first.id) == stored
+        with sqlite3.connect(service.store.path) as db:
+            assert db.execute("SELECT COUNT(*) FROM owners_report_runs").fetchone() == (
+                1,
+            )
+            assert db.execute(
+                "SELECT COUNT(*) FROM owners_report_sections"
+            ).fetchone() == (7,)
+
+    asyncio.run(exercise())
+
+
+def test_database_claim_concurrency_and_interruption(service_factory, monkeypatch):
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            raise RuntimeError("Worker no longer owns the run")
+
+        monkeypatch.setattr(pipeline, "load_demo_inputs", hold)
+        service = service_factory()
+        other = service_factory()
+        task = asyncio.create_task(service.create(REQUEST))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            running = await other.create(REQUEST)
+            assert running.status == "running"
+            different = OwnerReportRequest(week_start="2026-11-30", include_yoy=False)
+            with pytest.raises(OwnerReportBusy):
+                await other.create(different)
+            with sqlite3.connect(service.store.path) as db:
+                db.execute(
+                    "UPDATE owners_report_runs SET deadline=? WHERE id=?",
+                    ("2026-12-01T12:00:00+00:00", running.id),
+                )
+            interrupted = await other.status(running.id)
+            assert (interrupted.status, interrupted.error) == ("failed", "interrupted")
+            assert await other.get(running.id) is None
+            second = await other.store.claim(service._context(REQUEST), parent=None)
+            assert second.acquired and second.run.attempt == 2
+        finally:
+            release.set()
+            await task
+        assert (await other.status(running.id)).status == "running"
+
+    asyncio.run(exercise())
+
+
+def test_concurrent_first_open_claims_one_run(service_factory):
+    async def exercise():
+        service = service_factory()
+        context = service._context(REQUEST)
+        claims = await asyncio.gather(
+            *(service_factory().store.claim(context, parent=None) for _ in range(4))
+        )
+        assert sum(claim.acquired for claim in claims) == 1
+        assert len({claim.run.id for claim in claims}) == 1
+
+    asyncio.run(exercise())
+
+
+def test_collection_budget_leaves_no_ready_result(service_factory, monkeypatch):
+    async def hang(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    async def exercise():
+        service = service_factory(timeout_seconds=1)
+        monkeypatch.setattr(pipeline, "load_demo_inputs", hang)
+        run = await service.create(REQUEST)
+        assert (run.status, run.error, run.inputs_at) == ("failed", "timeout", None)
+        assert await service.get(run.id) is None
+
+    asyncio.run(exercise())
+
+
+def test_source_error_keeps_independent_sections(service_factory, monkeypatch):
+    load = MarketplaceAnalyticsProvider.load
+
+    async def fail_one_source(self, context):
+        if self.domain == "ozon":
+            raise NativeSourceError("private diagnostic detail")
+        return await load(self, context)
+
+    async def exercise():
+        service = service_factory(marketplace_profile="native_analytics_mock")
+        monkeypatch.setattr(MarketplaceAnalyticsProvider, "load", fail_one_source)
+        run = await service.create(REQUEST)
+        assert (run.status, run.data_status) == ("ready", "partial")
+        report = await service.get(run.id)
+        ozon = [src for src in report.sources if src.binding_key == "ozon_analytics"]
+        assert len(ozon) == 3 and all(src.data_status == "unavailable" for src in ozon)
+        assert any(
+            src.binding_key == "retail" and src.data_status == "complete"
+            for src in report.sources
+        )
+        assert "private diagnostic detail" not in report.model_dump_json()
+
+    asyncio.run(exercise())

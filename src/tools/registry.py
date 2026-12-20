@@ -12,6 +12,7 @@ class ToolDefinition:
     function: Callable[..., Any]
     read_only: bool = True
     sequential: bool = False
+    creates_local_snapshot: bool = False
 
     @property
     def name(self) -> str:
@@ -28,11 +29,15 @@ class ToolRegistry:
         *,
         read_only: bool = True,
         sequential: bool = False,
+        creates_local_snapshot: bool = False,
     ) -> None:
         if not read_only:
             raise ValueError("Текущий реестр разрешает только инструменты чтения")
         definition = ToolDefinition(
-            function, read_only=read_only, sequential=sequential
+            function,
+            read_only=not creates_local_snapshot,
+            sequential=sequential,
+            creates_local_snapshot=creates_local_snapshot,
         )
         if definition.name in self._tools:
             raise ValueError(f"Инструмент {definition.name} уже зарегистрирован")

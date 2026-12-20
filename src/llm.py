@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_ai import capture_run_messages
-from pydantic_ai.exceptions import OutputTokenLimitExceeded
+from pydantic_ai.exceptions import AgentRunError, OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -34,6 +34,13 @@ from src.analytics.wb_grounding import (
     with_grounded_response,
 )
 from src.memory.context import recent_turns
+from src.reports.owners.grounding import POLICY as OWNER_POLICY
+from src.reports.owners.grounding import (
+    has_owner_context,
+    is_owner_request,
+    owner_answer,
+    owner_parts,
+)
 
 
 @dataclass
@@ -44,6 +51,7 @@ class ReplyStatus:
     grounding_status: str | None = None
     fact_count: int = 0
     model_draft: str | None = None
+    owner_report_id: str | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -117,7 +125,12 @@ async def stream_reply(
         requested_wb = is_wb_data_request(prompt)
         prior_onec = has_onec_context(context)
         requested_onec = is_onec_request(prompt)
-        guarded = prior_wb or requested_wb or prior_onec or requested_onec
+        owner_scope = is_owner_request(prompt) or (
+            has_owner_context(context) and not (requested_wb or requested_onec)
+        )
+        guarded = (
+            owner_scope or prior_wb or requested_wb or prior_onec or requested_onec
+        )
         chunks = []
         with capture_run_messages() as captured:
             try:
@@ -126,9 +139,16 @@ async def stream_reply(
                     message_history=context,
                     timeout=settings.timeout_seconds,
                 ) as result:
-                    guarded = guarded or bool(
-                        wb_parts(result.new_messages())
-                        or onec_parts(result.new_messages())
+                    owner_scope = owner_scope or bool(
+                        owner_parts(result.new_messages())
+                    )
+                    guarded = (
+                        guarded
+                        or owner_scope
+                        or bool(
+                            wb_parts(result.new_messages())
+                            or onec_parts(result.new_messages())
+                        )
                     )
                     async for chunk in result.stream_text(delta=True):
                         if chunk:
@@ -137,32 +157,53 @@ async def stream_reply(
                                 yield chunk
                     new_messages = list(result.new_messages())
                     finish_reason = result.response.finish_reason
-            except OutputTokenLimitExceeded:
+            except (AgentRunError, TimeoutError) as exc:
                 # После успешного инструмента есть факты даже без текста модели.
                 # Восстанавливаем только законченные пары, не незавершённые вызовы.
                 new_messages = list(captured[len(context) :])
-                if not (
+                owner_scope = owner_scope or bool(owner_parts(new_messages))
+                legacy_fallback = isinstance(exc, OutputTokenLimitExceeded) and (
                     wb_parts(new_messages) or onec_parts(new_messages)
-                ) or not tool_pairs_complete(new_messages):
+                )
+                if not (owner_scope or legacy_fallback) or not tool_pairs_complete(
+                    new_messages
+                ):
                     raise
-                guarded, finish_reason = True, "length"
+                guarded = True
+                finish_reason = (
+                    "length" if isinstance(exc, OutputTokenLimitExceeded) else "error"
+                )
         draft = "".join(chunks)
         if guarded:
-            wb_scope = prior_wb or requested_wb or bool(wb_parts(new_messages))
-            onec_scope = prior_onec or requested_onec or bool(onec_parts(new_messages))
-            answer = (
-                build_wb_answer(
-                    new_messages,
-                    prior_wb_context=prior_wb,
-                    prompt=prompt,
-                    require_confirmation=requested_wb,
-                    wb_available=bool(
-                        set(runtime.tools.names) & {"get_wb_dataset", "get_wb_summary"}
-                    ),
-                )
-                if wb_scope
-                else None
+            wb_scope = not owner_scope and (
+                prior_wb or requested_wb or bool(wb_parts(new_messages))
             )
+            onec_scope = not owner_scope and (
+                prior_onec or requested_onec or bool(onec_parts(new_messages))
+            )
+            owner_report_id = None
+            if owner_scope:
+                answer, owner_report_id = owner_answer(
+                    new_messages,
+                    draft if finish_reason in (None, "stop") else "",
+                    enabled=runtime.owner_reports is not None,
+                    model_failed=finish_reason not in (None, "stop"),
+                )
+            else:
+                answer = (
+                    build_wb_answer(
+                        new_messages,
+                        prior_wb_context=prior_wb,
+                        prompt=prompt,
+                        require_confirmation=requested_wb,
+                        wb_available=bool(
+                            set(runtime.tools.names)
+                            & {"get_wb_dataset", "get_wb_summary"}
+                        ),
+                    )
+                    if wb_scope
+                    else None
+                )
             onec_answer = build_onec_answer(new_messages) if onec_scope else None
             if onec_answer:
                 answer = GroundedAnswer(
@@ -190,6 +231,8 @@ async def stream_reply(
                 policy_metadata["wb_grounding_policy"] = WB_POLICY
             if onec_scope:
                 policy_metadata["onec_grounding_policy"] = ONEC_POLICY
+            if owner_scope:
+                policy_metadata["owner_grounding_policy"] = OWNER_POLICY
             new_messages = with_grounded_response(
                 new_messages, answer.text, policy_metadata=policy_metadata
             )
@@ -199,6 +242,7 @@ async def stream_reply(
                 status.grounding_status = answer.status
                 status.fact_count = answer.fact_count
                 status.model_draft = raw_response_text
+                status.owner_report_id = owner_report_id
             finish_reason = "stop"  # Полный ответ приложения, не черновик модели.
             yield answer.text
         elif not draft.strip():

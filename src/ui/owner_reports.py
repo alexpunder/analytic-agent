@@ -1,0 +1,331 @@
+"""Экран сохранённого отчёта руководителя и управление его ревизиями."""
+
+import asyncio
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+
+from src.agent.runtime import AgentRuntime
+from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId
+from src.reports.owners.models import (
+    MarketplacesPayload,
+    MethodologyPayload,
+    MetricSeries,
+    OwnerReport,
+    ProductionProductsPayload,
+    ReportMetric,
+    RetailPayload,
+    SummaryPayload,
+)
+from src.reports.owners.store import OwnerReportBusy
+from src.reports.wb import ChartPoint, ReportChart
+from src.ui.charts import exact_label, render_chart, render_metric, unit_label
+
+PAGE = "Отчёты руководителя"
+QUERY_KEY = "owner_report"
+CHANNELS = {
+    ChannelId.RETAIL: "Розница",
+    ChannelId.ONLINE: "Интернет-магазин",
+    ChannelId.WHOLESALE: "Опт",
+    ChannelId.GOLDEN_APPLE: "Золотое яблоко",
+    ChannelId.WB: "Wildberries",
+    ChannelId.OZON: "Ozon",
+    ChannelId.YANDEX: "Яндекс Маркет",
+    ChannelId.LAMODA: "Ламода",
+}
+DATA_STATES = {
+    "complete": "Данные доступны",
+    "partial": "Данные частичные",
+    "unavailable": "Данные недоступны",
+}
+ORIGINS = {
+    "computed_from_mock": "Расчёт на демонстрационных данных",
+    "synthetic_stub": "Синтетический вход",
+    "unavailable": "Источник недоступен",
+    "computed_from_live": "Расчёт по рабочим данным",
+}
+PERIOD_LABELS = (
+    "Текущая неделя",
+    "Предыдущая неделя",
+    "Та же ISO-неделя прошлого года",
+)
+
+
+def _label(metric: ReportMetric) -> str:
+    if metric.dimension:
+        return metric.dimension.label
+    return CHANNELS.get(metric.channel, "")
+
+
+def _point(metric: ReportMetric | None) -> str:
+    if metric is None or metric.value is None:
+        return "—"
+    return f"{exact_label(metric.value)} {unit_label(metric.unit, metric.currency)}"
+
+
+def _change(change) -> str:
+    if change is None or change.absolute is None:
+        return "—"
+    percent = (
+        exact_label(change.percent) + " %"
+        if change.percent is not None
+        else "процент недоступен"
+    )
+    return f"{exact_label(change.absolute)} ({percent})"
+
+
+def _table(series: tuple[MetricSeries, ...]) -> None:
+    if not series:
+        st.caption("Показатели недоступны.")
+        return
+    rows = [
+        {
+            "Разрез": _label(row.current),
+            "Показатель": METRIC_SPECS[row.current.definition_id][0],
+            "Текущая": _point(row.current),
+            "Предыдущая": _point(row.previous),
+            "Изменение к предыдущей": _change(row.previous_change),
+            "Год назад": _point(row.year_ago),
+            "Изменение к прошлому году": _change(row.year_ago_change),
+        }
+        for row in series
+    ]
+    st.dataframe(rows, hide_index=True)
+
+
+def _trend(series: MetricSeries, title: str, *, key: str) -> None:
+    points = [
+        ChartPoint(
+            label=title, period=period, value=metric.value, exact=str(metric.value)
+        )
+        for period, metric in zip(
+            PERIOD_LABELS,
+            (series.current, series.previous, series.year_ago),
+            strict=True,
+        )
+        if metric is not None and metric.value is not None
+    ]
+    if points:
+        metric = series.current
+        render_chart(
+            ReportChart(
+                title=title, unit=metric.unit, currency=metric.currency, points=points
+            ),
+            key=key,
+        )
+
+
+def _breakdown(
+    series: tuple[MetricSeries, ...], metric_key: str, title: str, *, key: str
+) -> None:
+    metrics = [
+        row.current
+        for row in series
+        if row.current.definition_id == metric_key and row.current.value is not None
+    ]
+    if not metrics or len({(m.unit, m.currency) for m in metrics}) != 1:
+        return
+    points = [
+        ChartPoint(
+            label=_label(m), period=PERIOD_LABELS[0], value=m.value, exact=str(m.value)
+        )
+        for m in metrics[:15]
+    ]
+    render_chart(
+        ReportChart(
+            title=title,
+            unit=metrics[0].unit,
+            currency=metrics[0].currency,
+            points=points,
+        ),
+        key=key,
+        horizontal=True,
+    )
+
+
+def _coverage(payload: SummaryPayload | RetailPayload, *, key: str) -> None:
+    if isinstance(payload, SummaryPayload):
+        labels = (payload.previous_channels, payload.year_ago_channels)
+        coverage = tuple(tuple(CHANNELS[c] for c in group) for group in labels)
+    else:
+        stores = {row.entity.id: row.entity.label for row in payload.stores}
+        coverage = (
+            tuple(stores[id_] for id_ in payload.comparable_previous_ids),
+            tuple(stores[id_] for id_ in payload.comparable_store_ids),
+        )
+    for label, series, members in zip(
+        ("Сравнение с предыдущей неделей", "Сравнение с прошлым годом"),
+        (payload.comparable_previous, payload.comparable_year_ago),
+        coverage,
+        strict=True,
+    ):
+        if not series:
+            continue
+        with st.expander(label):
+            st.text(
+                "Сопоставимый состав: "
+                + (", ".join(members) if members else "недоступен")
+            )
+            _table(series)
+            revenue = next(
+                (s for s in series if s.current.definition_id == "revenue"), None
+            )
+            if revenue:
+                _trend(revenue, label, key=f"{key}-{revenue.current.id}")
+
+
+def _sources(report: OwnerReport, payload: MethodologyPayload) -> None:
+    st.caption(
+        f"Методика {report.context.methodology_version} · "
+        f"шаблон {report.context.layout_version} · схема {report.context.schema_version}"
+    )
+    for reason in payload.exclusions:
+        st.text(reason)
+    st.dataframe(
+        [
+            {
+                "Источник": s.binding_key,
+                "Кабинет или база": s.scope_id,
+                "Период": f"{s.period.start} — {s.period.end}"
+                if s.period
+                else "Справочник",
+                "Получено (Москва)": s.retrieved_at.astimezone(
+                    ZoneInfo(TIMEZONE)
+                ).strftime("%d.%m.%Y %H:%M"),
+                "Происхождение": ORIGINS[s.origin],
+                "Полнота": DATA_STATES[s.data_status],
+                "Версия методики": s.methodology_version,
+                "Версия адаптера": s.adapter_version,
+                "ID источника": s.id,
+                "ID снимка": s.snapshot_id,
+                "Ограничения": "; ".join(s.limitations),
+            }
+            for s in report.sources
+        ],
+        hide_index=True,
+    )
+
+
+def render_owner_snapshot(report: OwnerReport) -> None:
+    """Показать семь типизированных разделов готового снимка без I/O и пересчёта."""
+    period = report.context.periods.current
+    st.subheader(f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}")
+    st.caption(
+        f"Версия {report.revision} · {DATA_STATES[report.data_status]} · "
+        f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
+    )
+    st.warning("Демонстрационные показатели. Пропуски в данных отображаются как «—».")
+    tabs = st.tabs([section.title for section in report.sections])
+    for section, tab in zip(report.sections, tabs, strict=True):
+        with tab:
+            payload = section.payload
+            key = f"owners-{report.id}-{section.id}"
+            if isinstance(payload, MethodologyPayload):
+                _sources(report, payload)
+                continue
+            st.caption(DATA_STATES[section.data_status])
+            if isinstance(payload, SummaryPayload):
+                st.text(
+                    "Выбранные каналы: "
+                    + ", ".join(CHANNELS[c] for c in payload.total_channels)
+                )
+                for column, series in zip(
+                    st.columns(3), payload.series[:3], strict=False
+                ):
+                    with column:
+                        metric = series.current
+                        render_metric(
+                            METRIC_SPECS[metric.definition_id][0],
+                            metric.value,
+                            unit_label(metric.unit, metric.currency),
+                        )
+                _table(payload.series)
+                _coverage(payload, key=key)
+            elif isinstance(payload, RetailPayload):
+                _table(payload.series)
+                with st.expander("Показатели магазинов"):
+                    _table(tuple(s for row in payload.stores for s in row.series))
+                _coverage(payload, key=key)
+            elif isinstance(payload, ProductionProductsPayload):
+                _table(payload.series)
+                for title, rows, metric in (
+                    ("Участки производства", payload.areas, "output_units"),
+                    (
+                        "Топ товаров розницы и интернет-магазина",
+                        payload.retail_online_top,
+                        "revenue",
+                    ),
+                ):
+                    with st.expander(title):
+                        series = tuple(s for row in rows for s in row.series)
+                        _table(series)
+                        _breakdown(series, metric, title, key=f"{key}-{metric}")
+            else:
+                series = tuple(s for row in payload.rows for s in row.series)
+                _table(series)
+                _breakdown(series, "revenue", "Выручка по каналам", key=key)
+                if isinstance(payload, MarketplacesPayload) and payload.expense_series:
+                    with st.expander("Диагностические расходы площадок"):
+                        _table(payload.expense_series)
+            if section.facts or section.limitations:
+                with st.expander("Наблюдения и ограничения"):
+                    for fact in section.facts:
+                        st.text(fact.title)
+                    for limitation in section.limitations:
+                        st.text(limitation)
+
+
+def open_owner_report(report_id: str) -> None:
+    """Перейти из карточки или истории чата к тому же ID."""
+    st.query_params[QUERY_KEY] = report_id
+    st.session_state["requested_section"] = PAGE
+
+
+def render_owner_reports(runtime: AgentRuntime) -> None:
+    """Открыть свой снимок по ID, проверить состояние или явно обновить отчёт."""
+    st.title(PAGE)
+    service = runtime.owner_reports
+    if service is None:
+        st.info(
+            "Отчёты руководителя недоступны. Для запуска нужны включённые mock WB и 1С."
+        )
+        return
+    report_id = st.query_params.get(QUERY_KEY, "")
+    with st.form("owner_report_open"):
+        entered = st.text_input("ID отчёта", value=report_id, max_chars=100)
+        submitted = st.form_submit_button("Открыть отчёт")
+    if submitted and entered.strip() != report_id:
+        st.query_params[QUERY_KEY] = entered.strip()
+        st.rerun()
+    if not report_id:
+        st.info(
+            "Запустите недельный отчёт в блоке «Типовые задачи» чата или введите ID."
+        )
+        return
+    status = asyncio.run(service.status(report_id))
+    if status is None:
+        st.warning("Отчёт с этим ID недоступен.")
+        return
+    if status.status == "running":
+        st.info("Отчёт ещё собирается.")
+        st.button("Проверить состояние", key="owner_report_poll")
+        return
+    if status.status == "failed":
+        st.error("Сборка отчёта завершилась с ошибкой. Повторите запуск той же задачи.")
+        return
+    report = asyncio.run(service.get(report_id))
+    if report is None:
+        st.error("Готовый снимок недоступен.")
+        return
+    if st.button(
+        "Обновить отчёт", disabled="create_owner_report" not in runtime.tools.names
+    ):
+        try:
+            with st.spinner("Собирается следующая версия…"):
+                updated = asyncio.run(service.refresh(report_id))
+        except (ValueError, OwnerReportBusy):
+            st.warning("Обновление сейчас недоступно.")
+        else:
+            st.query_params[QUERY_KEY] = updated.id
+            st.rerun()
+    render_owner_snapshot(report)

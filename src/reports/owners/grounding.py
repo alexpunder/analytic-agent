@@ -1,0 +1,114 @@
+"""Публикация резюме только по готовым фактам отчёта."""
+
+import re
+
+from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
+
+from src.analytics.wb_grounding import GroundedAnswer
+from src.reports.owners.models import InsightSelection
+from src.reports.owners.summary import OwnerReportView
+from src.tools.owners import OWNER_TOOLS
+
+POLICY = "owners-grounded-v1"
+
+
+def is_owner_request(prompt: str) -> bool:
+    """Распознать явный запрос отчёта руководителя до вывода текста модели."""
+    return bool(
+        re.search(r"отч[её]т|сводк", prompt, re.IGNORECASE)
+        and re.search(
+            r"руководител|владельц|\bлпр\b|управленческ|собственник",
+            prompt,
+            re.IGNORECASE,
+        )
+    )
+
+
+def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
+    """Вернуть фактические ответы инструментов отчёта из сообщений."""
+    return [
+        part
+        for message in messages
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and part.tool_name in OWNER_TOOLS
+    ]
+
+
+def has_owner_context(messages: list[ModelMessage]) -> bool:
+    """Удержать режим проверки после выхода инструментов из окна контекста."""
+    return bool(owner_parts(messages)) or any(
+        isinstance(m, ModelResponse)
+        and (m.metadata or {}).get("owner_grounding_policy") == POLICY
+        for m in messages
+    )
+
+
+def _literal(text: str) -> str:
+    text = " ".join(text.split())
+    return re.sub(r"([\\`*_{}\[\]<>|])", r"\\\1", text)
+
+
+def owner_answer(
+    messages: list[ModelMessage],
+    draft: str,
+    *,
+    enabled: bool,
+    model_failed: bool = False,
+) -> tuple[GroundedAnswer, str | None]:
+    """Принять только выбор fact IDs. Для неверного черновика вывести шаблон."""
+    parts = owner_parts(messages)
+    view = None
+    if parts:
+        content = parts[-1].content
+        try:
+            view = (
+                OwnerReportView.model_validate_json(content)
+                if isinstance(content, str)
+                else OwnerReportView.model_validate(content)
+            )
+        except ValidationError:
+            pass
+    if view is None or view.run is None:
+        if view and view.notice:
+            text = view.notice
+        elif not enabled:
+            text = "Отчёты руководителя недоступны в текущей конфигурации."
+        elif model_failed:
+            text = "Модель остановилась до подтверждения запуска отчёта."
+        else:
+            text = "Уточните неделю для отчёта или укажите ID готового отчёта."
+        return GroundedAnswer(text, "unconfirmed", 0, POLICY), None
+    run = view.run
+    if run.status != "ready":
+        text = (
+            "Демонстрационный отчёт ещё собирается."
+            if run.status in {"running", "pending"}
+            else "Сборка демонстрационного отчёта завершилась с ошибкой."
+        )
+        return GroundedAnswer(
+            f"{text} ID: `{run.id}`.", "source_based", 0, POLICY
+        ), run.id
+
+    facts = {fact.id: fact for fact in view.facts}
+    try:
+        choice = InsightSelection.model_validate_json(draft)
+        ids = choice.fact_ids
+        if not 1 <= len(ids) <= 3 or not set(ids) <= facts.keys():
+            raise ValueError("Недопустимый выбор фактов")
+        limit = ""
+    except ValueError:
+        ids = tuple(facts)[:3]
+        limit = "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
+    period = f"{run.period.start:%d.%m.%Y}–{run.period.end:%d.%m.%Y}"
+    completeness = {
+        "complete": "",
+        "partial": " Данные частичные.",
+        "unavailable": " Данные недоступны.",
+    }
+    text = f"Демонстрационный отчёт за **{period}** сохранён.{completeness[run.data_status]} ID: `{run.id}`."
+    if ids:
+        text += "\n\n" + "\n".join(f"- {_literal(facts[id_].text)}" for id_ in ids)
+    return GroundedAnswer(
+        text + limit, "grounded" if ids else "source_based", len(ids), POLICY
+    ), run.id

@@ -4,8 +4,9 @@
 управленческие отчёты и ответы на вопросы. Правила проекта — в [AGENTS.md](AGENTS.md).
 Обсуждённые идеи и будущие задачи — в [BACKLOG.md](BACKLOG.md).
 Структура, память и точки расширения описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
+Методики, планы и материалы по источникам собраны в [research/](research/).
 Требования полученной методики отчёта и открытые вопросы к расчётам — в
-[REPORT_METHODOLOGY.md](REPORT_METHODOLOGY.md).
+[REPORT_METHODOLOGY.md](research/REPORT_METHODOLOGY.md).
 
 ## Стек
 
@@ -31,6 +32,94 @@
 
 ## Графики и отчёты
 
+План полного mock-пайплайна по структуре отчёта ЛПР —
+[OWNER_REPORT_PLAN.md](research/OWNER_REPORT_PLAN.md), этапы OR-001…007. В OR-001 готовы
+Pydantic-контракты семи разделов, пустой шаблон и каталог трёх типовых задач
+в `src/reports/owners/`. Константы и demo-политика вынесены отдельно.
+В OR-002 добавлены прямые обёртки существующих WB/1С-сервисов и нормализованные
+stub-входы Ozon/ЯМ, себестоимости, табеля и недостающей истории. Точка входа —
+`src.reports.owners.mock.load_demo_inputs`: получает явно включённые mock-сервисы
+и контекст, возвращает типизированный `DemoInputs`. Поддержана неделя 2026-11-30
+с предыдущей/годовой ISO-парой; другого полного demo-периода пока нет.
+Пять сценариев и точные значения заданы в `assets/demo_inputs.json` и коде сценариев.
+Карта событий, состав WoW/YoY и SKU заданы явно; данные/ставки синтетические.
+Lamoda недельно недоступна. Суммы операций WB сохраняются как диагностические
+расходы, не полный P&L. Полные товары/клиенты каналов читаются до top-N.
+
+Проверка без модели и реального API:
+
+```powershell
+uv run pytest tests/test_owner_report_contracts.py tests/test_owner_report_providers.py tests/test_owner_report_sections.py -q
+```
+
+OR-003 добавил чистую сборку: `src.reports.owners.sections.build_owner_report(inputs,
+created_at=...)` возвращает семь готовых разделов без API, SQLite и модели.
+Она считает итоги выбранных demo-каналов, отдельные сопоставимые WoW/YoY,
+маржу при подтверждённом покрытии себестоимости, труд по табелю/ставкам
+и общий топ товаров Розницы/ИМ. Факты содержат ссылки на готовые метрики/источники.
+Несовместимые определения, валюты, пересечения событий и пропуски дают null
+с причиной. Диагностические расходы МП сохраняются по группам/валютам;
+они не образуют полный P&L. Даже full_demo остаётся partial и business_verified=false.
+OR-004 сохраняет запуск, полный bundle входов и семь разделов в локальной SQLite.
+Команда `create` принимает JSON-файл `OwnerReportRequest`. Она выводит ID,
+ревизию, состояние, полноту и времена контрольных точек. Минимальный запрос
+для демонстрационной недели и пример открытия снимка в PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+Set-Content -Encoding ascii data/owner-request.json '{"week_start":"2026-11-30"}'
+$run = uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 create data/owner-request.json | ConvertFrom-Json
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 status $run.id
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 get $run.id
+uv run python -m scripts.owner_report --db data/owners-demo.sqlite3 refresh $run.id
+```
+
+CLI явно использует mock и указанный файл для снимков отчёта, WB и 1С.
+`--owner`, `--wb-account` и `--onec-database` задают область чтения и записи.
+Для отдельного профиля перед подкомандой укажите
+`--marketplace-profile native_analytics_mock`, включая запуск `refresh`.
+Снимок `get` открывается без источников и пересчёта. Повтор `create` возвращает
+первую ревизию, а повтор `refresh` для того же родителя возвращает его преемника.
+Для дальнейшего обновления передайте ID последней ревизии.
+
+В одном файле выполняется одна сборка. Если процесс остановился, `status` покажет
+`failed/interrupted` по истечении бюджета времени. Повтор использует сохранённый
+bundle, если загрузка успела завершиться, либо заново загружает весь набор.
+Незавершённый снимок через `get` недоступен. `ready/partial` означает, что отчёт
+сохранён и содержит явные пробелы.
+
+Для запроса через чат или FastMCP включите `AGENT_OWNER_REPORTS_ENABLED=true`,
+`WB_ENABLED=true` и `ONEC_ENABLED=true` с обоими режимами `mock`. Снимки
+сохраняются в `AGENT_OWNER_REPORTS_DB_PATH`. Пример запроса — «Сформируй
+демонстрационный недельный отчёт руководителю за 30 ноября 2026 года».
+Если сборка ещё идёт, `get_owner_report` возвращает её состояние по ID.
+Чат выводит до трёх проверенных фактов и отмечает переход на шаблон при
+неподтверждённом выборе модели. Проверка локальной модели с записью трассы —
+`uv run python -m scripts.check_owner_report_agent`.
+
+В Streamlit откройте «Типовые задачи» в чате, выберите «Еженедельный отчёт
+руководителю», неделю с 30.11.2026 и нажмите «Сформировать отчёт». Карточка
+переведёт в раздел «Отчёты руководителя». Там доступны семь вкладок, состояние
+сборки и «Обновить отчёт». Кнопка в сохранённом сообщении открывает тот же ID.
+Чтобы открыть отчёт в новой сессии, введите ID на странице или откройте
+адрес с параметром `?owner_report=ID`. Страница читает текущий scope из настроек.
+Соответствие страницам образца, границы синтетических входов и шаги замены
+поставщика описаны в [OWNER_REPORT_PLAN.md](research/OWNER_REPORT_PLAN.md#or-007--сквозная-проверка-и-инструкция-замены-источника).
+
+Подготовка API Ozon/ЯМ — [MARKETPLACE_API_PLAN.md](research/MARKETPLACE_API_PLAN.md).
+Дополнительный профиль `load_demo_inputs(..., marketplace_profile="native_analytics_mock")`
+проверяет Ozon analytics pagination и генерацию/скачивание отчёта ЯМ на mock,
+сохраняя native-строки в `operational_input`. Финансовые KPI в нём неизвестны:
+сумма заказов не становится реализацией. По умолчанию остаётся полный
+`normalized_stub`. Новые collectors принимают только MockTransport, без ключей
+и live. В MP-002 Ozon дополнен `financial_input`: каталог, дневные начисления,
+все номера/виды документов и mock-файлы. Контракты извлечены из предоставленного
+Swagger; финансовая бизнес-методика и реальные листы XLSX ещё не подтверждены.
+
+Проверка финансового транспорта: `uv run pytest tests/test_ozon_finance_contracts.py -q`.
+Воспроизведение snapshot из локального Swagger:
+`uv run python -m scripts.extract_ozon_contracts`.
+
 В чате графики появляются после нормализованных аналитических инструментов WB
 и 1С. Например: «Покажи недельную сводку WB за неделю с 2026-11-30» или
 «Покажи магазины розницы 1С за неделю с 2026-11-30». Нужны включённые mock-tools
@@ -45,7 +134,7 @@ Plotly на страницах «Отчёты WB»/«Отчёты 1С» пока
 Эти действия и открытие сохранённого диалога не вызывают LLM или повторную загрузку.
 JSON-снимки графиков хранятся вместе с сообщениями; старые сообщения без них
 продолжают открываться. Mock/неполнота обозначаются явно, пропуск не равен нулю.
-Экспорт не расширялся. План реализации и проверки — [VISUALIZATION_PLAN.md](VISUALIZATION_PLAN.md).
+Экспорт не расширялся. План реализации и проверки — [VISUALIZATION_PLAN.md](research/VISUALIZATION_PLAN.md).
 
 Сквозная ручная проверка с настоящей локальной моделью:
 `uv run --locked python -m scripts.check_chat_visuals`. Она проверяет оба набора
@@ -141,6 +230,41 @@ docker compose down
 Файлы модели при остановке сохраняются в исходном каталоге. Проект не меняет
 существующие контейнеры другого Compose-проекта. Одновременный запуск нескольких
 моделей на одной GPU всё равно использует общую VRAM.
+
+### Временная модель для проверки вызова инструментов
+
+`docker-compose.smoke.yml` запускает Qwen3-4B в Q4_K_M одним слотом с контекстом
+16 384 токена. Веса занимают около 2,5 ГБ диска и загружаются при первом запуске
+в отдельный Docker-том. Контекст и рабочие буферы тоже занимают видеопамять.
+Конфигурация рассчитана на бюджет 6 ГБ VRAM. При необходимости контекст можно
+уменьшить через `LLM_SMOKE_CTX_SIZE`. Сервис использует NVIDIA GPU и отдельный
+адрес `127.0.0.1:8081`. При смене `LLM_SMOKE_PORT` укажите тот же порт в
+`LLM_BASE_URL`.
+В Docker Desktop с WSL2 сервис использует библиотеку драйвера, смонтированную из
+Windows. Для временного профиля достаточно совместимого драйвера семейства CUDA 13.
+После проверочного вызова с контекстом 16 384 на RTX 3070 Laptop было занято
+5095 МиБ VRAM по `nvidia-smi`.
+
+```powershell
+docker compose -f docker-compose.smoke.yml up -d --wait --wait-timeout 1800
+$env:LLM_BASE_URL = 'http://127.0.0.1:8081/v1'
+$env:LLM_MODEL = 'qwen3-4b-smoke'
+uv run python -m scripts.check_owner_report_agent --tool-call-only
+```
+
+В режиме `--tool-call-only` инструмент и аргументы указаны прямо в запросе.
+Скрипт проверяет, что вызов `create_owner_report` сохранил отчёт на синтетических
+данных. В `trace.json` поле `calls` показывает вызовы и аргументы, а
+`reply.owner_report_id` содержит ID результата. Без `--tool-call-only` скрипт
+дополнительно требует, чтобы модель выбрала допустимые факты для резюме.
+Для обычного чата с этой моделью в том же PowerShell запустите
+`uv run streamlit run src/main.py`.
+
+Команда ниже останавливает временный сервис и сохраняет веса в томе.
+
+```powershell
+docker compose -f docker-compose.smoke.yml down
+```
 
 ## Проверки
 
@@ -305,11 +429,11 @@ Mock проверяет запросы, фильтры, курсоры, форм
 чата. Подтверждены три вызова WB-инструмента и ответ с верными счётчиками заказов,
 а также корректное сообщение о частичной загрузке. WB-загрузки в PydanticAI
 выполняются последовательно. Это не проверка браузерного интерфейса и не гарантия
-точности всех ответов модели; подробности и локальные трассы описаны в `WB_API.md`.
+точности всех ответов модели; подробности и локальные трассы описаны в `research/WB_API.md`.
 
-Подробная карта API и дальнейшие критерии — [WB_API.md](WB_API.md).
+Подробная карта API и дальнейшие критерии — [WB_API.md](research/WB_API.md).
 Словарь 24 показателей и техническая методика прямого WB —
-[WB_METRICS.md](WB_METRICS.md), версия `wb-metrics-v1`. Определения и правила
+[WB_METRICS.md](research/WB_METRICS.md), версия `wb-metrics-v1`. Определения и правила
 операций собраны в `src/analytics/assets/wb_methodology.json`, чистая нормализация
 и округление — в `src/analytics/wb_methodology.py`.
 
@@ -628,7 +752,7 @@ snapshot_id позволяет повторно читать результат 
 Тот же инструмент поддерживает `wholesale` (опт) и `golden_apple` (ЗЯ).
 Можно спросить: «Сводка опта и ЗЯ в 1С за неделю с 2026-11-30».
 Клиенты, отгрузки и концентрация рассчитаны по отдельным синтетическим ID;
-определения и ограничения — ONEC_METRICS.md.
+определения и ограничения — research/ONEC_METRICS.md.
 `channel="production"` показывает demo-выпуск по участкам за ту же неделю.
 Пример: «Покажи выпуск производства в 1С за неделю с 2026-11-30».
 Часы, производительность и ФОТ не подставляются без табеля и действующих ставок.
@@ -681,7 +805,7 @@ get_onec_retail_summary, get_onec_retail_details, get_onec_metric_definition.
 Она изолирует SQLite в data/, принудительно использует mock и запрещает внешнюю LLM.
 
 Демонстрационные определения розницы и границы перехода в live описаны в
-[ONEC_METRICS.md](ONEC_METRICS.md); нормализованный контракт — onec_contracts.py.
+[ONEC_METRICS.md](research/ONEC_METRICS.md); нормализованный контракт — onec_contracts.py.
 Он отделён от REST-контракта коннектора и не утверждает имена объектов компании.
 ONEC-005 добавил RetailService: mock-снимки и расчёты хранятся отдельно в
 onec_retail_sources/onec_retail_calculations той же SQLite. Можно повторно читать
@@ -761,6 +885,12 @@ build показывает квитанцию; полный состав выв�
 
 ### Использованный код
 
+Временный сервер использует официальные веса Apache 2.0 с шаблоном агента
+Qwen3 и совместимый с OpenAI режим вызова инструментов llama.cpp.
+[Qwen3-4B GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF)
+[Режим инструментов llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#tool-call-support)
+[Совместимость CUDA внутри одного поколения](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html)
+
 **[DeviceIngineering/wb-mcp-server](https://github.com/DeviceIngineering/wb-mcp-server)**
 
 - Зафиксированный commit: `b0e208318d5099a7d429d7e4bcf745352ca20771`.
@@ -782,12 +912,12 @@ build показывает квитанцию; полный состав выв�
 ### Рассмотренные инструменты и навыки
 
 11.12.2026 повторно просмотрена публичная документация кандидатов. План 1С —
-[ONEC_PLAN.md](ONEC_PLAN.md); интеграционная ветка `feature/add-1c-tools`.
+[ONEC_PLAN.md](research/ONEC_PLAN.md); интеграционная ветка `feature/add-1c-tools`.
 Первый сценарий — недельная аналитика розницы. ONEC-001 завершён как аудит кода:
 для адаптера выбран прямой REST встроенного сервера обработки. ONEC-002
 реализовал собственный клиент и mock-контракт; компонент 1С не устанавливался.
 Установка и совместимость с УНФ компании пока не проверены; ограничения live
-описаны в [результате аудита](ONEC_PLAN.md#результат-onec-001--аудит-11122026).
+описаны в [результате аудита](research/ONEC_PLAN.md#результат-onec-001--аудит-11122026).
 
 | Проект | Назначение и результат рассмотрения | Статус |
 | --- | --- | --- |
@@ -831,7 +961,7 @@ build показывает квитанцию; полный состав выв�
 
 Итог аудита — выбор контракта для mock-разработки, а не одобрение установки
 неизменённой обработки в рабочую базу. Требования допуска и границы проверки —
-[ONEC_PLAN.md](ONEC_PLAN.md).
+[ONEC_PLAN.md](research/ONEC_PLAN.md).
 
 [onec-audit-form]: https://github.com/ROCTUP/1c-mcp-toolkit/blob/ca14a987fa642c8268f77ff2b1ea78716658b1c8/1c/MCPToolkit/MCPToolkit/Forms/Форма/Ext/Form/Module.bsl
 [onec-audit-object]: https://github.com/ROCTUP/1c-mcp-toolkit/blob/ca14a987fa642c8268f77ff2b1ea78716658b1c8/1c/MCPToolkit/MCPToolkit/Ext/ObjectModule.bsl
@@ -848,3 +978,52 @@ build показывает квитанцию; полный состав выв�
 извлечённые схемы пяти методов с раскрытыми локальными ссылками: описания и примеры
 удалены, ограничения типов и обязательности сохранены. Синтетический набор
 `demo.json` создан в этом проекте и не содержит данных кабинета.
+
+### Спецификации Ozon и Яндекс Маркета
+
+Исследовано 17.12.2026. Чужой клиентский/MCP-код Ozon/ЯМ не переносился;
+планировщик, collectors и синтетические данные написаны в этом проекте.
+
+- **Ozon:** пользовательский [раздел обучения](https://seller-edu.ozon.ru/libra/analytics-and-metrics)
+  не отдал читаемый текст. Полная [Seller API документация](https://docs.ozon.ru/api/seller/)
+  и Swagger при прямом чтении вернули 403; доступны индексированные фрагменты
+  [англоязычного справочника](https://docs.ozon.ru/api/seller/en/?__rr=1).
+  Форма аналитического ответа дополнительно сверена с публичной
+  [коллекцией Postman](https://www.postman.com/googlesheets/ozon-seller-api/documentation/m2uvw9f/ozon-seller-api).
+  Это было основанием начальной проекции MP-001. В MP-002 пользователь предоставил
+  полный Swagger: он перенесён без изменения в `docs/ozon-swagger.json`
+  (игнорируется Git, переносится между компьютерами отдельно).
+  SHA-256 исходника: `6c28e5a4c0b980bad5207fd51816c68c6b42a19c6b3b3e3132c6385a6ad58bd0`.
+  В нём OpenAPI 3.0.0, info.version=2.1, 498 путей и 2382 схемы; дата публикации
+  и лицензия в info не указаны. Происхождение заявлено пользователем,
+  внешняя аутентичность/актуальность не удостоверены.
+  Извлечённый [ozon_contracts.json](src/integrations/marketplaces/assets/ozon_contracts.json)
+  содержит выбранные восемь методов и локально раскрытые ссылки. Скрипт
+  `scripts/extract_ozon_contracts.py` сохраняет журнал трёх удалений enum:null
+  и пяти замен placeholder даты на ISO-date. required не дополняется; поля
+  с именем description сохраняются. Финансовые mocks валидируются по этому
+  snapshot, но структура реальных скачиваемых XLSX ещё не воспроизведена.
+- Актуальность финансовых методов Ozon проверена по официальным новостям:
+  [замена transaction/list и totals](https://dev.ozon.ru/news/783-Izmeneniia-v-metodakh-dlia-raboty-s-finansovymi-otchetami-v-Seller-API)
+  от 24.08.2026 и [новый порядок получения реализации по номерам](https://dev.ozon.ru/news/844-Novye-metody-polucheniia-otchetov-o-realizatsii-v-Seller-API/)
+  от 18.11.2026. Наличие старого метода в предоставленном Swagger не отменяет
+  объявленный переход на новые методы.
+- **Яндекс Маркет:** официальный репозиторий
+  [yandex-market/yandex-market-partner-api](https://github.com/yandex-market/yandex-market-partner-api),
+  commit `9208102fbc7a1f15da7f636f7b3d198fcb36531b`.
+  Из `openapi/paths/v2_reports_{shows-sales,united-orders,united-returns,united-marketplace-services,goods-realization}_generate.yaml`
+  и `v2_reports_info_reportId.yaml` раскрыты зависимости 52 YAML-файлов.
+  В [yandex_contracts.json](src/integrations/marketplaces/assets/yandex_contracts.json)
+  сохранены выбранные схемы запросов/ответов с ограничениями, без описаний/примеров
+  и внешних `$ref`. Лицензия BSD-3-Clause, Copyright (c) 2023 Yandex Market LLC;
+  [полный текст](src/integrations/marketplaces/assets/YANDEX_LICENSE) включён в пакет.
+- Определения и жизненный цикл отчётов ЯМ:
+  [аналитика продаж](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateShowsSalesReport),
+  [реализация](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateGoodsRealizationReport),
+  [услуги](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/generateUnitedMarketplaceServicesReport),
+  [получение info](https://yandex.ru/dev/market/partner-api/doc/ru/reference/reports/getReportInfo)
+  и [общий порядок получения файлов](https://yandex.ru/dev/market/partner-api/doc/ru/step-by-step/reports),
+  [авторизация](https://yandex.ru/dev/market/partner-api/doc/ru/concepts/authorization).
+  Табличные mocks — проекция опубликованных колонок, не полная схема ZIP/CSV.
+
+Методика выбора, ограничения и следующие проверки — research/MARKETPLACE_API_PLAN.md.

@@ -10,6 +10,8 @@ from pydantic_ai import models
 def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("AGENT_MEMORY_DB_PATH", str(tmp_path / "memory.sqlite3"))
     monkeypatch.setenv("AGENT_OWNER_ID", "test-owner")
+    monkeypatch.setenv("AGENT_OWNER_REPORTS_ENABLED", "false")
+    monkeypatch.setenv("AGENT_OWNER_REPORTS_DB_PATH", str(tmp_path / "owners.sqlite3"))
     monkeypatch.setenv("WB_ENABLED", "false")
     monkeypatch.setenv("WB_MODE", "mock")
     monkeypatch.setenv("WB_API_TOKEN", "")
