@@ -150,6 +150,7 @@ class ODataStoreEvidence(Contract):
 
     store_id: UUID
     candidate: WeekRetailCandidate
+    label: str | None = None
 
 
 class ODataWeekSnapshot(Contract):
@@ -234,7 +235,9 @@ async def _read_kind(
     return headers, lines
 
 
-async def _catalog_types(client, base, resource, refs: set[UUID]) -> dict[UUID, str]:
+async def _catalog_attributes(
+    client, base, resource, refs: set[UUID]
+) -> dict[UUID, tuple[str, ...]]:
     fields = WEEK_CATALOG_FIELDS[resource]
     types = {}
     for batch in batched(sorted(ref for ref in refs if ref.int), DOCUMENT_BATCH):
@@ -254,10 +257,14 @@ async def _catalog_types(client, base, resource, refs: set[UUID]) -> dict[UUID, 
                 ref = UUID(row["Ref_Key"])
             except (TypeError, ValueError, AttributeError):
                 raise ODataIssue("invalid_rows") from None
-            kind = row[fields[1]]
-            if ref not in batch_refs or ref in types or not isinstance(kind, str):
+            attributes = tuple(row[field] for field in fields[1:])
+            if (
+                ref not in batch_refs
+                or ref in types
+                or not all(isinstance(value, str) for value in attributes)
+            ):
                 raise ODataIssue("invalid_rows")
-            types[ref] = kind
+            types[ref] = attributes
     return types
 
 
@@ -361,7 +368,9 @@ def _candidate(sale_lines, return_lines, item_types) -> WeekRetailCandidate:
         )
 
 
-def _store_candidates(sales, returns, item_types) -> tuple[ODataStoreEvidence, ...]:
+def _store_candidates(
+    sales, returns, item_types, stores
+) -> tuple[ODataStoreEvidence, ...]:
     by_kind = []
     for headers, lines in (sales, returns):
         by_store = defaultdict(dict)
@@ -372,6 +381,7 @@ def _store_candidates(sales, returns, item_types) -> tuple[ODataStoreEvidence, .
     return tuple(
         ODataStoreEvidence(
             store_id=store,
+            label=" ".join(stores[store][1].split())[:150] or None,
             candidate=_candidate(
                 sales_by_store.get(store, {}),
                 returns_by_store.get(store, {}),
@@ -492,8 +502,11 @@ async def read_odata_week_snapshot(
                 for line in rows
             }
             store_refs = {h.store_key for group, _ in groups for h in group.values()}
-            item_types = await _catalog_types(client, base, ITEM_RESOURCE, item_refs)
-            store_types = await _catalog_types(client, base, STORE_RESOURCE, store_refs)
+            items = await _catalog_attributes(client, base, ITEM_RESOURCE, item_refs)
+            item_types = {ref: kind for ref, (kind,) in items.items()}
+            stores_info = await _catalog_attributes(
+                client, base, STORE_RESOURCE, store_refs
+            )
             register_result = None
             if (
                 check_register
@@ -531,7 +544,7 @@ async def read_odata_week_snapshot(
         for ref in item_refs
     ):
         issues.append("item_type_not_confirmed")
-    if any(store_types.get(ref) != RETAIL for ref in store_refs):
+    if any(stores_info.get(ref, (None,))[0] != RETAIL for ref in store_refs):
         issues.append("retail_store_not_confirmed")
     if any(
         audit.documents_without_stock_lines
@@ -541,7 +554,11 @@ async def read_odata_week_snapshot(
         for audit in audits
     ):
         issues.append("stock_lines_not_reconciled")
-    stores = _store_candidates(sales, returns, item_types) if not issues else None
+    stores = (
+        _store_candidates(sales, returns, item_types, stores_info)
+        if not issues
+        else None
+    )
     return ODataWeekSnapshot(
         audit=ODataWeekAudit(
             week_start=week_start,

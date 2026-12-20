@@ -59,7 +59,7 @@ ITEM_RESOURCE = "Catalog_Номенклатура"
 STORE_RESOURCE = "Catalog_СтруктурныеЕдиницы"
 WEEK_CATALOG_FIELDS = {
     ITEM_RESOURCE: ("Ref_Key", "ТипНоменклатуры"),
-    STORE_RESOURCE: ("Ref_Key", "ТипСтруктурнойЕдиницы"),
+    STORE_RESOURCE: ("Ref_Key", "ТипСтруктурнойЕдиницы", "Description"),
 }
 
 

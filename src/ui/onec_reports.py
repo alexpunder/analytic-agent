@@ -13,6 +13,7 @@ from src.memory.store import MemoryStore
 from src.reports.onec import RetailReportService, retail_breakdown_charts
 from src.reports.onec_odata import ODataWeekReports, ODataWeekResult, render_odata_week
 from src.ui.charts import render_chart, render_metric, unit_label
+from src.ui.owner_reports import open_owner_report
 
 
 def open_odata_report(report_id: str) -> None:
@@ -71,6 +72,9 @@ def _render_odata_reports(reports: ODataWeekReports) -> None:
     text, _ = render_odata_week(ODataWeekResult(report=report))
     st.markdown(text)
     st.caption(f"Снимок {report.report_id}")
+    st.button(
+        "Открыть в отчёте ЛПР", on_click=open_owner_report, args=(report.report_id,)
+    )
 
 
 def _render_demo_reports(owner_id: str) -> None:

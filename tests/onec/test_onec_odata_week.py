@@ -97,7 +97,14 @@ def _endpoint(
         return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
     if resource == STORE_RESOURCE:
         ids = re.findall(r"guid'([^']+)'", query["$filter"])
-        rows = [{"Ref_Key": ref, "ТипСтруктурнойЕдиницы": "Розница"} for ref in ids]
+        rows = [
+            {
+                "Ref_Key": ref,
+                "ТипСтруктурнойЕдиницы": "Розница",
+                "Description": "Пилотная точка",
+            }
+            for ref in ids
+        ]
         return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
     if resource.startswith("Catalog_Валюты("):
         assert query["$select"] == "Code"
@@ -324,6 +331,8 @@ async def test_mcp_week_tool_saves_and_reopens_only_owned_snapshot(
     evidence = await reports.get_store_evidence(pilot.report.report_id)
     assert str(evidence[0].store_id) == KEY
     assert KEY not in pilot.model_dump_json()
+    assert evidence[0].label == "Пилотная точка" and evidence[0].drivers
+    assert "Пилотная точка" not in pilot.model_dump_json()
     assert await ODataWeekReports(database, "other-owner").recent() == ()
     assert (
         await ODataWeekReports(database, "other-owner").get(pilot.report.report_id)
@@ -392,6 +401,18 @@ async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monke
     ).run()
     assert not reopened.exception
     assert "19.91 ₽" in "\n".join(m.value for m in reopened.markdown)
+    next(b for b in reopened.button if b.label == "Открыть в отчёте ЛПР").click().run()
+    assert not reopened.exception
+    assert len(reopened.metric) == 4
+    assert any("Частичный отчёт ЛПР" in item.value for item in reopened.warning)
+    assert reopened.dataframe[0].value.iloc[0]["Торговая точка"] == "Пилотная точка"
+    restored = AppTest.from_file(app_path, default_timeout=20)
+    restored.query_params["owner_report"] = result.report.report_id
+    restored.run()
+    assert not restored.exception
+    assert [item.value for item in restored.metric] == [
+        item.value for item in reopened.metric
+    ]
 
 
 async def test_offline_store_control_detects_offsetting_errors(
