@@ -1,0 +1,60 @@
+name: analytic-agent-qwen4
+
+services:
+  model:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:d940224284b7cff401b03b7b66e322ab76afbccfb09107d1a13f8e256ddface3
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - type: bind
+        source: ./models
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+    command:
+      - -m
+      - /models/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+      - --alias
+      - qwen4-35b-a3b
+      - --load-mode
+      - mmap
+      - --lazy-mode
+      - "on"
+      - -ot
+      - per_layer_token_embd=CPU
+      - --ctx-size
+      - "16384"
+      - --parallel
+      - "1"
+      - --fit
+      - "on"
+      - --jinja
+      - --no-mmproj
+      - --reasoning
+      - "on"
+      - --temp
+      - "1.0"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+      - --min-p
+      - "0.0"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
