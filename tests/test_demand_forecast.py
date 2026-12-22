@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from src.analytics.demand_forecast import build_demand_forecast
+from src.analytics.demand_forecast import build_demand_backtest, build_demand_forecast
 from src.analytics.demand_history import WEEK, DemandHistoryInput
 
 
@@ -56,6 +56,7 @@ def test_missing_recent_week_is_not_filled_and_zero_is_a_real_observation():
     last, mean, _ = build_demand_forecast(data, start + WEEK * 4, 1).series
     assert last.points[0].predicted_units == Decimal(0)
     assert mean.points[0].predicted_units is None
+    assert mean.limitation == "missing_recent_weeks"
 
 
 def test_preseason_forecast_uses_prior_iso_period_and_keeps_week_53_missing():
@@ -67,6 +68,7 @@ def test_preseason_forecast_uses_prior_iso_period_and_keeps_week_53_missing():
     seasonal = build_demand_forecast(data, decision, 2, target_start=target).series[2]
     assert [point.predicted_units for point in seasonal.points] == [Decimal(22), None]
     assert seasonal.status == "partial"
+    assert seasonal.limitation == "missing_previous_season"
 
 
 def test_mixed_channel_actuals_are_rejected():
@@ -76,3 +78,19 @@ def test_mixed_channel_actuals_are_rejected():
         build_demand_forecast(
             data, start + WEEK, 1, actuals=data.model_copy(update={"channel": "online"})
         )
+
+
+def test_backtest_sums_errors_using_each_week_once():
+    start = date(2026, 9, 7)
+    data = weekly_data(start, [1, 3, 5, 7, 9, None, 2, 4])
+    cutoffs = [start + WEEK * 6, start + WEEK * 4]
+    check = build_demand_backtest(data, data, cutoffs, 2)
+    scores = {score.method: score for score in check.scores}
+
+    assert [run.target_start for run in check.runs] == sorted(cutoffs)
+    assert scores["last_week"].paired_weeks == 1
+    assert scores["last_week"].mae_units == Decimal(2)
+    assert scores["mean_4"].volume_bias_units == Decimal(-5)
+    assert scores["seasonal_naive"].paired_weeks == 0
+    with pytest.raises(ValueError, match="пересекаются"):
+        build_demand_backtest(data, data, [start + WEEK * 4, start + WEEK * 5], 2)

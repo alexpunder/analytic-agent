@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, localcontext
+from itertools import pairwise
 from typing import Literal
 
 from src.analytics.demand_history import (
@@ -35,6 +36,7 @@ class ForecastSeries(Contract):
     paired_weeks: int
     mae_units: Decimal | None
     volume_bias_units: Decimal | None
+    limitation: Literal["missing_recent_weeks", "missing_previous_season"] | None = None
 
 
 class DemandForecast(Contract):
@@ -48,6 +50,20 @@ class DemandForecast(Contract):
     target_start: Date
     horizon_weeks: int
     series: tuple[ForecastSeries, ...]
+
+
+class BacktestScore(Contract):
+    sku: ID
+    method: Method
+    paired_weeks: int
+    mae_units: Decimal | None
+    volume_bias_units: Decimal | None
+
+
+class DemandBacktest(Contract):
+    version: Literal["demand-backtest-v1"] = "demand-backtest-v1"
+    runs: tuple[DemandForecast, ...]
+    scores: tuple[BacktestScore, ...]
 
 
 def _forecast_series(
@@ -105,6 +121,13 @@ def _forecast_series(
         paired_weeks=len(errors),
         mae_units=mae,
         volume_bias_units=bias,
+        limitation=None
+        if status == "complete"
+        else (
+            "missing_previous_season"
+            if method == "seasonal_naive"
+            else "missing_recent_weeks"
+        ),
     )
 
 
@@ -176,3 +199,61 @@ def build_demand_forecast(
         horizon_weeks=horizon_weeks,
         series=series,
     )
+
+
+def build_demand_backtest(
+    data: DemandHistoryInput,
+    actuals: DemandHistoryInput,
+    cutoffs: list[date | datetime],
+    horizon_weeks: int,
+    *,
+    require_snapshot: bool = False,
+) -> DemandBacktest:
+    """Суммировать ошибки непересекающихся окон по методу и SKU."""
+    if not cutoffs:
+        raise ValueError("Для ретропроверки нужна хотя бы одна дата решения")
+    runs = tuple(
+        sorted(
+            (
+                build_demand_forecast(
+                    data,
+                    cutoff,
+                    horizon_weeks,
+                    actuals=actuals,
+                    require_snapshot=require_snapshot,
+                )
+                for cutoff in cutoffs
+            ),
+            key=lambda run: run.target_start,
+        )
+    )
+    if any(
+        (right.target_start - left.target_start) // WEEK < horizon_weeks
+        for left, right in pairwise(runs)
+    ):
+        raise ValueError("Контрольные окна ретропроверки пересекаются")
+
+    errors: defaultdict[tuple[str, Method], list[Decimal]] = defaultdict(list)
+    with localcontext() as context:
+        context.prec = 48
+        for run in runs:
+            for series in run.series:
+                errors[series.sku, series.method].extend(
+                    point.predicted_units - point.actual_units
+                    for point in series.points
+                    if point.predicted_units is not None
+                    and point.actual_units is not None
+                )
+        scores = tuple(
+            BacktestScore(
+                sku=sku,
+                method=method,
+                paired_weeks=len(values),
+                mae_units=sum(map(abs, values), Decimal(0)) / len(values)
+                if values
+                else None,
+                volume_bias_units=sum(values, Decimal(0)) if values else None,
+            )
+            for (sku, method), values in sorted(errors.items())
+        )
+    return DemandBacktest(runs=runs, scores=scores)
