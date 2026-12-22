@@ -57,6 +57,7 @@ from src.reports.demand_forecast import (
 from src.reports.owners.discussion import (
     DISCUSSION_INSTRUCTIONS,
     DISCUSSION_TOOL,
+    FORECAST_DISCUSSION_INSTRUCTIONS,
     discussion_tools,
 )
 from src.reports.owners.grounding import POLICY as OWNER_POLICY
@@ -111,6 +112,7 @@ async def stream_reply(
     *,
     status: ReplyStatus | None = None,
     report_id: str | None = None,
+    forecast_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Выдать обычный поток либо WB-представление с привязкой к инструментам.
 
@@ -123,6 +125,7 @@ async def stream_reply(
             и исходный черновик. Вызывающий код сохраняет аудит отдельно от
             показанного пользователю текста; здесь нет записи в SQLite.
         report_id: Закреплённый снимок для диалога, открытого со страницы отчёта.
+        forecast_id: Закреплённая версия прогноза, связанная с этим отчётом.
 
     Yields:
         Текстовые дельты обычного чата. При WB-возвратах, явном WB-запросе или
@@ -138,7 +141,9 @@ async def stream_reply(
     """
     runtime = create_runtime()
     if report_id is not None:
-        runtime = replace(runtime, tools=discussion_tools(runtime, report_id))
+        runtime = replace(
+            runtime, tools=discussion_tools(runtime, report_id, forecast_id)
+        )
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
@@ -215,7 +220,13 @@ async def stream_reply(
             runtime,
             max_tokens=settings.max_tokens,
             timeout_seconds=settings.timeout_seconds,
-            instructions=DISCUSSION_INSTRUCTIONS if report_id is not None else None,
+            instructions=(
+                FORECAST_DISCUSSION_INSTRUCTIONS
+                if forecast_id
+                else DISCUSSION_INSTRUCTIONS
+            )
+            if report_id is not None
+            else None,
         )
 
         context = recent_turns(history, runtime.settings.history_turns)
@@ -399,6 +410,7 @@ def stream_reply_sync(
     *,
     status: ReplyStatus | None = None,
     report_id: str | None = None,
+    forecast_id: str | None = None,
 ) -> Iterator[str]:
     """Мост в Streamlit: весь async-поток потребляет одна задача и один контекст."""
     with asyncio.Runner() as runner:
@@ -407,6 +419,8 @@ def stream_reply_sync(
         async def produce() -> None:
             try:
                 options = {"report_id": report_id} if report_id is not None else {}
+                if forecast_id is not None:
+                    options["forecast_id"] = forecast_id
                 async with aclosing(
                     stream_reply(prompt, history, settings, status=status, **options)
                 ) as stream:

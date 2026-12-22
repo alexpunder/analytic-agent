@@ -11,6 +11,7 @@ from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
 from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.reports.chat_charts import collect_chat_charts
+from src.reports.report_forecast import QUERY_KEY as REPORT_FORECAST_QUERY
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.chat_charts import render_chat_charts
 from src.ui.demand_forecast import PAGE as FORECAST_PAGE
@@ -58,8 +59,11 @@ def main() -> None:
     requested_section = st.session_state.pop("requested_section", None)
     if requested_section:
         st.session_state["app_section"] = requested_section
-    elif "app_section" not in st.session_state and st.query_params.get(OWNER_QUERY_KEY):
-        st.session_state["app_section"] = OWNER_PAGE
+    elif "app_section" not in st.session_state:
+        if st.query_params.get(REPORT_FORECAST_QUERY):
+            st.session_state["app_section"] = FORECAST_PAGE
+        elif st.query_params.get(OWNER_QUERY_KEY):
+            st.session_state["app_section"] = OWNER_PAGE
     page = st.sidebar.radio(
         "Раздел",
         [
@@ -72,6 +76,8 @@ def main() -> None:
         ],
         key="app_section",
     )
+    if page != FORECAST_PAGE and REPORT_FORECAST_QUERY in st.query_params:
+        del st.query_params[REPORT_FORECAST_QUERY]
     if page == OWNER_PAGE:
         render_owner_reports(runtime)
         return
@@ -89,7 +95,8 @@ def main() -> None:
     if page == FORECAST_PAGE:
         path = runtime.settings.demand_forecast_path
         render_demand_forecast(
-            runtime.settings.resolve_path(path) if path is not None else None
+            runtime.settings.resolve_path(path) if path is not None else None,
+            settings=runtime.settings,
         )
         return
     if "messages" not in st.session_state:
@@ -98,14 +105,17 @@ def main() -> None:
         st.session_state.conversation_id = str(uuid4())
     if report_id := st.session_state.pop("requested_report_discussion", None):
         clear_chat()
-        st.session_state.messages.append(
-            {
-                "role": "assistant",
-                "content": "Задайте вопрос о показателях выбранной версии отчёта.",
-                "owner_report_id": report_id,
-                "report_context_id": report_id,
-            }
-        )
+        forecast_id = st.session_state.pop("requested_forecast_discussion", None)
+        opening = {
+            "role": "assistant",
+            "content": "Задайте вопрос о показателях выбранной версии отчёта.",
+            "owner_report_id": report_id,
+            "report_context_id": report_id,
+        }
+        if forecast_id:
+            opening["report_forecast_context_id"] = forecast_id
+            opening["content"] = "Задайте вопрос о выбранной версии прогноза спроса."
+        st.session_state.messages.append(opening)
 
     with st.sidebar:
         st.header("Диалог")
@@ -116,8 +126,11 @@ def main() -> None:
 
     messages = st.session_state.messages
     active_report = messages[0].get("report_context_id") if messages else None
+    active_forecast = (
+        messages[0].get("report_forecast_context_id") if messages else None
+    )
     if active_report is not None:
-        st.title("Обсуждение отчёта")
+        st.title("Обсуждение прогноза" if active_forecast else "Обсуждение отчёта")
     else:
         st.title("Чат с локальной моделью")
         st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
@@ -203,8 +216,14 @@ def main() -> None:
         status = ReplyStatus()
 
         def response_stream() -> Iterator[str]:
+            options = {"forecast_id": active_forecast} if active_forecast else {}
             for chunk in stream_reply_sync(
-                prompt, history, settings, status=status, report_id=active_report
+                prompt,
+                history,
+                settings,
+                status=status,
+                report_id=active_report,
+                **options,
             ):
                 chunks.append(chunk)
                 yield chunk

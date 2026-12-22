@@ -41,6 +41,7 @@ from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
+from src.ui.demand_forecast import open_report_forecast
 
 PAGE = "Отчёты руководителя"
 QUERY_KEY = REPORT_QUERY_KEY
@@ -653,6 +654,9 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
             return
         st.button(
             "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
+        )
+        st.button(
+            "Открыть прогноз спроса", on_click=open_report_forecast, args=(report_id,)
         )
         if st.button("Обновить отчёт", key="hybrid_refresh"):
             try:
