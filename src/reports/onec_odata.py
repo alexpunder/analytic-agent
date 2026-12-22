@@ -1,12 +1,14 @@
 """Локальные снимки пилотной розницы, полученной из рабочей УНФ."""
 
 import sqlite3
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID, uuid4
 
+from aiosqlite import Connection
 from pydantic import AwareDatetime, TypeAdapter
 
 from src.integrations.onec.odata import ODataIssue, ODataSettings
@@ -187,6 +189,7 @@ class ODataWeekReports:
         week_start: date,
         *,
         report_id: UUID | None = None,
+        save_guard: Callable[[Connection], Awaitable[bool]] | None = None,
     ) -> ODataWeekResult:
         """Прочитать одобренную неделю и атомарно сохранить агрегаты в SQLite."""
         if not settings.enabled or week_start != settings.pilot_week_start:
@@ -206,6 +209,11 @@ class ODataWeekReports:
         )
         try:
             async with self.database.connect() as connection:
+                if save_guard is not None:
+                    await connection.execute("BEGIN IMMEDIATE")
+                    if not await save_guard(connection):
+                        await connection.rollback()
+                        return ODataWeekResult(issue="release_superseded")
                 await self._table(connection)
                 await self._origins_table(connection)
                 previous = await self._previous_report(
@@ -256,6 +264,24 @@ class ODataWeekReports:
         except (OSError, sqlite3.Error, RuntimeError):
             return ODataWeekResult(issue="local_storage")
         return ODataWeekResult(report=report)
+
+    async def latest_ready_id(self, scope_key: str, week_start: date) -> UUID | None:
+        """Найти последний сверенный снимок этой публикации не позже нужной недели."""
+        async with self.database.connect() as connection:
+            await self._table(connection)
+            await self._origins_table(connection)
+            async with connection.execute(
+                """SELECT reports.id FROM onec_odata_week_origins AS origin
+                   JOIN onec_odata_week_reports AS reports
+                     ON reports.owner_id=origin.owner_id AND reports.id=origin.report_id
+                   WHERE origin.owner_id=? AND origin.scope_key=? AND origin.week_start<=?
+                     AND json_type(reports.body, '$.audit.candidate')='object'
+                   ORDER BY origin.week_start DESC, reports.created_at DESC, reports.id DESC
+                   LIMIT 1""",
+                (self.owner_id, scope_key, week_start.isoformat()),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return UUID(row["id"]) if row else None
 
     async def get(self, report_id: str) -> ODataWeekReport | None:
         """Открыть свой снимок по ID через локальное хранилище."""

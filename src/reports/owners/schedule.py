@@ -33,6 +33,7 @@ class WeeklyReportSchedule(Contract):
 
 class WeeklyReportSlot(Contract):
     period: WeekPeriod
+    checked_at: AwareDatetime
     scheduled_at: AwareDatetime
     deadline_at: AwareDatetime
     next_scheduled_at: AwareDatetime
@@ -57,6 +58,7 @@ def plan_weekly_report(
         phase = "late"
     return WeeklyReportSlot(
         period=WeekPeriod(start=monday - WEEK, end=monday - timedelta(days=1)),
+        checked_at=now,
         scheduled_at=scheduled_at,
         deadline_at=deadline_at,
         next_scheduled_at=scheduled_at if phase == "waiting" else scheduled_at + WEEK,
