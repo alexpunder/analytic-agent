@@ -107,6 +107,9 @@ class OzonPostingAccrualRequest(Contract):
 
 class YandexShowsRequest(Contract):
     campaignId: PositiveId
+    businessId: PositiveId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     dateFrom: date
     dateTo: date
     grouping: Literal["OFFERS"] = "OFFERS"
@@ -183,7 +186,7 @@ class NativeAnalytics(Contract):
     response_count: StrictInt = Field(ge=1)
     scope_id: str
     snapshot_id: str
-    mode: Literal["mock"] = "mock"
+    mode: Literal["mock", "live"] = "mock"
     status: Literal["partial"] = "partial"
     net_revenue_before_platform_discount: None = None
     realized_units: None = None

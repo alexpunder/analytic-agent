@@ -35,7 +35,13 @@ def _mock_xlsx(label: str) -> bytes:
 class OzonFinanceMock:
     """Синтетические финансы: cursor по дням, все номера месяца, два вида отчётов и info."""
 
-    def __init__(self, window_start: date, scenario: str = "normal"):
+    def __init__(
+        self,
+        window_start: date,
+        scenario: str = "normal",
+        *,
+        api_key="offline-mock-only",
+    ):
         if scenario not in {
             "normal",
             "forbidden",
@@ -50,6 +56,7 @@ class OzonFinanceMock:
         }:
             raise ValueError("Неизвестный сценарий Ozon finance")
         self.window_start, self.scenario = window_start, scenario
+        self.api_key = api_key
         self.fixture = json.loads(
             files("src.integrations.marketplaces")
             .joinpath("assets/ozon_finance_demo.json")
@@ -108,7 +115,7 @@ class OzonFinanceMock:
         self.calls.append((kind, request.url.path, payload))
         if (
             not request.headers.get("Client-Id")
-            or request.headers.get("Api-Key") != "offline-mock-only"
+            or request.headers.get("Api-Key") != self.api_key
         ):
             return httpx.Response(403)
         if self.scenario in {"forbidden", "rate_limited"}:

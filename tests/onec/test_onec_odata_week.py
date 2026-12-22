@@ -19,21 +19,27 @@ from streamlit.testing.v1 import AppTest
 from scripts.reconcile_onec_odata_week import check as reconcile_cli
 from src.agent.runtime import create_runtime
 from src.analytics.onec_grounding import build_onec_answer, odata_report_id
+from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.onec.odata import (
+    ASSEMBLY_RESOURCE,
     ITEM_RESOURCE,
     ODATA_WEEK_TOOL,
     RECEIPTS,
     SALES_REGISTER,
     SALES_REGISTER_FIELDS,
+    SHIPMENT_RESOURCE,
     STORE_RESOURCE,
     ODataIssue,
     ODataSettings,
     require_read_only,
 )
+from src.integrations.onec.odata_production import AssemblySnapshot, read_assembly_count
+from src.integrations.onec.odata_shipments import ShipmentRule, read_shipment_totals
 from src.integrations.onec.odata_week import (
     read_odata_week_audit,
     read_odata_week_snapshot,
 )
+from src.integrations.wildberries.config import WBSettings
 from src.llm import ChatSettings, stream_reply
 from src.mcp.server import create_server
 from src.reports.onec_odata import (
@@ -48,7 +54,10 @@ from src.reports.onec_odata_reconciliation import (
     reconcile_odata_stores,
 )
 from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_report
+from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import discussion_tools
+from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
+from src.reports.owners.models import OwnerReportRequest, WeekPeriod
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
 from src.storage.sqlite import SQLiteDatabase
 
@@ -99,6 +108,195 @@ def _release_slot(hour: int, minute: int, second: int = 0):
         MONDAY + timedelta(weeks=1), time(hour, minute, second), MOSCOW
     )
     return plan_weekly_report(as_of, WeeklyReportSchedule())
+
+
+async def test_shipments_read_only_and_outside_scope_rows_are_rejected(settings):
+    settings.pilot_week_start = MONDAY
+    rule = ShipmentRule(
+        domain="online",
+        organization=KEY,
+        buyers=(OTHER,),
+        operation="ПродажаПокупателю",
+    )
+    period = WeekPeriod(start=MONDAY, end=MONDAY + timedelta(days=6))
+
+    def handle(request, buyer=OTHER):
+        assert request.method == "GET" and not request.content
+        if request.url.path.rsplit("/", 1)[-1].startswith("Catalog_Валюты"):
+            return httpx.Response(200, json={"Code": "643"})
+        assert request.url.path.endswith(SHIPMENT_RESOURCE)
+        scope = request.url.params["$filter"]
+        assert f"Организация_Key eq guid'{KEY}'" in scope
+        assert f"Контрагент_Key eq guid'{OTHER}'" in scope
+        rows = (
+            [
+                {
+                    "Ref_Key": KEY,
+                    "Posted": True,
+                    "DeletionMark": False,
+                    "Date": f"{MONDAY}T11:00:00",
+                    "СуммаДокумента": "19.91",
+                    "ВалютаДокумента_Key": KEY,
+                    "Организация_Key": KEY,
+                    "Контрагент_Key": buyer,
+                    "ВидОперации": "ПродажаПокупателю",
+                }
+            ]
+            if f"Date ge datetime'{MONDAY}" in scope
+            else []
+        )
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    totals = await read_shipment_totals(
+        settings, period, rule, transport=httpx.MockTransport(handle)
+    )
+    assert totals.documents == totals.buyers == 1
+    assert totals.amount == totals.average_document == Decimal("19.91")
+    with pytest.raises(ODataIssue, match="invalid_shipments_rows"):
+        await read_shipment_totals(
+            settings,
+            period,
+            rule,
+            transport=httpx.MockTransport(lambda request: handle(request, KEY)),
+        )
+
+
+async def test_assemblies_count_only_documents_linked_to_manufacturing(settings):
+    settings.pilot_week_start = MONDAY
+
+    def handle(request):
+        assert request.method == "GET" and request.url.path.endswith(ASSEMBLY_RESOURCE)
+        assert (
+            f"ЗаказНаПроизводство_Key ne guid'{EMPTY}'" in request.url.params["$filter"]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "odata.count": 1,
+                "value": [
+                    {
+                        "Ref_Key": KEY,
+                        "Posted": True,
+                        "DeletionMark": False,
+                        "Date": f"{MONDAY}T11:00:00",
+                        "ВидОперации": "Сборка",
+                        "ЗаказНаПроизводство_Key": OTHER,
+                    }
+                ],
+            },
+        )
+
+    period = WeekPeriod(start=MONDAY, end=MONDAY + timedelta(days=6))
+    snapshot = await read_assembly_count(
+        settings, period, transport=httpx.MockTransport(handle)
+    )
+    assert snapshot.count == 1
+
+
+async def test_hybrid_report_preserves_real_retail_and_mock_markets(
+    settings, tmp_path, monkeypatch
+):
+    settings.pilot_week_start = MONDAY
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+
+    async def read(config, day):
+        return await read_odata_week_snapshot(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    async def assembly(*args):
+        return AssemblySnapshot(count=2, content_id="synthetic-document-digest")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
+    monkeypatch.setattr("src.reports.owners.hybrid.read_assembly_count", assembly)
+    original = await reports.collect(settings, MONDAY)
+    assert original.report is not None
+    path = runtime.settings.resolve_path(runtime.settings.owner_reports_db_path)
+    archive = hybrid_archive(path, runtime.memory.owner_id)
+    service = HybridWeekService(
+        archive,
+        reports,
+        onec=settings,
+        wb=WBSettings(
+            _env_file=None, enabled=True, mode="mock", db_path=tmp_path / "wb.sqlite3"
+        ),
+        marketplace=MarketplaceSettings(
+            _env_file=None, ozon_mode="mock", yandex_mode="mock"
+        ),
+    )
+    request = OwnerReportRequest(week_start=MONDAY)
+    run = await service.create(request)
+    assert run.status == "ready" and run.mode == "hybrid"
+    snapshot = await archive.get(run.id)
+    assert len(snapshot.sections) == 7
+    references = {source.id: source for source in snapshot.sources}
+    headline, _, retail, markets, _, production, _ = snapshot.sections
+    revenue = retail.payload.series[0].current
+    assert revenue.value == Decimal("19.91")
+    assert references[revenue.source_refs[0]].snapshot_id == original.report.report_id
+    assert all(row.current.value is None for row in headline.payload.series)
+    assert production.payload.series[0].current.value == 2
+    market_rows = {row.channel: row for row in markets.payload.rows}
+    ym = {
+        row.current.definition_id: row.current for row in market_rows["yandex"].series
+    }
+    oz = {row.current.definition_id: row.current for row in market_rows["ozon"].series}
+    assert ym["realization_after_all_discounts"].value == Decimal("695")
+    assert oz["accrual_net_rub"].value == Decimal("350.10")
+    assert oz["revenue"].value is None and ym["revenue"].value is None
+    assert any(
+        row.current.channel == "wb" and row.current.value is not None
+        for row in markets.payload.expense_series
+    )
+    assert references[ym["orders_units"].source_refs[0]].mode == "mock"
+    assert (await service.create(request)).id == run.id
+    assert await hybrid_archive(path, "other-owner").get(run.id) is None
+    [tool] = discussion_tools(runtime, run.id).definitions
+    view = await tool.function(section=SectionId.MARKETPLACES, metric="accrual_net_rub")
+    assert view.run.id == run.id and view.run.mode == "hybrid"
+    assert any("Тестовые данные" in fact.text for fact in view.facts)
+
+    service.marketplace = MarketplaceSettings(
+        _env_file=None, ozon_mode="live", yandex_mode="live"
+    )
+    live_run = await service.create(request)
+    assert live_run.status == "ready" and live_run.id != run.id
+    partial = await archive.get(live_run.id)
+    assert partial.sections[2].payload.series[0].current.value == revenue.value
+    live_keys = {"ozon-orders", "ozon-finance", "yandex-orders", "yandex-finance"}
+    live_sources = [
+        source for source in partial.sources if source.binding_key in live_keys
+    ]
+    assert {source.binding_key for source in live_sources} == live_keys
+    assert all(
+        source.mode == "live" and source.data_status == "unavailable"
+        for source in live_sources
+    )
+
+    async def fail_if_called(*args, **kwargs):
+        pytest.fail("Архив не должен повторно вызывать источники")
+
+    monkeypatch.setattr(
+        "src.reports.onec_odata.read_odata_week_snapshot", fail_if_called
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.collect_ozon_analytics", fail_if_called
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.collect_yandex_analytics", fail_if_called
+    )
+    app_path = Path(__file__).resolve().parents[2] / "src" / "main.py"
+    app = AppTest.from_file(app_path, default_timeout=20)
+    app.query_params["owner_report"] = run.id
+    app.run()
+    assert not app.exception
+    assert len(app.tabs) == 7
+    next(
+        button for button in app.button if button.label == "Задать вопрос об отчёте"
+    ).click().run()
+    assert not app.exception
+    assert app.session_state.messages[0]["report_context_id"] == run.id
 
 
 async def test_scheduled_release_reuses_manual_calculation_and_returns_same_snapshot(

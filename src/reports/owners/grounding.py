@@ -113,11 +113,11 @@ def owner_answer(
         "partial": " Данные частичные.",
         "unavailable": " Данные недоступны.",
     }
-    label = (
-        "Пилотный отчёт по рознице 1С"
-        if run.mode == "live"
-        else "Демонстрационный отчёт"
-    )
+    label = {
+        "live": "Пилотный отчёт по рознице 1С",
+        "mock": "Демонстрационный отчёт",
+        "hybrid": "Недельный отчёт по подключённым источникам",
+    }[run.mode]
     text = f"{label} за **{period}**, версия {run.revision}.{completeness[run.data_status]} ID: `{run.id}`."
     if run.mode == "live":
         text += " Рабочие данные, бизнес-приёмка ожидается."

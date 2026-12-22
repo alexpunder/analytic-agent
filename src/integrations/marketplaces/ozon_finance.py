@@ -1,4 +1,4 @@
-"""Финансовый Ozon mock collector по предоставленному Swagger; live/бизнес-P&L отсутствуют."""
+"""Чтение начислений Ozon и демонстрационный протокол выгрузки файлов."""
 
 import base64
 import calendar
@@ -22,7 +22,7 @@ from src.integrations.marketplaces.models import (
     OzonReportNumberRequest,
     Window,
 )
-from src.integrations.marketplaces.native import NativeSourceError, _json
+from src.integrations.marketplaces.native import NativeSourceError, _json, _read
 from src.integrations.marketplaces.ozon_models import (
     AccrualRecord,
     AccrualType,
@@ -69,13 +69,14 @@ def _money_components(value, path="", type_id=None, sku=None, quantity=None):
 
 
 class OzonFinanceCollector:
-    """Один ограниченный mock-сбор: не переиспользовать экземпляр между event loop/кабинетами."""
+    """Один ограниченный сбор; внешний доступ ограничен чтением начислений."""
 
     def __init__(
         self,
         client_id: str,
-        transport: httpx.MockTransport,
+        transport: httpx.MockTransport | None,
         *,
+        api_key: str | None = None,
         max_pages_per_day=10,
         max_rows=10000,
         max_reports=20,
@@ -84,7 +85,7 @@ class OzonFinanceCollector:
         max_requests=200,
     ):
         if (
-            not isinstance(transport, httpx.MockTransport)
+            (not api_key and not isinstance(transport, httpx.MockTransport))
             or not client_id
             or not 1 <= max_pages_per_day <= 20
             or not 1 <= max_rows <= 10000
@@ -95,6 +96,8 @@ class OzonFinanceCollector:
         ):
             raise ValueError("Нужен явный mock и ограниченные бюджеты")
         self.client_id, self.transport = client_id, transport
+        self.live = bool(api_key)
+        self.api_key = api_key or "offline-mock-only"
         self.max_pages, self.max_rows, self.max_reports, self.max_polls = (
             max_pages_per_day,
             max_rows,
@@ -121,19 +124,19 @@ class OzonFinanceCollector:
         payload = request.model_dump(mode="json") if request is not None else None
         validate_ozon(kind, payload)
         self._request_budget()
-        kwargs = {
-            "headers": {"Client-Id": self.client_id, "Api-Key": "offline-mock-only"}
-        }
+        kwargs = {"headers": {"Client-Id": self.client_id, "Api-Key": self.api_key}}
         if payload is not None:
             kwargs["json"] = payload
-        response = await client.post(OZON_METHODS[kind], **kwargs)
-        self._budget(response.content)
-        body = _json(response, max_bytes=self.max_bytes)
+        content = await _read(
+            client, "POST", OZON_METHODS[kind], max_bytes=self.max_bytes, **kwargs
+        )
+        self._budget(content)
+        body = _json(httpx.Response(200, content=content), max_bytes=self.max_bytes)
         try:
             validate_ozon(kind, body, response_status=200)
         except SchemaError:
             raise NativeSourceError("invalid_ozon_finance_contract") from None
-        wire_hash = hashlib.sha256(response.content).hexdigest()
+        wire_hash = hashlib.sha256(content).hexdigest()
         redacted = (
             kind == "report_info"
             and isinstance(body.get("result"), dict)
@@ -149,7 +152,7 @@ class OzonFinanceCollector:
             copy["result"]["file"] = "<redacted-download-url>"
             stored = json.dumps(copy, ensure_ascii=False, default=str)
         else:
-            stored = response.text
+            stored = content.decode("utf-8-sig")
         self.pages.append(
             OzonRawPage(
                 kind=kind,
@@ -219,6 +222,7 @@ class OzonFinanceCollector:
         """
         if (
             self.used
+            or (self.live and posting_numbers)
             or window.start < OZON_ACCRUAL_MIN_DATE
             or not 0 <= (window.end - window.start).days < 31
         ):
@@ -239,6 +243,8 @@ class OzonFinanceCollector:
             base_url="https://api-seller.ozon.ru",
             transport=self.transport,
             follow_redirects=False,
+            trust_env=False,
+            timeout=20,
         ) as client:
             catalog = await self._post(client, "accrual_types")
             try:
@@ -332,7 +338,7 @@ class OzonFinanceCollector:
                     for i in range((window.end - window.start).days + 1)
                 }
             )
-            for year, month in months:
+            for year, month in () if self.live else months:
                 first, last = (
                     date(year, month, 1),
                     date(year, month, calendar.monthrange(year, month)[1]),
@@ -424,6 +430,7 @@ class OzonFinanceCollector:
         identity = json.dumps(
             [
                 self.client_id,
+                self.live,
                 window.model_dump(mode="json"),
                 schema_hash,
                 catalog_hash,
@@ -432,6 +439,7 @@ class OzonFinanceCollector:
             ]
         )
         return OzonFinanceSnapshot(
+            mode="live" if self.live else "mock",
             client_id=self.client_id,
             window=window,
             snapshot_id=hashlib.sha256(identity.encode()).hexdigest(),
@@ -444,7 +452,9 @@ class OzonFinanceCollector:
             files=tuple(artifacts),
             unknown_type_ids=unknown,
             limitations=(
-                "Полный mock-протокол не подтверждает доступ к Ozon или финансовую методику.",
+                "Live читает только каталог и начисления. Закрывающие документы и методика требуют сверки."
+                if self.live
+                else "Mock-протокол не подтверждает доступ к Ozon или финансовую методику.",
                 "Сумма начисления/его детали и seller_price не признаны выручкой до скидок площадки.",
                 "Зона дневных дат не сверена с отчётной Москвой; XLSX содержит только транспортную demo-структуру.",
                 "Неизвестные type_id сохраняются; валюты не объединяются, пересчёта/FX нет.",

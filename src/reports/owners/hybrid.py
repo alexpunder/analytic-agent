@@ -1,0 +1,801 @@
+"""Сохранение единого отчёта из архивной розницы и прямых API площадок."""
+
+import asyncio
+import hashlib
+import json
+import sqlite3
+from datetime import UTC, datetime
+from decimal import Decimal, localcontext
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from src.analytics.wb_weekly import MetricValue, WeekSummary
+from src.integrations.marketplaces.config import MarketplaceSettings
+from src.integrations.marketplaces.mock import OzonAnalyticsMock, YandexReportsMock
+from src.integrations.marketplaces.models import NativeAnalytics, Window
+from src.integrations.marketplaces.native import (
+    NativeSourceError,
+    collect_ozon_analytics,
+    collect_yandex_analytics,
+)
+from src.integrations.marketplaces.ozon_finance import OzonFinanceCollector
+from src.integrations.marketplaces.ozon_finance_mock import OzonFinanceMock
+from src.integrations.marketplaces.yandex_realization import (
+    YANDEX_FINANCIAL_VERSION,
+    collect_yandex_realization,
+)
+from src.integrations.onec.odata import ODataIssue, ODataSettings
+from src.integrations.onec.odata_production import (
+    ASSEMBLIES_VERSION,
+    read_assembly_count,
+)
+from src.integrations.onec.odata_shipments import (
+    SHIPMENTS_VERSION,
+    load_shipment_profile,
+    read_shipment_totals,
+)
+from src.integrations.wildberries.client import WBError
+from src.integrations.wildberries.config import WBSettings
+from src.integrations.wildberries.service import WBService
+from src.integrations.wildberries.summary import WBWeeklySummaryService
+from src.reports.onec_odata import ODataWeekReports, odata_report_scope_key
+from src.reports.owners.blueprint import build_periods
+from src.reports.owners.constants import MAX_ROWS, METRIC_SPECS, TIMEZONE, ChannelId
+from src.reports.owners.hybrid_sections import (
+    HYBRID_VERSION,
+    WeeklyObservation,
+    build_hybrid_report,
+)
+from src.reports.owners.models import (
+    DimensionRef,
+    OwnerReportRequest,
+    ReportContext,
+    SourceBinding,
+    SourceRef,
+    WeekPeriod,
+)
+from src.reports.owners.policies import ReportPolicy
+from src.reports.owners.store import OwnerReportRun, OwnerReportStore
+
+
+def hybrid_archive(path: Path, owner_id: str) -> OwnerReportStore:
+    """Открыть архив владельца, сохраняя видимость его старых версий при смене режима."""
+    return OwnerReportStore(
+        path,
+        owner_id=owner_id,
+        wb_account="weekly",
+        onec_database="weekly",
+        mode="hybrid",
+    )
+
+
+class HybridWeekService:
+    """Сборка одной закрытой недели с независимым режимом каждого источника."""
+
+    def __init__(
+        self,
+        store: OwnerReportStore,
+        retail: ODataWeekReports,
+        *,
+        onec: ODataSettings,
+        wb: WBSettings,
+        marketplace: MarketplaceSettings,
+    ):
+        self.retail, self.store = retail, store
+        self.onec, self.wb, self.marketplace = onec, wb, marketplace
+
+    def _context(
+        self, request: OwnerReportRequest, profile_id: str | None
+    ) -> ReportContext:
+        try:
+            retail_scope = odata_report_scope_key(self.onec)
+        except ODataIssue:
+            retail_scope = "unconfigured"
+        market = self.marketplace
+        periods = build_periods(request, as_of=datetime.now(ZoneInfo(TIMEZONE)).date())
+        on_demand = (
+            self.onec.enabled
+            and self.onec.pilot_week_start == periods.current.start
+            and bool(self.onec.password.get_secret_value())
+        )
+        onec_route = "read" if on_demand else "archive"
+        wb_route = self.wb.mode
+        if wb_route == "live" and not (
+            self.wb.enabled and self.wb.api_token.get_secret_value()
+        ):
+            wb_route = "inactive"
+        ozon_route = (
+            "key-required"
+            if market.ozon_mode == "live" and not market.ozon_api_key.get_secret_value()
+            else market.ozon_mode
+        )
+        yandex_route = (
+            "key-required"
+            if market.yandex_mode == "live"
+            and not market.yandex_api_key.get_secret_value()
+            else market.yandex_mode
+        )
+        bindings = (
+            SourceBinding(
+                key="retail-odata",
+                provider=f"onec-odata-week-{onec_route}",
+                scope_id=retail_scope,
+                mode="live",
+                domain=ChannelId.RETAIL,
+            ),
+            SourceBinding(
+                key="onec-assemblies",
+                provider=f"{ASSEMBLIES_VERSION}-{onec_route}",
+                scope_id=retail_scope,
+                mode="live",
+                domain="production",
+            ),
+            SourceBinding(
+                key="wb-finance",
+                provider=f"wb-weekly-api-{wb_route}",
+                scope_id=self.wb.account_id,
+                mode=self.wb.mode,
+                domain=ChannelId.WB,
+            ),
+            SourceBinding(
+                key="wb-orders",
+                provider=f"wb-orders-api-{wb_route}",
+                scope_id=self.wb.account_id,
+                mode=self.wb.mode,
+                domain=ChannelId.WB,
+            ),
+            SourceBinding(
+                key="ozon-orders",
+                provider=f"ozon-analytics-{ozon_route}-{market.ozon_currency or 'currency-unconfirmed'}",
+                scope_id=(market.ozon_client_id or "unconfigured")
+                if market.ozon_mode == "live"
+                else "demo-ozon",
+                mode="live" if market.ozon_mode == "live" else "mock",
+                domain=ChannelId.OZON,
+            ),
+            SourceBinding(
+                key="yandex-orders",
+                provider=f"yandex-shows-sales-v3-{yandex_route}",
+                scope_id=f"{market.yandex_business_id or 0}/{market.yandex_campaign_id or 0}"
+                if market.yandex_mode == "live"
+                else "demo-yandex",
+                mode="live" if market.yandex_mode == "live" else "mock",
+                domain=ChannelId.YANDEX,
+            ),
+        )
+        financial = tuple(
+            binding.model_copy(
+                update={
+                    "key": binding.key.removesuffix("-orders") + "-finance",
+                    "provider": "ozon-finance-accrual"
+                    if binding.domain == ChannelId.OZON
+                    else f"yandex-realization-v3-{market.yandex_realization_currency or 'currency-unconfirmed'}",
+                }
+            )
+            for binding in bindings
+            if binding.domain in (ChannelId.OZON, ChannelId.YANDEX)
+        )
+        commercial = tuple(
+            SourceBinding(
+                key=f"onec-{channel}",
+                provider=f"{SHIPMENTS_VERSION}-{onec_route}",
+                scope_id=profile_id or "unconfigured",
+                mode="live",
+                domain=channel,
+            )
+            for channel in (
+                ChannelId.ONLINE,
+                ChannelId.WHOLESALE,
+                ChannelId.GOLDEN_APPLE,
+            )
+        )
+        return ReportContext(
+            owner_id=self.retail.owner_id,
+            request=request,
+            periods=periods,
+            mode="hybrid",
+            methodology_version=HYBRID_VERSION,
+            bindings=bindings + commercial + financial,
+            timeout_seconds=500,
+            policy=ReportPolicy(
+                id=HYBRID_VERSION,
+                version="1",
+                demo_only=False,
+                effective_from=periods.current.start,
+                rationale="Хранить происхождение и сопоставимость раздельно, без общего итога компании.",
+            ),
+        )
+
+    async def create(
+        self, request: OwnerReportRequest, *, refresh_id: str | None = None
+    ) -> OwnerReportRun:
+        """Собрать снимок или вернуть прежний ID. Обновление сохраняет новую ревизию."""
+        profile, profile_issue = None, None
+        if self.onec.shipments_profile_path is not None:
+            try:
+                profile = load_shipment_profile(
+                    self.onec.shipments_profile_path, odata_report_scope_key(self.onec)
+                )
+            except ODataIssue as exc:
+                profile_issue = exc.code
+        profile_id = (
+            hashlib.sha256(profile.model_dump_json().encode()).hexdigest()
+            if profile
+            else None
+        )
+        context = self._context(request, profile_id)
+        parent = await self.store.get(refresh_id) if refresh_id else None
+        if refresh_id and (parent is None or parent.context != context):
+            raise ValueError(
+                "Исходный снимок или его профиль изменился. Создайте новый отчёт."
+            )
+        claim = await self.store.claim(context, parent=parent)
+        if not claim.acquired:
+            return claim.run
+        try:
+            # У каждого коннектора собственный дедлайн. Сбой одного источника
+            # не отменяет готовые данные остальных.
+            (
+                retail,
+                wb,
+                ozon,
+                yandex,
+                shipments,
+                ozon_finance,
+                production,
+            ) = await asyncio.gather(
+                self._retail(context, bool(refresh_id)),
+                self._wb(context),
+                self._market(context, ChannelId.OZON),
+                self._yandex_sources(context),
+                self._shipments(context, profile, profile_issue),
+                self._finance(context, ChannelId.OZON),
+                self._production(context),
+            )
+            parts = (retail, wb, ozon, yandex, shipments, ozon_finance, production)
+            report = build_hybrid_report(
+                context,
+                report_id=claim.run.id,
+                created_at=claim.run.created_at,
+                revision=claim.run.revision,
+                parent_id=claim.run.parent_id,
+                sources=tuple(source for sources, _ in parts for source in sources),
+                observations=tuple(row for _, rows in parts for row in rows),
+            )
+            await self.store.finish(claim.run, report)
+        except asyncio.CancelledError:
+            await self.store.fail(claim.run, "cancelled")
+            raise
+        except (ValueError, sqlite3.Error, OSError, RuntimeError):
+            await self.store.fail(claim.run, "weekly_snapshot_failed")
+        status = await self.store.status(claim.run.id)
+        if status is None:
+            raise RuntimeError("Состояние недельного отчёта недоступно")
+        return status
+
+    async def _production(self, context):
+        period, key = context.periods.current, "onec-assemblies"
+        try:
+            async with asyncio.timeout(25):
+                assemblies = await read_assembly_count(self.onec, period)
+        except (ODataIssue, TimeoutError) as exc:
+            cause = exc.code if isinstance(exc, ODataIssue) else "истекло время чтения"
+            source = self._source(
+                context,
+                key,
+                period,
+                note=(f"Сборки по заказам производства недоступны: {cause}.",),
+            )
+            return [source], []
+        scope = odata_report_scope_key(self.onec)
+        snapshot = hashlib.sha256(
+            f"{scope}/{period.start}/{assemblies.content_id}".encode()
+        ).hexdigest()
+        source = self._source(
+            context,
+            key,
+            period,
+            snapshot_id=snapshot,
+            version=ASSEMBLIES_VERSION,
+            note=(
+                "Число документов сборки, привязанных к заказу производства. Штуки выпуска и труд по нему не оцениваются.",
+            ),
+        )
+        return [source], [
+            WeeklyObservation(
+                "production", "production_order_assemblies", assemblies.count, source
+            )
+        ]
+
+    async def _shipments(self, context, profile, profile_issue):
+        period = context.periods.current
+        rules = {rule.domain: rule for rule in profile.rules} if profile else {}
+        results, rows = [], []
+        for channel in (ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE):
+            key = f"onec-{channel}"
+            rule = rules.get(channel)
+            issue = profile_issue or "Нет подтверждённого правила выбора контрагентов"
+            if rule is not None:
+                try:
+                    async with asyncio.timeout(45):
+                        data = await read_shipment_totals(self.onec, period, rule)
+                except (ODataIssue, TimeoutError) as exc:
+                    issue = (
+                        exc.code
+                        if isinstance(exc, ODataIssue)
+                        else "Истекло время чтения накладных"
+                    )
+                else:
+                    digest = hashlib.sha256(
+                        f"{context.owner_id}/{key}/{period.start}/{rule.model_dump_json()}/{data.model_dump_json()}".encode()
+                    ).hexdigest()
+                    source = self._source(
+                        context,
+                        key,
+                        period,
+                        snapshot_id=digest,
+                        version=SHIPMENTS_VERSION,
+                        note=(
+                            "Суммы проведённых расходных накладных выбранных покупателей. История, возвраты и товарные единицы не включены.",
+                        ),
+                    )
+                    values = {
+                        "revenue": data.amount,
+                        "shipment_documents": data.documents,
+                        "clients": data.buyers,
+                        "average_shipment": data.average_document,
+                        "revenue_per_client": data.amount_per_buyer,
+                    }
+                    results.append(source)
+                    rows.extend(
+                        WeeklyObservation(channel, metric, value, source)
+                        for metric, value in values.items()
+                        if value is not None
+                    )
+                    continue
+            results.append(
+                self._source(
+                    context, key, period, note=(f"Накладные не включены: {issue}.",)
+                )
+            )
+        return results, rows
+
+    @staticmethod
+    def _source(
+        context,
+        key,
+        period,
+        *,
+        snapshot_id=None,
+        version=HYBRID_VERSION,
+        retrieved_at=None,
+        note=(),
+    ):
+        binding = next(item for item in context.bindings if item.key == key)
+        available = snapshot_id is not None
+        return SourceRef(
+            id=f"{key}/{period.start}",
+            binding_key=key,
+            owner_id=context.owner_id,
+            scope_id=binding.scope_id,
+            mode=binding.mode,
+            origin=f"computed_from_{binding.mode}" if available else "unavailable",
+            period=period,
+            snapshot_id=snapshot_id,
+            retrieved_at=retrieved_at or datetime.now(UTC),
+            adapter_version=HYBRID_VERSION,
+            methodology_version=version,
+            data_status="complete" if available else "unavailable",
+            limitations=note
+            or (() if available else ("Источник не предоставил данные",)),
+        )
+
+    async def _retail(self, context, refresh):
+        periods = context.periods
+        key = "retail-odata"
+        results, rows = [], []
+        try:
+            scope = odata_report_scope_key(self.onec)
+        except ODataIssue:
+            return [
+                self._source(
+                    context,
+                    key,
+                    periods.current,
+                    note=("Настройки OData не заполнены.",),
+                )
+            ], []
+        for period in (periods.current, periods.previous, periods.year_ago):
+            if period is None:
+                continue
+            issue = None
+            week = await self.retail.ready_for_week(scope, period.start)
+            if (
+                (refresh or week is None)
+                and period == periods.current
+                and self.onec.enabled
+                and self.onec.pilot_week_start == period.start
+            ):
+                try:
+                    async with asyncio.timeout(100):
+                        result = await self.retail.collect(self.onec, period.start)
+                    if (
+                        result.report is not None
+                        and result.report.audit.candidate is not None
+                    ):
+                        week = result.report
+                    else:
+                        issue = result.issue or "сверка недельного набора не прошла"
+                except TimeoutError:
+                    issue = "время чтения 1С истекло"
+            if week is None:
+                results.append(
+                    self._source(
+                        context,
+                        key,
+                        period,
+                        note=(
+                            f"Нет сверенного снимка OData для этой недели. {issue or 'Проверьте разрешённую неделю.'}",
+                        ),
+                    )
+                )
+                continue
+            source = self._source(
+                context,
+                key,
+                period,
+                snapshot_id=week.report_id,
+                retrieved_at=week.created_at,
+                version=week.methodology_version,
+                note=(f"Открыт архивный снимок после сбоя чтения: {issue}",)
+                if issue
+                else (),
+            )
+            results.append(source)
+            rows.extend(_retail_points(source, week.audit.candidate, week.drivers))
+            for store in await self.retail.get_store_evidence(week.report_id) or ():
+                dimension = DimensionRef(
+                    id=str(store.store_id),
+                    kind="store",
+                    label=store.label or "Торговая точка",
+                )
+                rows.extend(
+                    _retail_points(source, store.candidate, store.drivers, dimension)
+                )
+        return results, rows
+
+    async def _wb(self, context):
+        periods = context.periods
+        try:
+            if self.wb.mode == "live" and not self.wb.enabled:
+                raise WBError("WB выключен")
+            config = self.wb.model_copy(update={"enabled": True})
+            async with asyncio.timeout(140):
+                report = await WBWeeklySummaryService(
+                    WBService(config, context.owner_id)
+                ).collect(
+                    periods.current.start, include_yoy=context.request.include_yoy
+                )
+        except (TimeoutError, WBError, sqlite3.Error, OSError, ValueError):
+            return [
+                self._source(
+                    context,
+                    key,
+                    periods.current,
+                    note=(
+                        "Не удалось получить сводку WB. Проверьте настройки кабинета и период.",
+                    ),
+                )
+                for key in ("wb-finance", "wb-orders")
+            ], []
+        results, rows = [], []
+        for period, week in (
+            (periods.current, report.current),
+            (periods.previous, report.previous),
+            (periods.year_ago, report.year_ago),
+        ):
+            if period is None or week is None:
+                continue
+            for group, values in _wb_groups(week):
+                key = f"wb-{group}"
+                ref = next((item for item in week.sources if item.kind == group), None)
+                expenses, expense_note = (
+                    _wb_expenses(week)
+                    if group == "finance" and period == periods.current
+                    else ((), ())
+                )
+                source = self._source(
+                    context,
+                    key,
+                    period,
+                    version=week.methodology_version,
+                    snapshot_id=ref.run_id if ref and (values or expenses) else None,
+                    retrieved_at=ref.retrieved_at if ref else None,
+                    note=tuple(
+                        dict.fromkeys(
+                            (
+                                *(week.warnings[:6]),
+                                *((ref.reason,) if ref and ref.reason else ()),
+                                *expense_note,
+                            )
+                        )
+                    ),
+                )
+                results.append(source)
+                if source.snapshot_id:
+                    rows.extend(
+                        WeeklyObservation(ChannelId.WB, metric, value, source)
+                        for metric, value in values.items()
+                    )
+                    rows.extend(
+                        WeeklyObservation(
+                            ChannelId.WB, metric, value, source, dimension
+                        )
+                        for dimension, metric, value in expenses
+                    )
+        return results, rows
+
+    async def _market(self, context, channel):
+        periods = context.periods
+        cfg = self.marketplace
+        mode = cfg.ozon_mode if channel == ChannelId.OZON else cfg.yandex_mode
+        key = f"{channel}-orders"
+        results, points = [], []
+        requested = (
+            (periods.current,)
+            if mode != "mock"
+            else (periods.current, periods.previous, periods.year_ago)
+        )
+        for period in requested:
+            if period is None:
+                continue
+            try:
+                if mode == "disabled":
+                    raise NativeSourceError("источник выключен")
+                async with asyncio.timeout(155):
+                    native = await self._market_window(channel, mode, period)
+                source = self._source(
+                    context,
+                    key,
+                    period,
+                    snapshot_id=native.snapshot_id,
+                    version=native.version,
+                    note=(
+                        "Оперативная аналитика площадки. Финансовая реализация и календарная сопоставимость требуют сверки.",
+                    ),
+                )
+                values = _native_values(native, cfg.ozon_currency)
+                points.extend(
+                    WeeklyObservation(channel, metric, value, source)
+                    for metric, value in values.items()
+                )
+            except (NativeSourceError, TimeoutError, ValueError) as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, NativeSourceError)
+                    else "проверьте настройки или время ожидания"
+                )
+                source = self._source(
+                    context,
+                    key,
+                    period,
+                    note=(f"Оперативная аналитика недоступна: {reason}.",),
+                )
+            results.append(source)
+        return results, points
+
+    async def _market_window(self, channel, mode, period):
+        market = self.marketplace
+        window = Window(start=period.start, end=period.end)
+        mock = mode == "mock"
+        if channel == ChannelId.OZON:
+            return await collect_ozon_analytics(
+                window,
+                client_id="demo-ozon" if mock else market.ozon_client_id or "",
+                api_key="offline-mock-only"
+                if mock
+                else market.ozon_api_key.get_secret_value(),
+                mode=mode,
+                transport=httpx.MockTransport(OzonAnalyticsMock()) if mock else None,
+            )
+        return await collect_yandex_analytics(
+            window,
+            campaign_id=100 if mock else market.yandex_campaign_id or 0,
+            business_id=200 if mock else market.yandex_business_id,
+            api_key="offline-mock-only"
+            if mock
+            else market.yandex_api_key.get_secret_value(),
+            mode=mode,
+            download_host="reports.mock.invalid"
+            if mock
+            else market.yandex_download_host,
+            transport=httpx.MockTransport(YandexReportsMock()) if mock else None,
+        )
+
+    async def _yandex_sources(self, context):
+        # На базовом тарифе не создаём два отчёта кабинета одновременно.
+        operational, rows = await self._market(context, ChannelId.YANDEX)
+        financial, finance_rows = await self._finance(context, ChannelId.YANDEX)
+        return operational + financial, rows + finance_rows
+
+    async def _finance(self, context, channel):
+        config = self.marketplace
+        period = context.periods.current
+        window = Window(start=period.start, end=period.end)
+        key = f"{channel}-finance"
+        mode = config.ozon_mode if channel == ChannelId.OZON else config.yandex_mode
+        mock = mode == "mock"
+        try:
+            if mode == "disabled":
+                raise NativeSourceError("источник выключен")
+            async with asyncio.timeout(320 if channel == ChannelId.YANDEX else 155):
+                if channel == ChannelId.OZON:
+                    if not mock and (
+                        not config.ozon_client_id
+                        or not config.ozon_api_key.get_secret_value()
+                    ):
+                        raise NativeSourceError("ozon_configuration")
+                    result = await OzonFinanceCollector(
+                        "demo-ozon" if mock else config.ozon_client_id,
+                        httpx.MockTransport(OzonFinanceMock(period.start))
+                        if mock
+                        else None,
+                        api_key=None
+                        if mock
+                        else config.ozon_api_key.get_secret_value(),
+                    ).collect(window)
+                    with localcontext() as precision:
+                        precision.prec = 64
+                        amounts = [
+                            row.total_amount.amount
+                            for row in result.accruals
+                            if row.total_amount.currency == "RUB"
+                        ]
+                        values = (
+                            {"accrual_net_rub": sum(amounts, Decimal(0))}
+                            if amounts
+                            else {}
+                        )
+                    provided = (
+                        result.snapshot_id,
+                        result.version,
+                        (
+                            "Подписанные суммы уникальных начислений выраженных в RUB. Это движение начислений, без пересчёта валют, не выручка и не прибыль.",
+                        ),
+                    )
+                else:
+                    result = await collect_yandex_realization(
+                        window,
+                        as_of=datetime.now(ZoneInfo(TIMEZONE)).date(),
+                        business_id=200 if mock else config.yandex_business_id or 0,
+                        campaign_id=100 if mock else config.yandex_campaign_id or 0,
+                        api_key="offline-mock-only"
+                        if mock
+                        else config.yandex_api_key.get_secret_value(),
+                        download_host="reports.mock.invalid"
+                        if mock
+                        else config.yandex_download_host,
+                        transport=httpx.MockTransport(YandexReportsMock())
+                        if mock
+                        else None,
+                        mock=mock,
+                    )
+                    values = {"realized_units": result.units}
+                    if mock or config.yandex_realization_currency == "RUB":
+                        values["realization_after_all_discounts"] = (
+                            result.amount_after_all_discounts
+                        )
+                    provided = (
+                        result.snapshot_id,
+                        YANDEX_FINANCIAL_VERSION,
+                        (
+                            "Месячный отчёт: доставлено минус выданные возвраты на даты событий. Денежная база включает все скидки, это не выручка до скидок площадки.",
+                        ),
+                    )
+            snapshot, version, note = provided
+            source = self._source(
+                context, key, period, snapshot_id=snapshot, version=version, note=note
+            )
+            return [source], [
+                WeeklyObservation(channel, metric, value, source)
+                for metric, value in values.items()
+            ]
+        except (NativeSourceError, ValueError, TimeoutError) as exc:
+            issue = (
+                str(exc)
+                if isinstance(exc, NativeSourceError)
+                else "проверьте настройки или время ожидания"
+            )
+            return [
+                self._source(
+                    context,
+                    key,
+                    period,
+                    note=(f"Финансовый источник недоступен: {issue}.",),
+                )
+            ], []
+
+
+def _retail_points(source, candidate, drivers, dimension=None):
+    values = {
+        "revenue": candidate.net_revenue,
+        "sale_checks": candidate.sale_documents_with_included_lines,
+        "units": candidate.net_quantity_including_services,
+        "average_check": drivers.average_check if drivers else None,
+        "items_per_check": drivers.items_per_check if drivers else None,
+    }
+    return [
+        WeeklyObservation(ChannelId.RETAIL, key, value, source, dimension)
+        for key, value in values.items()
+        if value is not None
+    ]
+
+
+def _available(points: dict[str, MetricValue], keys: dict[str, str]):
+    return {
+        ours: points[theirs].value
+        for theirs, ours in keys.items()
+        if theirs in points
+        and points[theirs].status == "available"
+        and points[theirs].value is not None
+    }
+
+
+def _wb_groups(week: WeekSummary):
+    yield (
+        "finance",
+        _available(
+            week.finance.get("RUB", {}),
+            {
+                "revenue_before_spp": "revenue",
+                "net_realized_units": "realized_units",
+                "average_realized_price": "average_price",
+            },
+        ),
+    )
+    yield "orders", _available(week.operational, {"orders_units": "orders_units"})
+
+
+def _wb_expenses(week: WeekSummary):
+    expenses = []
+    for group, metrics in week.expense_groups.get("RUB", {}).items():
+        dimension = DimensionRef(
+            kind="coverage",
+            id=hashlib.sha256(group.encode()).hexdigest()[:20],
+            label=" / ".join(part or "Без наименования" for part in json.loads(group))[
+                :500
+            ],
+        )
+        expenses.extend(
+            (dimension, f"expense_{key}", metric.value)
+            for key, metric in metrics.items()
+            if f"expense_{key}" in METRIC_SPECS
+            and metric.status == "available"
+            and metric.value is not None
+        )
+    if len(expenses) > MAX_ROWS:
+        return (), ("Расходы WB превышают лимит групп для отчёта. Откройте сводку WB.",)
+    return tuple(expenses), ()
+
+
+def _native_values(native: NativeAnalytics, ozon_currency):
+    values = {"orders_units": sum(row.ordered_units for row in native.rows)}
+    if (
+        native.marketplace == "yandex"
+        or native.mode == "mock"
+        or ozon_currency == "RUB"
+    ):
+        values["orders_value"] = sum(
+            (row.ordered_amount_rub for row in native.rows), Decimal(0)
+        )
+    if native.marketplace == "yandex":
+        values.update(
+            delivered_units=sum(row.delivered_units for row in native.rows),
+            returned_units=sum(row.returned_units for row in native.rows),
+            delivered_value=sum(
+                (row.delivered_amount_rub for row in native.rows), Decimal(0)
+            ),
+        )
+    return values
