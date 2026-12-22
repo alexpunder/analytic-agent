@@ -129,6 +129,14 @@ MARKETPLACE_CHANNELS = frozenset(
 COMMERCIAL_CHANNELS = frozenset(
     {ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE}
 )
+COST_REVENUE_MISMATCH = "cost_revenue_mismatch"
+COST_LIMITATIONS = MappingProxyType(
+    {
+        COST_REVENUE_MISMATCH: "Сумма товарных строк расходится с выручкой канала",
+        "cost_sku_unpriced": "Для части товаров нужна подтверждённая карточка или единица измерения",
+        "cost_indirect_basis_missing": "Для непрямой оценки нет базы средней доли себестоимости",
+    }
+)
 METRIC_SPECS = MappingProxyType(
     {
         "revenue": ("Выручка", Unit.MONEY),
@@ -136,6 +144,11 @@ METRIC_SPECS = MappingProxyType(
         "gross_margin": ("Валовая маржа", Unit.MONEY),
         "margin_percent": ("Маржинальность", Unit.PERCENT),
         "operating_profit": ("Операционная прибыль", Unit.MONEY),
+        "cost_covered_rows": ("Себестоимость по оценённым строкам", Unit.MONEY),
+        "cost_revenue_coverage": (
+            "Покрытие положительной выручки оценкой",
+            Unit.PERCENT,
+        ),
         "sale_checks": ("Чеки продажи", Unit.CHECK),
         "units": ("Товарные единицы", Unit.ITEM),
         "average_check": ("Средний чек", Unit.MONEY_PER_CHECK),
@@ -164,6 +177,13 @@ METRIC_SPECS = MappingProxyType(
             Unit.DOCUMENT,
         ),
         "hours": ("Рабочие часы", Unit.HOUR),
+        "recorded_hours": ("Учтённые часы", Unit.HOUR),
+        "recorded_productivity": ("Выработка по учтённым часам", Unit.ITEMS_PER_HOUR),
+        "recorded_labor": ("Оценка оплаты по учтённым часам", Unit.MONEY),
+        "recorded_labor_per_item": (
+            "Оплата на штуку по учтённым часам",
+            Unit.MONEY_PER_ITEM,
+        ),
         "productivity": ("Производительность", Unit.ITEMS_PER_HOUR),
         "estimated_labor": ("Оценка прямой оплаты труда", Unit.MONEY),
         "labor_per_item": ("Оценка труда на единицу", Unit.MONEY_PER_ITEM),

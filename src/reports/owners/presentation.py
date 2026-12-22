@@ -1,7 +1,7 @@
 """Общие подписи экрана и письма с отчётом руководителя."""
 
 from src.reports.formatting import exact_label
-from src.reports.owners.constants import ChannelId
+from src.reports.owners.constants import COST_LIMITATIONS, ChannelId
 from src.reports.owners.models import MetricChange, ReportMetric
 
 REPORT_QUERY_KEY = "owner_report"
@@ -44,6 +44,7 @@ def change_label(change: MetricChange | None) -> str:
 def limitation_label(reason: str, *, fallback: str | None = None) -> str:
     """Расшифровать код ограничения или сохранить исходное описание."""
     return {
+        **COST_LIMITATIONS,
         "selected_demo_channels_only; not verified company coverage": (
             "Итог включает только выбранные демонстрационные каналы. "
             "Охват выручки компании требует проверки"

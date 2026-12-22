@@ -20,6 +20,7 @@ from src.reports.owners.constants import (
     SectionId,
 )
 from src.reports.owners.models import (
+    ChannelCostAudit,
     ChannelEconomicsPayload,
     ChannelRow,
     CommercialChannelsPayload,
@@ -40,7 +41,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 
-HYBRID_VERSION = "owners-weekly-sources-v4"
+HYBRID_VERSION = "owners-weekly-sources-v6"
 CHECK_COVERAGE = (
     "Нет подтверждённого общего покрытия и защиты от пересечения продаж каналов"
 )
@@ -49,7 +50,14 @@ NO_COMMERCIAL_PROFILE = (
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
 )
 NO_PRODUCTION_PROFILE = "Часы и труд берутся из производственного табеля."
-NO_FINANCE = "Заказы, доставки и начисления площадок имеют разные базы. Прибыль и себестоимость требуют отдельных источников."
+NO_FINANCE = "Маржа рассчитана при полном покрытии рабочей выручки. У площадок заказы, реализация и начисления учитываются отдельно."
+HYBRID_PRODUCTION_METRICS = (
+    *PRODUCTION_METRICS,
+    "recorded_hours",
+    "recorded_productivity",
+    "recorded_labor",
+    "recorded_labor_per_item",
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,7 @@ class WeeklyObservation:
     value: Decimal | int
     source: SourceRef
     dimension: DimensionRef | None = None
+    related_sources: tuple[SourceRef, ...] = ()
 
 
 def build_hybrid_report(
@@ -72,6 +81,7 @@ def build_hybrid_report(
     observations: tuple[WeeklyObservation, ...],
     revision: int = 1,
     parent_id: str | None = None,
+    cost_audit: tuple[ChannelCostAudit, ...] = (),
 ) -> OwnerReport:
     """Представить исходные показатели и однородные сравнения без суммирования каналов."""
     available = {}
@@ -81,7 +91,10 @@ def build_hybrid_report(
     expenses = []
     current_period = context.periods.current
     for row in observations:
-        if row.source.period is None or row.source.data_status != "complete":
+        if row.source.period is None or any(
+            source.data_status != "complete"
+            for source in (row.source, *row.related_sources)
+        ):
             raise ValueError("Показатель требует источника за известный период")
         dim = row.dimension.id if row.dimension else None
         key = (row.channel, row.metric, row.source.period.start, dim)
@@ -150,7 +163,13 @@ def build_hybrid_report(
             else HYBRID_VERSION,
             data_status="complete" if found else "unavailable",
             reason=None if found else reason,
-            source_refs=(found.source.id,) if found else refs,
+            source_refs=tuple(
+                dict.fromkeys(
+                    source.id for source in (found.source, *found.related_sources)
+                )
+            )
+            if found
+            else refs,
         )
 
     def series(
@@ -175,11 +194,19 @@ def build_hybrid_report(
             values[f"{role}_change"] = compare(current, historical)
         return MetricSeries(current=current, **values)
 
+    cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
+
     def channels(section, scope, metrics):
         return tuple(
             ChannelRow(
                 channel=channel,
-                series=tuple(series(section, key, channel) for key in metrics),
+                series=tuple(
+                    series(section, key, channel, reason=cost_reasons[channel])
+                    if channel in cost_reasons
+                    and key in {"cost", "gross_margin", "margin_percent"}
+                    else series(section, key, channel)
+                    for key in metrics
+                ),
             )
             for channel in ChannelId
             if channel in scope
@@ -223,9 +250,12 @@ def build_hybrid_report(
         section(
             SectionId.CHANNEL_ECONOMICS,
             ChannelEconomicsPayload(
+                cost_audit=cost_audit,
                 rows=channels(
-                    SectionId.CHANNEL_ECONOMICS, tuple(ChannelId), ECONOMIC_METRICS
-                )
+                    SectionId.CHANNEL_ECONOMICS,
+                    tuple(ChannelId),
+                    (*ECONOMIC_METRICS, "cost_covered_rows", "cost_revenue_coverage"),
+                ),
             ),
             NO_FINANCE,
         ),
@@ -302,7 +332,10 @@ def build_hybrid_report(
                         "production",
                         reason=NO_PRODUCTION_PROFILE,
                     )
-                    for key in ("production_order_assemblies", *PRODUCTION_METRICS)
+                    for key in (
+                        "production_order_assemblies",
+                        *HYBRID_PRODUCTION_METRICS,
+                    )
                 ),
                 areas=tuple(
                     EntityRow(
@@ -315,7 +348,7 @@ def build_hybrid_report(
                                 area,
                                 NO_PRODUCTION_PROFILE,
                             )
-                            for key in PRODUCTION_METRICS
+                            for key in HYBRID_PRODUCTION_METRICS
                         ),
                     )
                     for area in areas.values()

@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -46,12 +46,21 @@ from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.onec_odata import ODataWeekReports, odata_report_scope_key
 from src.reports.owners.blueprint import build_periods
-from src.reports.owners.constants import MAX_ROWS, METRIC_SPECS, TIMEZONE, ChannelId
+from src.reports.owners.calculations import rounded
+from src.reports.owners.constants import (
+    COST_LIMITATIONS,
+    COST_REVENUE_MISMATCH,
+    MAX_ROWS,
+    METRIC_SPECS,
+    TIMEZONE,
+    ChannelId,
+)
 from src.reports.owners.hybrid_sections import (
     HYBRID_VERSION,
     WeeklyObservation,
     build_hybrid_report,
 )
+from src.reports.owners.live_costing import calculate_costs
 from src.reports.owners.models import (
     DimensionRef,
     OwnerReportRequest,
@@ -62,6 +71,16 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.policies import ReportPolicy
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
+from src.reports.owners.workbooks import (
+    COST_VERSION,
+    LABOR_RATE_VERSION,
+    MONTH_REFERENCE_RATES,
+    TAB_VERSION,
+    CostProfile,
+    WeeklyWorkbookFiles,
+    read_cost_book,
+    read_labor_hours,
+)
 
 
 def hybrid_archive(path: Path, owner_id: str) -> OwnerReportStore:
@@ -86,9 +105,11 @@ class HybridWeekService:
         onec: ODataSettings,
         wb: WBSettings,
         marketplace: MarketplaceSettings,
+        workbooks: WeeklyWorkbookFiles | None = None,
     ):
         self.retail, self.store = retail, store
         self.onec, self.wb, self.marketplace = onec, wb, marketplace
+        self.workbooks = workbooks
 
     def _context(
         self,
@@ -204,13 +225,41 @@ class HybridWeekService:
                 ChannelId.GOLDEN_APPLE,
             )
         )
+        workbooks = ()
+        if self.workbooks:
+            inputs = self.workbooks
+            calculator_scope = hashlib.sha256(
+                f"{inputs.calculator.digest}/{inputs.sku_profile.digest}".encode()
+            ).hexdigest()
+            workbooks = (
+                SourceBinding(
+                    key="production-timesheet",
+                    provider=TAB_VERSION,
+                    scope_id=inputs.timesheet.digest or "unavailable",
+                    mode="live",
+                    domain="production",
+                ),
+                SourceBinding(
+                    key="production-labor-rate",
+                    provider=LABOR_RATE_VERSION,
+                    scope_id=LABOR_RATE_VERSION,
+                    mode="live",
+                    domain="production",
+                ),
+                SourceBinding(
+                    key="owner-calculator",
+                    provider=COST_VERSION,
+                    scope_id=calculator_scope,
+                    mode="live",
+                ),
+            )
         return ReportContext(
             owner_id=self.retail.owner_id,
             request=request,
             periods=periods,
             mode="hybrid",
             methodology_version=HYBRID_VERSION,
-            bindings=bindings + commercial + financial,
+            bindings=bindings + commercial + financial + workbooks,
             timeout_seconds=500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
@@ -290,8 +339,14 @@ class HybridWeekService:
                 shipments,
                 ozon_finance,
                 production,
-                products,
+                products[:2],
             )
+            cost_audit = ()
+            if self.workbooks is not None:
+                labor = self._labor(context, production[1])
+                costing = self._costing(context, products, retail[1] + shipments[1])
+                parts = (*parts, labor, costing[:2])
+                cost_audit = costing[2]
             report = build_hybrid_report(
                 context,
                 report_id=claim.run.id,
@@ -300,6 +355,7 @@ class HybridWeekService:
                 parent_id=claim.run.parent_id,
                 sources=tuple(source for sources, _ in parts for source in sources),
                 observations=tuple(row for _, rows in parts for row in rows),
+                cost_audit=cost_audit,
             )
             await self.store.finish(claim.run, report)
         except asyncio.CancelledError:
@@ -357,12 +413,210 @@ class HybridWeekService:
                             ),
                         )
                     )
-                return [source], rows
-        return [
-            self._source(
-                context, key, period, note=(f"Товарные строки недоступны: {issue}.",)
+                return [source], rows, result.sales
+        return (
+            [
+                self._source(
+                    context,
+                    key,
+                    period,
+                    note=(f"Товарные строки недоступны: {issue}.",),
+                )
+            ],
+            [],
+            (),
+        )
+
+    def _labor(self, context, production):
+        periods = context.periods
+        file = self.workbooks.timesheet
+        results, rows = [], []
+        try:
+            sheets = read_labor_hours(file, (periods.current, periods.previous))
+        except ValueError as exc:
+            return [
+                self._source(
+                    context, "production-timesheet", periods.current, note=(str(exc),)
+                )
+            ], []
+        output = {
+            row.dimension.id: row
+            for row in production
+            if row.metric == "output_units" and row.dimension
+        }
+        for period in (periods.current, periods.previous):
+            tab = sheets[period.start]
+            source = self._source(
+                context,
+                "production-timesheet",
+                period,
+                snapshot_id=file.digest if len(tab.missing_days) < 7 else None,
+                version=TAB_VERSION,
+                note=(
+                    f"Отмеченных дней без данных: {len(tab.missing_days)}. Неясных отметок по участкам: {sum(tab.uncertain.values())}. Часов без распределения: {tab.unallocated_hours:f} ({tab.unallocated_entries} отметок). Только итог по участкам.",
+                ),
             )
-        ], []
+            results.append(source)
+            if not source.snapshot_id:
+                continue
+            rate_source = None
+            if date(2026, 11, 23) <= period.start and period.end <= date(2026, 12, 6):
+                rate_source = self._source(
+                    context,
+                    "production-labor-rate",
+                    period,
+                    snapshot_id=LABOR_RATE_VERSION,
+                    version=LABOR_RATE_VERSION,
+                    note=(
+                        "Ноябрьские ставки участков из методики, стр. 6. Оценка прямой оплаты без налогов, взносов и надбавок.",
+                    ),
+                )
+                results.append(rate_source)
+            totals = [
+                (area, hours, hours * MONTH_REFERENCE_RATES[area], tab.complete(area))
+                for area, hours in tab.hours.items()
+            ]
+            totals.append(
+                (
+                    None,
+                    sum(hours for _, hours, _, _ in totals),
+                    sum(pay for _, _, pay, _ in totals),
+                    all(complete for _, _, _, complete in totals),
+                )
+            )
+            for area, hours, total_pay, complete in totals:
+                dimension = (
+                    DimensionRef(kind="area", id=area, label=AREAS[area])
+                    if area is not None
+                    else None
+                )
+                prefix = "" if complete else "recorded_"
+                rows.append(
+                    WeeklyObservation(
+                        "production", prefix + "hours", hours, source, dimension
+                    )
+                )
+                # Для предыдущего периода вывод выпуска и ссылки доступны только из снимка 1С того периода.
+                actual = None
+                if period == periods.current:
+                    actual = (
+                        output.get(area)
+                        if area is not None
+                        else next(
+                            (
+                                row
+                                for row in production
+                                if row.metric == "output_units"
+                                and row.dimension is None
+                            ),
+                            None,
+                        )
+                    )
+                if actual and hours:
+                    rows.append(
+                        WeeklyObservation(
+                            "production",
+                            prefix + "productivity",
+                            rounded(actual.value / hours),
+                            source,
+                            dimension,
+                            (actual.source,),
+                        )
+                    )
+                if rate_source:
+                    payroll = rounded(total_pay)
+                    metric = "estimated_labor" if not prefix else "recorded_labor"
+                    rows.append(
+                        WeeklyObservation(
+                            "production",
+                            metric,
+                            payroll,
+                            source,
+                            dimension,
+                            (rate_source,),
+                        )
+                    )
+                    if actual and actual.value > 0:
+                        rows.append(
+                            WeeklyObservation(
+                                "production",
+                                prefix + "labor_per_item",
+                                rounded(payroll / actual.value),
+                                source,
+                                dimension,
+                                (rate_source, actual.source),
+                            )
+                        )
+        return results, rows
+
+    def _costing(self, context, products, observed):
+        period, key = context.periods.current, "owner-calculator"
+        file = self.workbooks.calculator
+        profile_file = self.workbooks.sku_profile
+        try:
+            book = read_cost_book(file)
+            if profile_file.body is None:
+                raise ValueError("Локальная карта SKU и карточек не настроена")
+            profile = CostProfile.model_validate_json(profile_file.body)
+            revenues = {
+                row.channel: row
+                for row in observed
+                if row.metric == "revenue"
+                and row.dimension is None
+                and row.source.period
+                and row.source.period.start == period.start
+            }
+            values = calculate_costs(
+                products[2],
+                {channel: row.value for channel, row in revenues.items()},
+                book,
+                profile,
+                period,
+            )
+            if not values:
+                raise ValueError("Нет товарных строк 1С для оценки себестоимости")
+        except ValueError as exc:
+            note = (
+                str(exc)
+                if type(exc) is ValueError
+                else "Локальная карта SKU и карточек имеет неверный формат"
+            )
+            return [self._source(context, key, period, note=(note[:500],))], [], ()
+        notes = [
+            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through}). Суммы площадок за ноябрь не используются в недельном расчёте."
+        ]
+        notes.extend(
+            f"{channel}: {COST_LIMITATIONS[result.reason]}; неоценённых SKU: {result.missing_count}."
+            for channel, result in values.items()
+            if result.reason
+        )
+        ref = self._source(
+            context,
+            key,
+            period,
+            snapshot_id=context.bindings[-1].scope_id,
+            version=COST_VERSION,
+            note=tuple(notes),
+        )
+        product_ref = products[0][0]
+        rows = []
+        for channel, result in values.items():
+            if result.reason == COST_REVENUE_MISMATCH:
+                continue
+            parts = (product_ref, revenues[channel].source)
+            metrics = {
+                "cost_covered_rows": result.direct_cost,
+                "cost_revenue_coverage": result.coverage,
+                "cost": result.net_cost,
+                "gross_margin": result.gross_margin,
+                "margin_percent": result.margin_percent,
+            }
+            rows.extend(
+                WeeklyObservation(channel, key, val, ref, related_sources=parts)
+                for key, val in metrics.items()
+                if val is not None
+            )
+        return [ref], rows, tuple(result.audit for result in values.values())
 
     async def _production(self, context, profile, profile_issue):
         period, key = context.periods.current, "onec-assemblies"

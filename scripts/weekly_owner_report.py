@@ -15,6 +15,7 @@ from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.storage.sqlite import SQLiteDatabase
 
 
@@ -32,6 +33,7 @@ async def _run(args, app):
         onec=ODataSettings(),
         wb=WBSettings(),
         marketplace=MarketplaceSettings(),
+        workbooks=WeeklyWorkbookFiles.from_settings(app),
     )
     if args.action == "refresh":
         parent = await store.get(args.id)

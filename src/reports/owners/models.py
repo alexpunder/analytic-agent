@@ -392,13 +392,31 @@ class SummaryPayload(MetricGroup):
     )
 
 
+class CostGap(Contract):
+    sku: ID
+    label: Text
+    revenue: Exact
+
+
+class ChannelCostAudit(Contract):
+    channel: ChannelId
+    known_revenue: Exact
+    uncovered_count: StrictInt = Field(ge=0)
+    gaps: tuple[CostGap, ...] = Field(default=(), max_length=15)
+    reason: Text | None = None
+
+
 class ChannelEconomicsPayload(Contract):
     kind: Literal["channel_economics"] = "channel_economics"
     rows: tuple[ChannelRow, ...] = Field(default=(), max_length=len(ChannelId))
+    cost_audit: tuple[ChannelCostAudit, ...] = Field(
+        default=(), max_length=len(ChannelId)
+    )
 
     @model_validator(mode="after")
     def unique_rows(self):
         require_unique([r.channel for r in self.rows], "channels")
+        require_unique([r.channel for r in self.cost_audit], "cost_audit")
         return self
 
 
