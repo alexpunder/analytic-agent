@@ -11,7 +11,13 @@ import httpx2
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import AgentRunError, OutputTokenLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -38,6 +44,7 @@ from src.analytics.wb_grounding import (
 )
 from src.integrations.onec.odata import LIVE_ODATA_TOOLS
 from src.memory.context import recent_turns
+from src.reports.demand_forecast import PLAN_TOOL_NAME as PRODUCTION_PLAN_TOOL
 from src.reports.demand_forecast import POLICY as FORECAST_POLICY
 from src.reports.demand_forecast import (
     TOOL_NAME as FORECAST_TOOL,
@@ -59,6 +66,8 @@ from src.reports.owners.grounding import (
     owner_answer,
     owner_parts,
 )
+from src.reports.production_plan import is_plan_request
+from src.tools.production_plan import verified_plan_reply
 
 
 @dataclass
@@ -134,6 +143,42 @@ async def stream_reply(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
     forecast_available = FORECAST_TOOL in runtime.tools.names
+    plan_available = PRODUCTION_PLAN_TOOL in runtime.tools.names
+    last_response = next(
+        (
+            message
+            for message in reversed(history)
+            if isinstance(message, ModelResponse)
+        ),
+        None,
+    )
+    last_plan = (
+        (last_response.metadata or {}).get("production_plan_id")
+        if last_response
+        else None
+    )
+    if plan_available and (is_plan_request(prompt) or last_plan):
+        result = await verified_plan_reply(runtime.tools, prompt, last_plan)
+        policy = "production-plan-evidence-v1"
+        metadata = {
+            "production_plan_id": result.plan_id,
+            "production_plan_policy": policy,
+        }
+        history.extend(
+            (
+                ModelRequest(parts=[UserPromptPart(prompt)]),
+                ModelResponse(parts=[TextPart(result.text)], metadata=metadata),
+            )
+        )
+        if status is not None:
+            status.finish_reason = "stop"
+            status.grounding_policy = policy
+            status.grounding_status = (
+                "source_based" if result.fact_count else "abstained"
+            )
+            status.fact_count = result.fact_count
+        yield result.text
+        return
     private_discussion = report_id is not None or any(
         part.tool_name == DISCUSSION_TOOL for part in owner_parts(history)
     )
@@ -141,6 +186,7 @@ async def stream_reply(
         private_discussion
         or private_onec
         or forecast_available
+        or plan_available
         or bool(forecast_parts(history))
     )
     if private_data and urlsplit(settings.api_url).hostname not in {
@@ -179,8 +225,8 @@ async def stream_reply(
         requested_onec = is_onec_request(prompt)
         prior_forecast = bool(forecast_parts(context))
         requested_forecast = (
-            forecast_available or prior_forecast
-        ) and is_forecast_request(prompt)
+            (forecast_available or prior_forecast) and is_forecast_request(prompt)
+        ) or (plan_available and is_plan_request(prompt))
         owner_scope = (
             report_id is not None
             or is_owner_request(prompt)

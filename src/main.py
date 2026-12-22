@@ -20,6 +20,8 @@ from src.ui.onec_reports import open_odata_report, render_onec_reports
 from src.ui.owner_reports import PAGE as OWNER_PAGE
 from src.ui.owner_reports import QUERY_KEY as OWNER_QUERY_KEY
 from src.ui.owner_reports import open_owner_report, render_owner_reports
+from src.ui.production_plan import PAGE as PRODUCTION_PLAN_PAGE
+from src.ui.production_plan import render_production_plan
 from src.ui.reports import render_wb_reports
 from src.ui.tasks import render_task_cards
 
@@ -60,7 +62,14 @@ def main() -> None:
         st.session_state["app_section"] = OWNER_PAGE
     page = st.sidebar.radio(
         "Раздел",
-        ["Чат", OWNER_PAGE, "Отчёты WB", "Отчёты 1С", FORECAST_PAGE],
+        [
+            "Чат",
+            OWNER_PAGE,
+            "Отчёты WB",
+            "Отчёты 1С",
+            FORECAST_PAGE,
+            PRODUCTION_PLAN_PAGE,
+        ],
         key="app_section",
     )
     if page == OWNER_PAGE:
@@ -73,6 +82,9 @@ def main() -> None:
         return
     if page == "Отчёты WB":
         render_wb_reports(runtime.settings.owner_id)
+        return
+    if page == PRODUCTION_PLAN_PAGE:
+        render_production_plan(runtime.settings)
         return
     if page == FORECAST_PAGE:
         path = runtime.settings.demand_forecast_path

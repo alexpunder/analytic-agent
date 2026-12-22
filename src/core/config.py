@@ -23,6 +23,9 @@ class AppSettings(BaseSettings):
     owner_reports_enabled: bool = False
     owner_reports_db_path: Path = PROJECT_ROOT / "data" / "owners.sqlite3"
     demand_forecast_path: Path | None = None
+    production_planning_enabled: bool = False
+    production_profile_path: Path | None = None
+    production_plan_db_path: Path = PROJECT_ROOT / "data" / "production-plans.sqlite3"
 
     def resolve_path(self, path: Path) -> Path:
         return path if path.is_absolute() else PROJECT_ROOT / path
