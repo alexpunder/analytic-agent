@@ -2,16 +2,18 @@
 
 import hashlib
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
+from src.analytics.wb_weekly import MOSCOW
 from src.reports.owners.base import ID, Contract, Date, Exact, require_unique
 
 WEEK = timedelta(days=7)
 HISTORY_VERSION = "demand-history-v1"
+ONEC_HISTORY_REVISION_PREFIX = "onec-odata-retail-"
 Quantity = Annotated[Exact, Field(ge=0)]
 
 
@@ -39,6 +41,7 @@ class DemandWeekIssue(Contract):
 
 class DemandHistoryInput(Contract):
     source_revision: ID
+    captured_at: AwareDatetime | None = None
     mode: Literal["synthetic", "observed"]
     channel: ID
     skus: Annotated[tuple[ID, ...], Field(min_length=1)]
@@ -84,7 +87,31 @@ class DemandHistoryInput(Contract):
             raise ValueError(
                 "Сбой вне диапазона или неделя со сбоем объявлена покрытой"
             )
+        captured_at = self.capture_time()
+        if self.mode == "observed" and captured_at is not None:
+            captured_day = captured_at.astimezone(MOSCOW).date()
+            if any(row.day > captured_day for row in self.movements) or any(
+                captured_day - item.week_start < WEEK for item in self.complete_weeks
+            ):
+                raise ValueError("Наблюдения не могли быть доступны к моменту сбора")
         return self
+
+    def capture_time(self) -> datetime | None:
+        """Прочитать время сбора, включая снимки раннего сборщика 1С."""
+        if self.captured_at is not None:
+            return self.captured_at
+        if self.mode == "observed" and self.source_revision.startswith(
+            ONEC_HISTORY_REVISION_PREFIX
+        ):
+            try:
+                stamp = datetime.fromisoformat(
+                    self.source_revision.removeprefix(ONEC_HISTORY_REVISION_PREFIX)
+                )
+            except ValueError:
+                return None
+            if stamp.utcoffset() is not None:
+                return stamp
+        return None
 
 
 class DemandWeek(Contract):
@@ -93,6 +120,11 @@ class DemandWeek(Contract):
     sold_units: Decimal | None
     returned_units: Decimal | None
     net_units: Decimal | None
+
+
+class DemandCutoff(Contract):
+    decision_at: AwareDatetime
+    availability: Literal["snapshot", "retrospective", "synthetic"]
 
 
 class DemandHistory(Contract):
@@ -105,6 +137,8 @@ class DemandHistory(Contract):
     end_exclusive: Date
     weeks: tuple[DemandWeek, ...]
     week_issues: tuple[DemandWeekIssue, ...] = ()
+    captured_at: AwareDatetime | None = None
+    cutoff: DemandCutoff | None = None
 
 
 def build_demand_history(data: DemandHistoryInput) -> DemandHistory:
@@ -163,19 +197,40 @@ def build_demand_history(data: DemandHistoryInput) -> DemandHistory:
         end_exclusive=data.end_exclusive,
         weeks=tuple(weeks),
         week_issues=canonical.week_issues,
+        captured_at=data.capture_time(),
     )
 
 
-def build_demand_history_as_of(data: DemandHistoryInput, cutoff: date) -> DemandHistory:
+def build_demand_history_as_of(
+    data: DemandHistoryInput, cutoff: date | datetime, *, require_snapshot: bool = False
+) -> DemandHistory:
     """Использовать только недели, целиком завершившиеся к дате решения."""
-    end = min(data.end_exclusive, cutoff - timedelta(days=cutoff.weekday()))
+    if isinstance(cutoff, datetime):
+        if cutoff.utcoffset() is None:
+            raise ValueError("Момент решения должен содержать часовой пояс")
+        decision_at = cutoff.astimezone(MOSCOW)
+    else:
+        decision_at = datetime.combine(cutoff, time.min, tzinfo=MOSCOW)
+    captured_at = data.capture_time()
+    if data.mode == "synthetic":
+        availability = "synthetic"
+    elif captured_at is not None and captured_at <= decision_at:
+        availability = "snapshot"
+    else:
+        availability = "retrospective"
+    if require_snapshot and availability != "snapshot":
+        raise ValueError(
+            "Нет рабочего снимка с подтверждённым временем сбора к моменту решения"
+        )
+    cutoff_day = decision_at.date()
+    end = min(data.end_exclusive, cutoff_day - timedelta(days=cutoff_day.weekday()))
     if end <= data.start:
         raise ValueError("К дате решения в наборе нет закрытых недель")
     coverage = tuple(week for week in data.complete_weeks if week.week_start < end)
     skus = {week.sku for week in coverage}
     if not skus:
         raise ValueError("К дате решения в наборе нет покрытых недель по SKU")
-    return build_demand_history(
+    history = build_demand_history(
         data.model_copy(
             update={
                 "skus": tuple(sorted(skus)),
@@ -189,4 +244,9 @@ def build_demand_history_as_of(data: DemandHistoryInput, cutoff: date) -> Demand
                 ),
             }
         )
+    )
+    return history.model_copy(
+        update={
+            "cutoff": DemandCutoff(decision_at=decision_at, availability=availability)
+        }
     )

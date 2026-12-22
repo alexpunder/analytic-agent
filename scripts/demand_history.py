@@ -2,7 +2,7 @@
 
 import argparse
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -14,14 +14,27 @@ from src.analytics.demand_history import (
 )
 
 
+def parse_cutoff(value: str) -> date | datetime:
+    if len(value) == 10:
+        return date.fromisoformat(value)
+    return datetime.fromisoformat(value)
+
+
 def main() -> int:
     """Прочитать локальный вход и вывести версию ряда в JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Нормализованный локальный JSON")
     parser.add_argument(
-        "--as-of", type=date.fromisoformat, help="Дата исторического решения"
+        "--as-of", type=parse_cutoff, help="Дата или момент решения с часовым поясом"
+    )
+    parser.add_argument(
+        "--require-snapshot",
+        action="store_true",
+        help="Требовать, чтобы снимок уже был собран к моменту решения",
     )
     args = parser.parse_args()
+    if args.require_snapshot and args.as_of is None:
+        parser.error("--require-snapshot требует --as-of")
     try:
         data = DemandHistoryInput.model_validate_json(args.input.read_bytes())
     except OSError:
@@ -36,7 +49,9 @@ def main() -> int:
         return 2
     try:
         history = (
-            build_demand_history_as_of(data, args.as_of)
+            build_demand_history_as_of(
+                data, args.as_of, require_snapshot=args.require_snapshot
+            )
             if args.as_of is not None
             else build_demand_history(data)
         )

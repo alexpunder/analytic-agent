@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -102,6 +102,40 @@ def test_as_of_excludes_unfinished_week_and_future_movements():
         build_demand_history_as_of(DemandHistoryInput.model_validate(payload), cutoff)
         == history
     )
+
+
+def test_late_observed_snapshot_is_only_retrospective():
+    payload = history_input()
+    payload.update(mode="observed", captured_at="2026-01-20T12:00:00+03:00")
+    data = DemandHistoryInput.model_validate(payload)
+    history = build_demand_history_as_of(data, date(2026, 1, 15))
+
+    assert history.cutoff.availability == "retrospective"
+    with pytest.raises(ValueError, match="подтверждённым временем сбора"):
+        build_demand_history_as_of(data, date(2026, 1, 15), require_snapshot=True)
+
+
+def test_strict_cutoff_can_use_existing_onec_snapshot_after_it_was_captured():
+    payload = history_input()
+    payload.update(
+        mode="observed",
+        source_revision="onec-odata-retail-2026-01-20T09:00:00+00:00",
+    )
+    data = DemandHistoryInput.model_validate(payload)
+    decision_at = datetime.fromisoformat("2026-01-20T12:00:00+03:00")
+    history = build_demand_history_as_of(data, decision_at, require_snapshot=True)
+
+    assert history.cutoff.availability == "snapshot"
+    assert history.cutoff.decision_at == decision_at
+    assert history.end_exclusive == date(2026, 1, 19)
+    assert history.captured_at == decision_at
+
+
+def test_capture_cannot_certify_later_closed_weeks():
+    payload = history_input()
+    payload.update(mode="observed", captured_at="2026-01-16T12:00:00+03:00")
+    with pytest.raises(ValidationError, match="моменту сбора"):
+        DemandHistoryInput.model_validate(payload)
 
 
 @pytest.mark.parametrize(

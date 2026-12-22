@@ -12,6 +12,7 @@ import httpx
 from pydantic import Field, StrictBool, ValidationError
 
 from src.analytics.demand_history import (
+    ONEC_HISTORY_REVISION_PREFIX,
     DemandCoverage,
     DemandHistoryInput,
     DemandMovement,
@@ -256,8 +257,10 @@ async def read_odata_demand_history(
         raise ODataIssue("invalid_demand_rows") from None
     if not seen_skus:
         raise ODataIssue("demand_no_retail_movements")
+    captured_at = datetime.now(UTC)
     return DemandHistoryInput(
-        source_revision=f"onec-odata-retail-{datetime.now(UTC).isoformat()}",
+        source_revision=f"{ONEC_HISTORY_REVISION_PREFIX}{captured_at.isoformat()}",
+        captured_at=captured_at,
         mode="observed",
         channel="retail",
         skus=tuple(sorted(seen_skus)),
