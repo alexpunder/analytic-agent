@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -27,6 +27,7 @@ from src.integrations.marketplaces.yandex_realization import (
     collect_yandex_realization,
 )
 from src.integrations.onec.odata import ODataIssue, ODataSettings
+from src.integrations.onec.odata_planning import PlanningProfile, read_physical_stock
 from src.integrations.onec.odata_production import (
     AREAS,
     ASSEMBLIES_VERSION,
@@ -106,16 +107,19 @@ class HybridWeekService:
         wb: WBSettings,
         marketplace: MarketplaceSettings,
         workbooks: WeeklyWorkbookFiles | None = None,
+        inventory_profile_path: Path | None = None,
     ):
         self.retail, self.store = retail, store
         self.onec, self.wb, self.marketplace = onec, wb, marketplace
         self.workbooks = workbooks
+        self.inventory_profile_path = inventory_profile_path
 
     def _context(
         self,
         request: OwnerReportRequest,
         profile_id: str | None,
         production_id: str | None = None,
+        inventory_id: str | None = None,
     ) -> ReportContext:
         try:
             retail_scope = odata_report_scope_key(self.onec)
@@ -259,7 +263,18 @@ class HybridWeekService:
             periods=periods,
             mode="hybrid",
             methodology_version=HYBRID_VERSION,
-            bindings=bindings + commercial + financial + workbooks,
+            bindings=bindings
+            + commercial
+            + financial
+            + (
+                SourceBinding(
+                    key="onec-inventory",
+                    provider="onec-physical-stock-v1",
+                    scope_id=inventory_id or "unconfigured",
+                    mode="live",
+                ),
+            )
+            + workbooks,
             timeout_seconds=500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
@@ -300,7 +315,20 @@ class HybridWeekService:
             if production_profile
             else None
         )
-        context = self._context(request, profile_id, production_id)
+        inventory_profile = None
+        if self.inventory_profile_path is not None:
+            try:
+                inventory_profile = PlanningProfile.model_validate_json(
+                    self.inventory_profile_path.read_bytes()
+                )
+            except (OSError, ValueError):
+                pass
+        inventory_id = (
+            hashlib.sha256(inventory_profile.model_dump_json().encode()).hexdigest()
+            if inventory_profile
+            else None
+        )
+        context = self._context(request, profile_id, production_id, inventory_id)
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
@@ -321,6 +349,7 @@ class HybridWeekService:
                 ozon_finance,
                 production,
                 products,
+                inventory,
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
                 self._wb(context),
@@ -330,6 +359,7 @@ class HybridWeekService:
                 self._finance(context, ChannelId.OZON),
                 self._production(context, production_profile, production_issue),
                 self._products(context, profile),
+                self._inventory(context, inventory_profile),
             )
             parts = (
                 retail,
@@ -340,6 +370,7 @@ class HybridWeekService:
                 ozon_finance,
                 production,
                 products[:2],
+                inventory,
             )
             cost_audit = ()
             if self.workbooks is not None:
@@ -367,6 +398,57 @@ class HybridWeekService:
         if status is None:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
+
+    async def _inventory(self, context, profile):
+        period, key = context.periods.current, "onec-inventory"
+        issue = "Укажите проверенный профиль товаров, организаций и складов"
+        if profile is not None and self.onec.pilot_week_start == period.start:
+            as_of = period.end + timedelta(days=1)
+            try:
+                async with asyncio.timeout(30):
+                    stock = await read_physical_stock(self.onec, profile, as_of)
+            except (ODataIssue, TimeoutError) as exc:
+                issue = (
+                    exc.code if isinstance(exc, ODataIssue) else "Истекло время чтения"
+                )
+            else:
+                source = self._source(
+                    context,
+                    key,
+                    period,
+                    snapshot_id=stock.digest,
+                    version="onec-physical-stock-v1",
+                    note=(
+                        f"Остаток на {as_of:%d.%m.%Y} 00:00 МСК. "
+                        f"Товаров: {len(stock.items)}, организаций: {len(profile.organizations)}, "
+                        f"склады: {len(profile.warehouses) or 'все в контуре'}. "
+                        "Единица: шт. Резервы не вычитались.",
+                    ),
+                )
+                rows = [
+                    WeeklyObservation(
+                        "inventory",
+                        "physical_stock",
+                        item.units,
+                        source,
+                        DimensionRef(
+                            kind="product", id=str(item.item), label=item.label
+                        ),
+                    )
+                    for item in stock.items
+                ]
+                rows.append(
+                    WeeklyObservation(
+                        "inventory",
+                        "physical_stock",
+                        sum((item.units for item in stock.items), Decimal(0)),
+                        source,
+                    )
+                )
+                return [source], rows
+        elif profile is not None:
+            issue = "Период для сбора остатков не разрешён"
+        return [self._source(context, key, period, note=(issue,))], []
 
     async def _products(self, context, profile):
         period, key = context.periods.current, "onec-product-lines"
@@ -689,6 +771,7 @@ class HybridWeekService:
         period = context.periods.current
         rules = {rule.domain: rule for rule in profile.rules} if profile else {}
         results, rows = [], []
+        invoice_coverage = []
         for channel in (ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE):
             key = f"onec-{channel}"
             rule = rules.get(channel)
@@ -725,6 +808,8 @@ class HybridWeekService:
                         "revenue_per_client": data.amount_per_buyer,
                         "top5_share": data.top5_share,
                     }
+                    if data.invoice_ids is not None:
+                        invoice_coverage.append((data.invoice_ids, data.amount, source))
                     results.append(source)
                     rows.extend(
                         WeeklyObservation(channel, metric, value, source)
@@ -735,6 +820,19 @@ class HybridWeekService:
             results.append(
                 self._source(
                     context, key, period, note=(f"Накладные не включены: {issue}.",)
+                )
+            )
+        if len(invoice_coverage) == 3 and sum(
+            len(ids) for ids, _, _ in invoice_coverage
+        ) == len(set().union(*(ids for ids, _, _ in invoice_coverage))):
+            origins = tuple(source for _, _, source in invoice_coverage)
+            rows.append(
+                WeeklyObservation(
+                    "shipments",
+                    "onec_shipment_revenue",
+                    sum((amount for _, amount, _ in invoice_coverage), Decimal(0)),
+                    origins[0],
+                    related_sources=origins[1:],
                 )
             )
         return results, rows

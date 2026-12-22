@@ -9,6 +9,7 @@ from src.reports.owners.calculations import rounded
 from src.reports.owners.constants import (
     CALCULATION_PRECISION,
     COST_REVENUE_MISMATCH,
+    MAX_ROWS,
     ChannelId,
 )
 from src.reports.owners.models import ChannelCostAudit, CostGap, WeekPeriod
@@ -158,7 +159,7 @@ def calculate_costs(
                         )
                         for row in sorted(
                             missing, key=lambda gap: (-abs(gap.revenue), gap.item)
-                        )[:15]
+                        )[:MAX_ROWS]
                     ),
                 ),
             )

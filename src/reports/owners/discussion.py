@@ -99,6 +99,8 @@ def _demo_facts(
                 ) + text
             if point.value is None:
                 text += f". {missing_reason(point)}."
+            elif point.definition_id == "physical_stock" and selected.payload.stock_at:
+                text += f" на {selected.payload.stock_at:%d.%m.%Y} 00:00 МСК"
             for change, period in (
                 (series.previous_change, "к прошлой неделе"),
                 (series.year_ago_change, "к прошлому году"),

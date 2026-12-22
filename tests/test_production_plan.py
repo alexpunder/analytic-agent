@@ -387,3 +387,66 @@ async def test_odata_balance_projections_stay_in_selected_scope():
         )
         rows = await reader.balances(STOCK, [PRODUCT.id], WEEK)
     assert rows[0][AMOUNT] == 17
+
+
+@pytest.mark.anyio
+async def test_report_stock_confirms_units_and_zero_for_a_selected_item():
+    from src.integrations.onec.odata import ODataSettings
+    from src.integrations.onec.odata_planning import (
+        CATALOG,
+        CLASSIFIER,
+        odata_report_scope_key,
+        read_physical_stock,
+    )
+
+    org, warehouse, empty_item, unit = (UUID(int=n) for n in (4, 5, 6, 7))
+    settings = ODataSettings(
+        _env_file=None,
+        enabled=True,
+        web_url="https://onec.example.test/base/",
+        username="read",
+        password="fixture",
+    )
+    profile = PlanningProfile(
+        organizations=(org,),
+        warehouses=(warehouse,),
+        demand_items=(PRODUCT.id, empty_item),
+        publication_scope=odata_report_scope_key(settings),
+    )
+
+    def handle(request):
+        assert request.method == "GET" and not request.content
+        route = request.url.path
+        if route.endswith(CATALOG):
+            rows = [
+                {
+                    "Ref_Key": str(item),
+                    "Description": "Товар",
+                    "ЕдиницаИзмерения_Key": str(unit),
+                    "ИспользоватьХарактеристики": False,
+                    "СрокПополнения": 0,
+                }
+                for item in profile.demand_items
+            ]
+        elif route.endswith(CLASSIFIER):
+            rows = [{"Ref_Key": str(unit), "Code": "796", "Description": "шт"}]
+        else:
+            assert f"{STOCK}/Balance(" in route and f"{WEEK}T00:00:00" in route
+            assert f"СтруктурнаяЕдиница_Key eq guid''{warehouse}''" in route
+            row = dict.fromkeys(BALANCES[STOCK], str(UUID(int=0)))
+            row.update(
+                Организация_Key=str(org),
+                СтруктурнаяЕдиница_Key=str(warehouse),
+                Номенклатура_Key=str(PRODUCT.id),
+                КоличествоBalance=17,
+            )
+            rows = [row]
+        return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+
+    stock = await read_physical_stock(
+        settings, profile, WEEK, transport=httpx.MockTransport(handle)
+    )
+    assert {row.item: row.units for row in stock.items} == {
+        PRODUCT.id: 17,
+        empty_item: 0,
+    }

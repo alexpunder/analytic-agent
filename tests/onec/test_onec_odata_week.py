@@ -256,6 +256,18 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
                     buyers=(UUID(OTHER),),
                     operation="ПродажаПокупателю",
                 ),
+                ShipmentRule(
+                    domain="golden_apple",
+                    organization=UUID(KEY),
+                    buyers=(UUID(int=33),),
+                    operation="ПродажаПокупателю",
+                ),
+                ShipmentRule(
+                    domain="wholesale",
+                    organization=UUID(KEY),
+                    excluded_buyers=(UUID(OTHER), UUID(int=33)),
+                    operation="ПродажаПокупателю",
+                ),
             ),
         ).model_dump_json(),
         encoding="utf-8",
@@ -275,14 +287,22 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
             output={"candles": 12, "diffusers": 3, "body": 0},
         )
 
-    async def shipments(*args):
+    duplicate_invoice = False
+
+    async def shipments(config, period, rule):
+        id_ = (
+            1
+            if duplicate_invoice
+            else ("online", "golden_apple", "wholesale").index(rule.domain) + 1
+        )
         return ShipmentTotals(
             content_id="shipment-digest",
-            documents=2,
+            documents=1,
             buyers=1,
             amount=42,
             average_document=21,
             amount_per_buyer=42,
+            invoice_ids=frozenset({UUID(int=id_)}),
         )
 
     async def products(*args):
@@ -321,7 +341,12 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     revenue = retail.payload.series[0].current
     assert revenue.value == Decimal("19.91")
     assert references[revenue.source_refs[0]].snapshot_id == original.report.report_id
-    assert all(row.current.value is None for row in headline.payload.series)
+    headline_values = {
+        row.current.definition_id: row.current for row in headline.payload.series
+    }
+    assert headline_values["revenue"].value is None
+    assert headline_values["onec_shipment_revenue"].value == 126
+    assert len(headline_values["onec_shipment_revenue"].source_refs) == 3
     assert production.payload.series[0].current.value == 2
     assert production.payload.series[1].current.value == 15
     assert production.payload.areas[0].series[0].current.value == 12
@@ -357,9 +382,11 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     service.marketplace = MarketplaceSettings(
         _env_file=None, ozon_mode="live", yandex_mode="live"
     )
+    duplicate_invoice = True
     live_run = await service.create(request)
     assert live_run.status == "ready" and live_run.id != run.id
     partial = await archive.get(live_run.id)
+    assert all(row.current.value is None for row in partial.sections[0].payload.series)
     assert partial.sections[2].payload.series[0].current.value == revenue.value
     live_keys = {"ozon-orders", "ozon-finance", "yandex-orders", "yandex-finance"}
     live_sources = [

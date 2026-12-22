@@ -140,6 +140,8 @@ COST_LIMITATIONS = MappingProxyType(
 METRIC_SPECS = MappingProxyType(
     {
         "revenue": ("Выручка", Unit.MONEY),
+        "onec_shipment_revenue": ("Сумма отгрузок 1С · ИМ, опт и ЗЯ", Unit.MONEY),
+        "physical_stock": ("Физический остаток", Unit.ITEM),
         "cost": ("Себестоимость", Unit.MONEY),
         "gross_margin": ("Валовая маржа", Unit.MONEY),
         "margin_percent": ("Маржинальность", Unit.PERCENT),
