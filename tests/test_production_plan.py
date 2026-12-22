@@ -6,7 +6,13 @@ import httpx
 import pytest
 
 from src.analytics.demand_forecast import DemandForecast, ForecastPoint, ForecastSeries
-from src.analytics.demand_history import DemandCutoff
+from src.analytics.demand_history import (
+    DemandCoverage,
+    DemandCutoff,
+    DemandHistoryInput,
+    DemandMovement,
+)
+from src.analytics.production_evidence import Location, LocationStock
 from src.analytics.production_plan import (
     Adjustment,
     Component,
@@ -18,6 +24,7 @@ from src.analytics.production_plan import (
     Stock,
     build_production_plan,
 )
+from src.analytics.production_uncertainty import evaluate_forecast
 from src.integrations.onec.odata_planning import (
     AMOUNT,
     BALANCES,
@@ -188,9 +195,183 @@ async def test_adjustment_and_approval_preserve_previous_snapshot(tmp_path):
     )
     registry = ToolRegistry()
     register_production_plan_tool(registry, store)
-    [tool] = registry.definitions
+    tool = next(
+        item for item in registry.definitions if item.name == "get_production_plan"
+    )
     result = await tool.function(plan_id=revised.plan.id, sku=MATERIAL.key)
     assert tool.read_only and result.fact_count == 2 and "Сырьё" in result.text
+    assert set(registry.names) == {
+        "get_production_plan",
+        "get_production_plan_line",
+        "get_production_plan_validation",
+    }
+
+
+def test_timing_keeps_friday_delivery_out_of_monday_and_prior_suggestions_out_of_firm_stock():
+    forecast, inputs = scenario()
+    destination = Location(organization=UUID(int=5), warehouse=UUID(int=6))
+    remote = Location(organization=UUID(int=5), warehouse=UUID(int=7))
+    stocks = {
+        **inputs.stock,
+        MATERIAL.key: Stock(
+            physical=8,
+            protected=3,
+            location_coverage=True,
+            locations=(
+                LocationStock(
+                    organization=remote.organization,
+                    warehouse=remote.warehouse,
+                    physical=8,
+                    protected=3,
+                ),
+            ),
+            receipts=(
+                Receipt(
+                    id="friday",
+                    due=WEEK + timedelta(days=4),
+                    quantity=20,
+                    kind="purchase",
+                    location=remote,
+                ),
+            ),
+        ),
+    }
+    plan = build_production_plan(
+        forecast,
+        inputs.model_copy(update={"stock": stocks, "target": destination}),
+        "mean_4",
+    )
+    weeks = [r for r in plan.rows if r.key == MATERIAL.key]
+    assert weeks[0].shortage == 0
+    assert weeks[0].timing.early_gap == 15 and weeks[0].timing.arrivals_later == 20
+    assert weeks[0].timing.target_gap == 20
+    assert weeks[0].timing.state == "late" and weeks[
+        0
+    ].timing.available_on == WEEK + timedelta(days=4)
+    assert weeks[1].timing.firm_opening == 5
+    products = [r for r in plan.rows if r.key == PRODUCT.key]
+    assert products[1].opening == 4 and products[1].timing.firm_opening == -6
+    same_day = stocks[MATERIAL.key].model_copy(
+        update={
+            "receipts": (
+                Receipt(
+                    id="monday", due=WEEK, quantity=20, kind="purchase", location=remote
+                ),
+            )
+        }
+    )
+    monday = build_production_plan(
+        forecast,
+        inputs.model_copy(update={"stock": {**stocks, MATERIAL.key: same_day}}),
+        "mean_4",
+    )
+    material = next(row for row in monday.rows if row.key == MATERIAL.key)
+    assert (
+        material.timing.state == "same_day_unverified"
+        and material.timing.early_gap == 15
+    )
+    assert material.timing.arrivals_by_need == 20 and material.shortage == 0
+
+
+def _validation_history(points):
+    start = WEEK - timedelta(weeks=len(points))
+    weeks = [start + timedelta(weeks=i) for i in range(len(points))]
+    return DemandHistoryInput(
+        source_revision="closed",
+        mode="synthetic",
+        channel="retail",
+        skus=(PRODUCT.key,),
+        start=start,
+        end_exclusive=WEEK,
+        movements=tuple(
+            DemandMovement(
+                row_id=f"row-{i}", sku=PRODUCT.key, day=day, kind="sale", units=units
+            )
+            for i, (units, day) in enumerate(zip(points, weeks, strict=True))
+        ),
+        complete_weeks=tuple(
+            DemandCoverage(sku=PRODUCT.key, week_start=day) for day in weeks
+        ),
+    )
+
+
+def test_uncertainty_uses_earlier_calibration_and_reports_short_or_poor_holdout():
+    forecast, _ = scenario()
+    short = evaluate_forecast(forecast, "mean_4", _validation_history([10] * 12))
+    quiet = evaluate_forecast(forecast, "mean_4", _validation_history([10] * 36))
+    shifted = evaluate_forecast(
+        forecast, "mean_4", _validation_history([10] * 28 + [85] * 8)
+    )
+    assert [r.status for r in short] == ["insufficient_history"] * 2
+    assert all(r.upper is None for r in short)
+    assert quiet[0].status == "evaluated" and quiet[0].covered_weeks == 8
+    assert quiet[0].wilson_lower < Decimal("0.95")
+    assert shifted[0].status == "coverage_below_target"
+    assert (
+        shifted[0].lower == quiet[0].lower and shifted[0].upper == quiet[0].upper == 10
+    )
+
+
+@pytest.mark.anyio
+async def test_observed_plan_requires_reviewer_comment_and_chat_has_no_model_call(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    import src.llm as llm
+
+    forecast, inputs = scenario()
+    store = ProductionPlanStore(
+        SQLiteDatabase(tmp_path / "production.sqlite3"), "owner"
+    )
+    saved = await store.create(
+        forecast.model_copy(update={"mode": "observed"}), inputs, "mean_4"
+    )
+    with pytest.raises(ValueError, match="предупреждениям"):
+        await store.approve(saved.plan.id)
+    confirmed = await store.approve(saved.plan.id, "Срок проверяется отдельно")
+    assert confirmed.review_note == "Срок проверяется отдельно"
+    assert (
+        await store.approve(saved.plan.id, "Перезаписать")
+    ).review_note == confirmed.review_note
+    registry = ToolRegistry()
+    register_production_plan_tool(registry, store)
+    monkeypatch.setattr(llm, "create_runtime", lambda: SimpleNamespace(tools=registry))
+    monkeypatch.setattr(
+        llm,
+        "OpenAIProvider",
+        lambda *a, **k: pytest.fail("Ответ по плану вызывает модель"),
+    )
+    history = []
+    first = "".join(
+        [
+            part
+            async for part in llm.stream_reply(
+                f"Проверь план сырья {saved.plan.id}", history, llm.ChatSettings()
+            )
+        ]
+    )
+    assert "покрытия" in first and saved.plan.id in first
+    followup = "".join(
+        [
+            part
+            async for part in llm.stream_reply(
+                f"Почему {MATERIAL.key} {WEEK}", history, llm.ChatSettings()
+            )
+        ]
+    )
+    assert "Ранний дефицит" in followup and saved.plan.id in followup
+    ambiguous = "".join(
+        [
+            part
+            async for part in llm.stream_reply(
+                f"Почему {MATERIAL.key} {WEEK} {WEEK + timedelta(weeks=1)}",
+                history,
+                llm.ChatSettings(),
+            )
+        ]
+    )
+    assert "одну неделю" in ambiguous
 
 
 @pytest.mark.anyio

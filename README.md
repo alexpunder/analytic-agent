@@ -1135,7 +1135,9 @@ SQLite. Для просмотра и подтверждения уже сохр�
 
 1. В локальном `data/production-profile.json` задайте `organizations` и
    `demand_items` списками UUID организаций и товаров из 1С. Необязательные
-   `warehouses` сужают общий пул остатков. `recipe_ids` задаёт выбор
+   `warehouses` сужают общий пул остатков. `production_location` с полями
+   `organization` и `warehouse` задаёт целевой склад для проверки перемещений.
+   `recipe_ids` задаёт выбор
    спецификаций по ключу `UUID номенклатуры:UUID характеристики`. `lots`
    задаёт `minimum`, `multiple` и `lead_days` по тому же ключу. `publication_scope`
    можно закрепить через `odata_report_scope_key` для конкретной публикации.
@@ -1144,15 +1146,19 @@ SQLite. Для просмотра и подтверждения уже сохр�
    по четырём закрытым неделям и собирает рабочие входы. Для готового прогноза
    этой недели укажите `--forecast`. Сезонный вариант требует готовый прогноз
    с годовой историей, сформированный через `scripts.demand_forecast`.
-3. Проверьте проект, при необходимости скорректируйте спрос и подтвердите
-   выбранную версию. `AGENT_PRODUCTION_PLANNING_ENABLED=true` добавляет
-   `get_production_plan` в локальный чат и MCP.
+3. Проверьте ранний дефицит, складской разрез и обоснование строк. Для проверки
+   P95 передайте историю спроса через `--history` или
+   `AGENT_PRODUCTION_HISTORY_PATH`. Короткий ряд отображается как ограничение.
+   При подтверждении рабочего проекта с предупреждениями укажите решение.
+4. `AGENT_PRODUCTION_PLANNING_ENABLED=true` включает ответы штатного чата по
+   сохранённому плану и инструменты MCP `get_production_plan`,
+   `get_production_plan_line` и `get_production_plan_validation`.
 
 ```powershell
-uv run python -m scripts.production_plan create --weeks 4
+uv run python -m scripts.production_plan create --weeks 4 --history data/production-calibration-history.json
 uv run python -m scripts.production_plan show <ID>
 uv run python -m scripts.production_plan revise <ID> <SKU> <YYYY-MM-DD> 20 "Разовый заказ"
-uv run python -m scripts.production_plan approve <ID>
+uv run python -m scripts.production_plan approve <ID> --note "Сроки и перемещения проверены планировщиком"
 ```
 
 Методика остатков, выбора спецификаций и зачёта поставок описана в

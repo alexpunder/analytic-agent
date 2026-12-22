@@ -11,6 +11,17 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from src.analytics.demand_forecast import DemandForecast, Method
 from src.analytics.demand_history import WEEK
+from src.analytics.production_evidence import (
+    REVIEW_VERSION,
+    ExcludedReceipt,
+    Location,
+    LocationStock,
+    ProductionControl,
+    SourceAudit,
+    TimingReview,
+    review_timing,
+)
+from src.analytics.production_uncertainty import ForecastCheck
 from src.reports.owners.base import ID, Contract, Date, Exact, Text
 
 PLAN_VERSION = "production-plan-v1"
@@ -45,6 +56,8 @@ class Receipt(Contract):
     due: Date
     quantity: Exact = Field(gt=0)
     kind: Literal["production", "purchase"]
+    location: Location | None = None
+    order_id: ID | None = None
 
 
 class Stock(Contract):
@@ -52,11 +65,19 @@ class Stock(Contract):
     protected: Exact = Field(default=ZERO, ge=0)
     receipts: tuple[Receipt, ...] = Field(default=(), max_length=200)
     issues: tuple[Text, ...] = ()
+    locations: tuple[LocationStock, ...] = ()
+    location_coverage: bool = False
+    excluded_receipts: tuple[ExcludedReceipt, ...] = ()
 
     @model_validator(mode="after")
     def unique_receipts(self):
         if len({r.id for r in self.receipts}) != len(self.receipts):
             raise ValueError("Повтор подтверждённого прихода")
+        if self.location_coverage and (
+            sum(s.physical for s in self.locations) != self.physical
+            or sum(s.protected for s in self.locations) != self.protected
+        ):
+            raise ValueError("Складские остатки не сходятся с пулом")
         return self
 
 
@@ -84,6 +105,10 @@ class PlanningInputs(Contract):
     lots: dict[ID, Lot] = Field(default_factory=dict)
     manufactured_skus: tuple[ID, ...] = ()
     issues: tuple[Text, ...] = ()
+    source_audits: tuple[SourceAudit, ...] = ()
+    target: Location | None = None
+    control: ProductionControl | None = None
+    forecast_checks: tuple[ForecastCheck, ...] = ()
 
     @model_validator(mode="after")
     def references(self):
@@ -128,6 +153,9 @@ class PlanRow(Contract):
     expected_end: Exact | None
     requirements: tuple[Requirement, ...]
     issues: tuple[Text, ...] = ()
+    timing: TimingReview | None = None
+    baseline: Exact | None = None
+    adjustment: Exact | None = None
 
 
 class ProductionPlan(Contract):
@@ -148,6 +176,11 @@ class ProductionPlan(Contract):
     forecast_skus: tuple[ID, ...]
     rows: tuple[PlanRow, ...]
     issues: tuple[Text, ...]
+    review_version: Literal["production-evidence-v1", REVIEW_VERSION] | None = None
+    source_audits: tuple[SourceAudit, ...] = ()
+    target: Location | None = None
+    control: ProductionControl | None = None
+    forecast_checks: tuple[ForecastCheck, ...] = ()
 
 
 def _order(roots, recipes):
@@ -213,7 +246,7 @@ def build_production_plan(
         raise ValueError("Корректировка должна относиться к SKU и неделе прогноза")
     order = _order(roots, inputs.recipes)
     rows = []
-    opening = {}
+    opening, firm, target_opening = {}, {}, {}
     for key in order:
         stock = inputs.stock.get(key)
         opening[key] = (
@@ -221,6 +254,17 @@ def build_production_plan(
             if stock and stock.physical is not None
             else None
         )
+        firm[key] = opening[key]
+        target_opening[key] = None
+        if inputs.target and stock and stock.location_coverage:
+            target_opening[key] = sum(
+                (
+                    r.physical - r.protected
+                    for r in stock.locations
+                    if r.key == inputs.target.key
+                ),
+                ZERO,
+            )
     with localcontext() as precision:
         precision.prec = 48
         for week in weeks:
@@ -230,7 +274,9 @@ def build_production_plan(
                 issue = list(balance.issues if balance else ())
                 dependent = tuple(required[key])
                 baseline = roots[key].get(week) if key in roots else ZERO
-                if baseline is not None and (change := changes.get((key, week))):
+                original_baseline = baseline if key in roots else None
+                change = changes.get((key, week))
+                if baseline is not None and change:
                     baseline += change.demand_delta
                 if baseline is not None and baseline < 0:
                     baseline = ZERO
@@ -280,22 +326,32 @@ def build_production_plan(
                             issue.append("Срок поставки не задан")
                     if quantity > 0 and manufacture and recipe is None:
                         issue.append("Нет подтверждённой спецификации для сырья")
-                rows.append(
-                    PlanRow(
-                        key=key,
-                        week=week,
-                        role="manufacture" if manufacture else "purchase",
-                        demand=demand,
-                        opening=opening[key],
-                        receipts=receipts,
-                        shortage=shortage,
-                        quantity=quantity,
-                        order_by=order_by,
-                        expected_end=final,
-                        requirements=dependent,
-                        issues=tuple(dict.fromkeys(issue)),
-                    )
+                row = PlanRow(
+                    key=key,
+                    week=week,
+                    role="manufacture" if manufacture else "purchase",
+                    demand=demand,
+                    opening=opening[key],
+                    receipts=receipts,
+                    shortage=shortage,
+                    quantity=quantity,
+                    order_by=order_by,
+                    expected_end=final,
+                    requirements=dependent,
+                    issues=tuple(dict.fromkeys(issue)),
+                    baseline=original_baseline,
+                    adjustment=change.demand_delta if change else None,
                 )
+                # Склад производства применяется только к потребности его выпуска.
+                timing, firm[key], target_opening[key] = review_timing(
+                    row,
+                    balance,
+                    firm[key],
+                    target_opening[key],
+                    inputs.target,
+                    needs_target=bool(dependent),
+                )
+                rows.append(row.model_copy(update={"timing": timing}))
                 opening[key] = final
                 if recipe:
                     for component in recipe.components:
@@ -312,7 +368,7 @@ def build_production_plan(
                             )
                         )
     digest = hashlib.sha256(
-        f"{PLAN_VERSION}/{forecast.forecast_id}/{inputs.revision}/{method}/{[a.model_dump_json() for a in adjustments]}".encode()
+        f"{PLAN_VERSION}/{REVIEW_VERSION}/{forecast.forecast_id}/{inputs.revision}/{method}/{[a.model_dump_json() for a in adjustments]}/{[c.model_dump_json() for c in inputs.forecast_checks]}".encode()
     ).hexdigest()
     return ProductionPlan(
         id=digest,
@@ -331,4 +387,9 @@ def build_production_plan(
         forecast_skus=tuple(sorted(roots)),
         rows=tuple(rows),
         issues=inputs.issues,
+        review_version=REVIEW_VERSION,
+        source_audits=inputs.source_audits,
+        target=inputs.target,
+        control=inputs.control,
+        forecast_checks=inputs.forecast_checks,
     )
