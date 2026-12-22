@@ -1,7 +1,7 @@
 """Семь разделов недельного отчёта из раздельно подтверждённых источников."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -41,7 +41,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 
-HYBRID_VERSION = "owners-weekly-sources-v6"
+HYBRID_VERSION = "owners-weekly-sources-v7"
 CHECK_COVERAGE = (
     "Нет подтверждённого общего покрытия и защиты от пересечения продаж каналов"
 )
@@ -83,11 +83,12 @@ def build_hybrid_report(
     parent_id: str | None = None,
     cost_audit: tuple[ChannelCostAudit, ...] = (),
 ) -> OwnerReport:
-    """Представить исходные показатели и однородные сравнения без суммирования каналов."""
+    """Представить показатели, сопоставимые сравнения и подтверждённые частичные итоги."""
     available = {}
     stores = {}
     areas = {}
     products = {}
+    stock_items = {}
     expenses = []
     current_period = context.periods.current
     for row in observations:
@@ -120,7 +121,8 @@ def build_hybrid_report(
             and row.dimension.kind == "product"
             and row.source.period.start == current_period.start
         ):
-            products[dim] = row.dimension
+            target = stock_items if row.metric == "physical_stock" else products
+            target[dim] = row.dimension
 
     def point(
         section,
@@ -240,10 +242,38 @@ def build_hybrid_report(
         section(
             SectionId.SUMMARY,
             SummaryPayload(
+                stock_at=current_period.end + timedelta(days=1)
+                if stock_items
+                else None,
+                stock_items=tuple(
+                    EntityRow(
+                        entity=item,
+                        series=(
+                            series(
+                                SectionId.SUMMARY, "physical_stock", "inventory", item
+                            ),
+                        ),
+                    )
+                    for item in stock_items.values()
+                ),
                 series=tuple(
                     series(SectionId.SUMMARY, key, reason=CHECK_COVERAGE)
                     for key in ECONOMIC_METRICS
                 )
+                + (
+                    series(
+                        SectionId.SUMMARY,
+                        "onec_shipment_revenue",
+                        "shipments",
+                        reason="Не подтверждено раздельное покрытие ИМ, опта и ЗЯ",
+                    ),
+                    series(
+                        SectionId.SUMMARY,
+                        "physical_stock",
+                        "inventory",
+                        reason="Нет подтверждённых остатков выбранного ассортимента",
+                    ),
+                ),
             ),
             CHECK_COVERAGE,
         ),

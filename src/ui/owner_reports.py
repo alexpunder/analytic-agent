@@ -376,6 +376,21 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                     key=key,
                     sources=hybrid_sources,
                 )
+                if payload.stock_at:
+                    with st.expander(
+                        "Физические остатки выбранных товаров", expanded=True
+                    ):
+                        st.caption(
+                            f"На {payload.stock_at:%d.%m.%Y} 00:00 МСК, по организациям и складам профиля"
+                        )
+                        _table(
+                            tuple(
+                                series
+                                for item in payload.stock_items
+                                for series in item.series
+                            ),
+                            hybrid_sources,
+                        )
             elif isinstance(payload, RetailPayload):
                 _table(payload.series)
                 with st.expander("Показатели магазинов"):
@@ -438,7 +453,7 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                             ]
                             if gaps:
                                 st.caption(
-                                    "До 15 позиций с наибольшей суммой по каждому каналу"
+                                    "До 100 позиций с наибольшей суммой по каждому каналу"
                                 )
                                 st.dataframe(gaps, hide_index=True)
                 if isinstance(payload, MarketplacesPayload):
@@ -575,6 +590,11 @@ def _hybrid_service(
         wb=WBSettings(),
         marketplace=MarketplaceSettings(),
         workbooks=WeeklyWorkbookFiles.from_settings(runtime.settings),
+        inventory_profile_path=(
+            runtime.settings.resolve_path(runtime.settings.production_profile_path)
+            if runtime.settings.production_profile_path
+            else None
+        ),
     )
 
 

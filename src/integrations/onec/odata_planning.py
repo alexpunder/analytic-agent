@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import batched
 from urllib.parse import quote, urlencode
@@ -40,7 +40,7 @@ from src.integrations.onec.odata_demand import (
     read_odata_demand_history,
 )
 from src.reports.onec_odata import odata_report_scope_key
-from src.reports.owners.base import ID, Contract
+from src.reports.owners.base import ID, Contract, Exact, Text
 
 EMPTY = UUID(int=0)
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -235,6 +235,86 @@ async def forecast_from_onec(
     if set(profile.demand_items) - {_key(row.sku)[0] for row in forecast.series}:
         raise ODataIssue("planning_demand_history_incomplete")
     return forecast
+
+
+class PhysicalStockItem(Contract):
+    item: UUID
+    label: Text
+    units: Exact
+
+
+class PhysicalStockSnapshot(Contract):
+    items: tuple[PhysicalStockItem, ...]
+    digest: str
+
+
+async def read_physical_stock(
+    settings: ODataSettings,
+    profile: PlanningProfile,
+    as_of: date,
+    *,
+    transport=None,
+) -> PhysicalStockSnapshot:
+    """Прочитать физический остаток штучного ассортимента на 00:00 МСК."""
+    if (
+        not settings.enabled
+        or not profile.demand_items
+        or profile.publication_scope != odata_report_scope_key(settings)
+        or as_of > datetime.now(MOSCOW).date()
+    ):
+        raise ODataIssue("inventory_scope_not_confirmed")
+    try:
+        async with _planning_client(settings, transport) as client:
+            reader = _Reader(settings.endpoint(), client, profile)
+            catalog = await reader.rows(CATALOG, "Ref_Key", profile.demand_items)
+            items = {UUID(row["Ref_Key"]): row for row in catalog}
+            units = await reader.rows(
+                CLASSIFIER,
+                "Ref_Key",
+                {UUID(row["ЕдиницаИзмерения_Key"]) for row in catalog},
+            )
+            piece_codes = {
+                UUID(row["Ref_Key"]) for row in units if str(row["Code"]) == "796"
+            }
+            if (
+                len(catalog) != len(profile.demand_items)
+                or items.keys() != set(profile.demand_items)
+                or any(
+                    UUID(row["ЕдиницаИзмерения_Key"]) not in piece_codes
+                    for row in catalog
+                )
+            ):
+                raise ODataIssue("inventory_piece_unit_unconfirmed")
+            amounts = dict.fromkeys(profile.demand_items, Decimal(0))
+            for row in await reader.balances(STOCK, profile.demand_items, as_of):
+                amounts[UUID(row["Номенклатура_Key"])] += Decimal(str(row[AMOUNT]))
+            return PhysicalStockSnapshot(
+                digest=hashlib.sha256(
+                    repr((as_of, profile.publication_scope, reader.audits())).encode()
+                ).hexdigest(),
+                items=tuple(
+                    PhysicalStockItem(
+                        item=key, label=items[key]["Description"].strip(), units=value
+                    )
+                    for key, value in sorted(amounts.items())
+                ),
+            )
+    except ODataIssue:
+        raise
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        raise ODataIssue("inventory_invalid_rows") from None
+
+
+def _planning_client(settings: ODataSettings, transport):
+    return httpx.AsyncClient(
+        auth=httpx.BasicAuth(
+            settings.username.get_secret_value(), settings.password.get_secret_value()
+        ),
+        timeout=16,
+        trust_env=False,
+        follow_redirects=False,
+        transport=transport,
+    )
 
 
 def _key(value: str) -> tuple[UUID, UUID]:
@@ -782,16 +862,7 @@ async def capture_planning_inputs(
     try:
         async with (
             asyncio.timeout(90),
-            httpx.AsyncClient(
-                auth=httpx.BasicAuth(
-                    settings.username.get_secret_value(),
-                    settings.password.get_secret_value(),
-                ),
-                timeout=16,
-                trust_env=False,
-                follow_redirects=False,
-                transport=transport,
-            ) as client,
+            _planning_client(settings, transport) as client,
         ):
             reader = _Reader(settings.endpoint(), client, profile)
             cards, compositions, recipe_issues = await _recipes(reader, roots, today)

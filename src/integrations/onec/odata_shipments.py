@@ -91,6 +91,7 @@ class ShipmentTotals(Contract):
     average_document: Exact | None
     amount_per_buyer: Exact | None
     top5_share: Exact | None = None
+    invoice_ids: frozenset[UUID] | None = Field(default=None, exclude=True, repr=False)
 
 
 def load_shipment_profile(path: Path | None, scope_key: str) -> ShipmentProfile | None:
@@ -140,6 +141,7 @@ async def read_shipment_totals(
             average_document=rounded(amount / len(invoices)) if invoices else None,
             amount_per_buyer=rounded(amount / buyers) if buyers else None,
             top5_share=top5_share,
+            invoice_ids=frozenset(invoices),
         )
 
 
