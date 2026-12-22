@@ -16,6 +16,10 @@ from src.integrations.marketplaces.native import (
 )
 from src.integrations.marketplaces.ozon_finance import OzonFinanceCollector
 from src.integrations.marketplaces.ozon_finance_mock import OzonFinanceMock
+from src.integrations.marketplaces.ozon_realization import (
+    ROUTE,
+    collect_ozon_realization,
+)
 from src.integrations.marketplaces.yandex_realization import collect_yandex_realization
 
 pytestmark = pytest.mark.anyio
@@ -97,6 +101,7 @@ async def test_yandex_finance_uses_both_months_and_event_dates():
     assert months == [11, 12]
     assert result.units == 2
     assert result.amount_after_all_discounts == Decimal("695")
+    assert result.amount_at_seller_prices == Decimal("755")
     with pytest.raises(NativeSourceError, match="waiting_closed_month"):
         await collect_yandex_realization(
             WINDOW,
@@ -127,3 +132,24 @@ async def test_ozon_live_finance_reads_accruals_without_xlsx_calls():
     assert set(paths) == {"/v1/finance/accrual/by-day", "/v1/finance/accrual/types"}
     assert result.net_revenue_before_platform_discount is None
     assert not result.files
+
+
+async def test_ozon_uses_seller_price_of_delivered_goods_minus_returns():
+    mock = OzonFinanceMock(WINDOW.start, api_key="test-only")
+    seen = []
+
+    def handle(request):
+        assert request.url.path == ROUTE
+        seen.append(date(**json.loads(request.content)))
+        return mock(request)
+
+    result = await collect_ozon_realization(
+        WINDOW,
+        as_of=date(2026, 12, 22),
+        client_id="test-account",
+        api_key="test-only",
+        transport=httpx.MockTransport(handle),
+    )
+    assert len(set(seen)) == 7
+    assert result.units == 1
+    assert result.revenue == Decimal(120)

@@ -140,6 +140,9 @@ COST_LIMITATIONS = MappingProxyType(
 METRIC_SPECS = MappingProxyType(
     {
         "revenue": ("Выручка", Unit.MONEY),
+        "covered_revenue": ("Выручка по доступным рабочим каналам", Unit.MONEY),
+        "onec_shipment_revenue": ("Сумма отгрузок 1С · ИМ, опт и ЗЯ", Unit.MONEY),
+        "physical_stock": ("Физический остаток", Unit.ITEM),
         "cost": ("Себестоимость", Unit.MONEY),
         "gross_margin": ("Валовая маржа", Unit.MONEY),
         "margin_percent": ("Маржинальность", Unit.PERCENT),
@@ -178,6 +181,12 @@ METRIC_SPECS = MappingProxyType(
         ),
         "hours": ("Рабочие часы", Unit.HOUR),
         "recorded_hours": ("Учтённые часы", Unit.HOUR),
+        "timesheet_unallocated_hours": (
+            "Часы табеля без привязки к участку",
+            Unit.HOUR,
+        ),
+        "timesheet_reference_hours": ("Часы в контрольном отчёте", Unit.HOUR),
+        "timesheet_reference_delta": ("Табель минус контрольный отчёт", Unit.HOUR),
         "recorded_productivity": ("Выработка по учтённым часам", Unit.ITEMS_PER_HOUR),
         "recorded_labor": ("Оценка оплаты по учтённым часам", Unit.MONEY),
         "recorded_labor_per_item": (

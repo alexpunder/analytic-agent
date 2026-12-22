@@ -47,6 +47,7 @@ from src.integrations.onec.odata_week import (
 from src.reports.owners.base import Contract
 
 MAX_PILOT_WEEKS = 16
+MAX_REPORT_HISTORY_WEEKS = 104
 MAX_PILOT_ITEMS = 6
 UNIT_TYPE = f"StandardODATA.{DEMAND_UNIT_RESOURCE}"
 
@@ -60,6 +61,7 @@ class _DemandLine(_StockLine):
 
 class _DemandItem(Contract):
     reference: UUID = Field(validation_alias="Ref_Key")
+    description: str = Field(default="", validation_alias="Description")
     kind: str = Field(validation_alias="ТипНоменклатуры")
     category: UUID = Field(validation_alias="КатегорияНоменклатуры_Key")
     unit: UUID = Field(validation_alias="ЕдиницаИзмерения_Key")
@@ -197,6 +199,7 @@ async def read_odata_demand_history(
     end_exclusive: date,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    extended: bool = False,
 ) -> DemandHistoryInput:
     """Читать только указанные товары, отделяя отсутствие покрытия от нуля продаж."""
     closed_boundary = datetime.now(MOSCOW).date()
@@ -209,7 +212,7 @@ async def read_odata_demand_history(
         or start.weekday()
         or end_exclusive.weekday()
         or end_exclusive > closed_boundary
-        or not 1 <= weeks <= MAX_PILOT_WEEKS
+        or not 1 <= weeks <= (MAX_REPORT_HISTORY_WEEKS if extended else MAX_PILOT_WEEKS)
     ):
         raise ODataIssue("demand_history_scope_not_enabled")
     base = settings.endpoint()
@@ -264,6 +267,11 @@ async def read_odata_demand_history(
         mode="observed",
         channel="retail",
         skus=tuple(sorted(seen_skus)),
+        labels={
+            sku: label
+            for sku in seen_skus
+            if (label := items[UUID(sku.split(":")[0])].description.strip()[:500])
+        },
         start=start,
         end_exclusive=end_exclusive,
         movements=tuple(movements),

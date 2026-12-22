@@ -9,7 +9,7 @@ from typing import Annotated, Literal, Self
 from pydantic import AwareDatetime, Field, model_validator
 
 from src.analytics.wb_weekly import MOSCOW
-from src.reports.owners.base import ID, Contract, Date, Exact, require_unique
+from src.reports.owners.base import ID, Contract, Date, Exact, Text, require_unique
 
 WEEK = timedelta(days=7)
 HISTORY_VERSION = "demand-history-v1"
@@ -45,6 +45,7 @@ class DemandHistoryInput(Contract):
     mode: Literal["synthetic", "observed"]
     channel: ID
     skus: Annotated[tuple[ID, ...], Field(min_length=1)]
+    labels: dict[ID, Text] = Field(default_factory=dict)
     start: Date
     end_exclusive: Date
     movements: tuple[DemandMovement, ...]
@@ -68,6 +69,8 @@ class DemandHistoryInput(Contract):
         require_unique([issue.week_start for issue in self.week_issues], "сбой недели")
         failed_weeks = {issue.week_start for issue in self.week_issues}
         scope = set(self.skus)
+        if not self.labels.keys() <= scope:
+            raise ValueError("Подпись относится к SKU вне истории")
         if any(
             row.sku not in scope or not self.start <= row.day < self.end_exclusive
             for row in self.movements

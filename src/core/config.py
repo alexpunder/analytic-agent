@@ -25,6 +25,7 @@ class AppSettings(BaseSettings):
     owner_timesheet_path: Path = Path("inputs/Табель.xlsx")
     owner_cost_book_path: Path = Path("inputs/Себестоимость.xlsx")
     owner_cost_profile_path: Path = Path("inputs/owner-cost-profile.json")
+    owner_labor_reference_path: Path = Path("inputs/owner-labor-reference.json")
     demand_forecast_path: Path | None = None
     production_planning_enabled: bool = False
     production_profile_path: Path | None = None

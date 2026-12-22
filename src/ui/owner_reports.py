@@ -14,6 +14,7 @@ from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataReportStore, ODataWeekReport, ODataWeekReports
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
+from src.reports.owners.hybrid_sections import TIMESHEET_COMPARISON_METRICS
 from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
@@ -41,6 +42,7 @@ from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
+from src.ui.demand_forecast import open_report_forecast
 
 PAGE = "Отчёты руководителя"
 QUERY_KEY = REPORT_QUERY_KEY
@@ -218,14 +220,36 @@ def _render_summary(
 
     total, *columns = st.columns(1 + len(comparisons))
     with total:
+        covered = next(
+            (
+                row.current
+                for row in payload.series
+                if row.current.definition_id == "covered_revenue"
+            ),
+            None,
+        )
+        shown = (
+            covered
+            if current and current.value is None and covered is not None
+            else current
+        )
         render_metric(
-            "Выручка выбранных каналов",
-            current.value if current else None,
-            unit_label(current.unit, current.currency) if current else "",
+            "Выручка по доступным каналам"
+            if shown is covered and covered is not None
+            else "Общая выручка за неделю"
+            if covered is not None
+            else "Выручка выбранных каналов",
+            shown.value if shown else None,
+            unit_label(shown.unit, shown.currency) if shown else "",
         )
         if payload.total_channels:
             st.caption(
                 "В итоге " + ", ".join(CHANNELS[c] for c in payload.total_channels)
+            )
+        if payload.missing_revenue_channels:
+            st.caption(
+                "В общей выручке пока отсутствуют "
+                + ", ".join(CHANNELS[c] for c in payload.missing_revenue_channels)
             )
 
     for column, (label, change, coverage) in zip(columns, comparisons, strict=True):
@@ -376,6 +400,21 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                     key=key,
                     sources=hybrid_sources,
                 )
+                if payload.stock_at:
+                    with st.expander(
+                        "Физические остатки выбранных товаров", expanded=True
+                    ):
+                        st.caption(
+                            f"На {payload.stock_at:%d.%m.%Y} 00:00 МСК, по организациям и складам профиля"
+                        )
+                        _table(
+                            tuple(
+                                series
+                                for item in payload.stock_items
+                                for series in item.series
+                            ),
+                            hybrid_sources,
+                        )
             elif isinstance(payload, RetailPayload):
                 _table(payload.series)
                 with st.expander("Показатели магазинов"):
@@ -387,6 +426,21 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 _coverage(payload, key=key)
             elif isinstance(payload, ProductionProductsPayload):
                 _table(payload.series)
+                reconciliation = tuple(
+                    series
+                    for row in payload.areas
+                    for series in row.series
+                    if series.current.definition_id in TIMESHEET_COMPARISON_METRICS
+                    and series.current.value is not None
+                )
+                if reconciliation:
+                    with st.expander(
+                        "Расхождения табеля с контрольным отчётом", expanded=True
+                    ):
+                        st.caption(
+                            "Показатели производства рассчитаны по предоставленному табелю."
+                        )
+                        _table(reconciliation, hybrid_sources)
                 for title, rows, metric in (
                     ("Участки производства", payload.areas, "output_units"),
                     (
@@ -396,7 +450,13 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                     ),
                 ):
                     with st.expander(title):
-                        series = tuple(s for row in rows for s in row.series)
+                        series = tuple(
+                            s
+                            for row in rows
+                            for s in row.series
+                            if s.current.definition_id
+                            not in TIMESHEET_COMPARISON_METRICS
+                        )
                         _table(series)
                         _breakdown(series, metric, title, key=f"{key}-{metric}")
             else:
@@ -431,6 +491,8 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                                     "Канал": CHANNELS[audit.channel],
                                     "Позиция": gap.label,
                                     "ID SKU": gap.sku,
+                                    "Себестоимость": gap.reason
+                                    or "Нет данных для оценки",
                                     "Нетто-выручка, ₽": exact_label(gap.revenue),
                                 }
                                 for audit in payload.cost_audit
@@ -438,7 +500,8 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                             ]
                             if gaps:
                                 st.caption(
-                                    "До 15 позиций с наибольшей суммой по каждому каналу"
+                                    f"Неделя {period.start:%d.%m.%Y}–{period.end:%d.%m.%Y}. "
+                                    "До 100 позиций с наибольшей суммой по каждому каналу."
                                 )
                                 st.dataframe(gaps, hide_index=True)
                 if isinstance(payload, MarketplacesPayload):
@@ -575,6 +638,11 @@ def _hybrid_service(
         wb=WBSettings(),
         marketplace=MarketplaceSettings(),
         workbooks=WeeklyWorkbookFiles.from_settings(runtime.settings),
+        inventory_profile_path=(
+            runtime.settings.resolve_path(runtime.settings.production_profile_path)
+            if runtime.settings.production_profile_path
+            else None
+        ),
     )
 
 
@@ -653,6 +721,9 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
             return
         st.button(
             "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
+        )
+        st.button(
+            "Открыть прогноз спроса", on_click=open_report_forecast, args=(report_id,)
         )
         if st.button("Обновить отчёт", key="hybrid_refresh"):
             try:

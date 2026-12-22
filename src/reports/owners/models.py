@@ -380,7 +380,10 @@ class EntityRow(MetricGroup):
 
 class SummaryPayload(MetricGroup):
     kind: Literal["summary"] = "summary"
+    stock_at: Date | None = None
+    stock_items: tuple[EntityRow, ...] = Field(default=(), max_length=MAX_ROWS)
     total_channels: tuple[ChannelId, ...] = ()
+    missing_revenue_channels: tuple[ChannelId, ...] = ()
     comparable_channels: tuple[ChannelId, ...] = ()
     previous_channels: tuple[ChannelId, ...] = ()
     year_ago_channels: tuple[ChannelId, ...] = ()
@@ -391,18 +394,39 @@ class SummaryPayload(MetricGroup):
         default=(), max_length=MAX_SERIES
     )
 
+    @model_validator(mode="after")
+    def stock_consistent(self):
+        require_unique(self.total_channels, "total_channels")
+        require_unique(self.missing_revenue_channels, "missing_revenue_channels")
+        if set(self.total_channels) & set(self.missing_revenue_channels):
+            raise ValueError(
+                "Канал выручки не может быть одновременно включён и пропущен"
+            )
+        require_unique([row.entity.id for row in self.stock_items], "stock_items")
+        if bool(self.stock_items) != (self.stock_at is not None) or any(
+            row.entity.kind != "product"
+            or any(
+                series.current.definition_id != "physical_stock"
+                for series in row.series
+            )
+            for row in self.stock_items
+        ):
+            raise ValueError("Остатки требуют даты и товарного разреза")
+        return self
+
 
 class CostGap(Contract):
     sku: ID
     label: Text
     revenue: Exact
+    reason: Text | None = None
 
 
 class ChannelCostAudit(Contract):
     channel: ChannelId
     known_revenue: Exact
     uncovered_count: StrictInt = Field(ge=0)
-    gaps: tuple[CostGap, ...] = Field(default=(), max_length=15)
+    gaps: tuple[CostGap, ...] = Field(default=(), max_length=MAX_ROWS)
     reason: Text | None = None
 
 
@@ -549,7 +573,9 @@ class SectionResult(Contract):
         if isinstance(payload, MarketplacesPayload):
             result.extend(payload.expense_series)
         rows = ()
-        if isinstance(payload, ChannelEconomicsPayload):
+        if isinstance(payload, SummaryPayload):
+            rows = payload.stock_items
+        elif isinstance(payload, ChannelEconomicsPayload):
             rows = payload.rows
         elif isinstance(payload, RetailPayload):
             rows = payload.stores

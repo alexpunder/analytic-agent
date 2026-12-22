@@ -34,6 +34,11 @@ async def _run(args, app):
         wb=WBSettings(),
         marketplace=MarketplaceSettings(),
         workbooks=WeeklyWorkbookFiles.from_settings(app),
+        inventory_profile_path=(
+            app.resolve_path(app.production_profile_path)
+            if app.production_profile_path
+            else None
+        ),
     )
     if args.action == "refresh":
         parent = await store.get(args.id)

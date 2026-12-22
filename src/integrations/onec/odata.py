@@ -100,6 +100,7 @@ DEMAND_LINE_FIELDS = (
 )
 DEMAND_ITEM_FIELDS = (
     *WEEK_CATALOG_FIELDS[ITEM_RESOURCE],
+    "Description",
     "КатегорияНоменклатуры_Key",
     "ЕдиницаИзмерения_Key",
     "ИспользоватьНаборыЕдиницИзмерения",
