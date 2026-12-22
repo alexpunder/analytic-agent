@@ -21,12 +21,18 @@ from src.analytics.production_evidence import (
     TimingReview,
     review_timing,
 )
-from src.analytics.production_uncertainty import ForecastCheck
 from src.reports.owners.base import ID, Contract, Date, Exact, Text
 
 PLAN_VERSION = "production-plan-v1"
 ZERO = Decimal(0)
 MAX_HORIZON = 12
+
+
+def _without_retired_forecast_checks(data):
+    """Открывать ранее сохранённые планы и входы без переноса снятого поля."""
+    if isinstance(data, dict) and "forecast_checks" in data:
+        return {key: value for key, value in data.items() if key != "forecast_checks"}
+    return data
 
 
 class Item(Contract):
@@ -108,7 +114,11 @@ class PlanningInputs(Contract):
     source_audits: tuple[SourceAudit, ...] = ()
     target: Location | None = None
     control: ProductionControl | None = None
-    forecast_checks: tuple[ForecastCheck, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_previous_inputs(cls, data):
+        return _without_retired_forecast_checks(data)
 
     @model_validator(mode="after")
     def references(self):
@@ -180,7 +190,11 @@ class ProductionPlan(Contract):
     source_audits: tuple[SourceAudit, ...] = ()
     target: Location | None = None
     control: ProductionControl | None = None
-    forecast_checks: tuple[ForecastCheck, ...] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_previous_plan(cls, data):
+        return _without_retired_forecast_checks(data)
 
 
 def _order(roots, recipes):
@@ -368,7 +382,7 @@ def build_production_plan(
                             )
                         )
     digest = hashlib.sha256(
-        f"{PLAN_VERSION}/{REVIEW_VERSION}/{forecast.forecast_id}/{inputs.revision}/{method}/{[a.model_dump_json() for a in adjustments]}/{[c.model_dump_json() for c in inputs.forecast_checks]}".encode()
+        f"{PLAN_VERSION}/{REVIEW_VERSION}/{forecast.forecast_id}/{inputs.revision}/{method}/{[a.model_dump_json() for a in adjustments]}".encode()
     ).hexdigest()
     return ProductionPlan(
         id=digest,
@@ -391,5 +405,4 @@ def build_production_plan(
         source_audits=inputs.source_audits,
         target=inputs.target,
         control=inputs.control,
-        forecast_checks=inputs.forecast_checks,
     )

@@ -18,7 +18,6 @@ from src.integrations.onec.odata_planning import (
 from src.reports.demand_forecast import METHOD_LABELS, read_forecast_snapshot
 from src.reports.production_plan import (
     ProductionPlanStore,
-    read_calibration_history,
     review_flags,
     summarize_line,
     summarize_validation,
@@ -72,16 +71,7 @@ def render_production_plan(settings: AppSettings) -> None:
                     inputs = asyncio.run(
                         capture_planning_inputs(odata, forecast, method, profile)
                     )
-                    history = (
-                        read_calibration_history(
-                            settings.resolve_path(settings.production_history_path)
-                        )
-                        if settings.production_history_path
-                        else None
-                    )
-                    saved = asyncio.run(
-                        store.create(forecast, inputs, method, history=history)
-                    )
+                    saved = asyncio.run(store.create(forecast, inputs, method))
             except ODataIssue as exc:
                 st.warning(f"Источники плана недоступны ({exc.code}).")
             except (OSError, sqlite3.Error, ValueError):
@@ -206,7 +196,7 @@ def render_production_plan(settings: AppSettings) -> None:
             ],
             hide_index=True,
         )
-    with st.expander("Сверка выпуска, источники и проверка прогноза"):
+    with st.expander("Сверка выпуска и источники"):
         st.markdown(summarize_validation(saved).text)
         if plan.control and plan.control.lines:
             st.dataframe(
@@ -225,32 +215,6 @@ def render_production_plan(settings: AppSettings) -> None:
         st.dataframe(
             [source.model_dump() for source in plan.source_audits], hide_index=True
         )
-        if plan.forecast_checks:
-            st.caption(
-                "P95 рассчитан из прошлых ошибок отдельно по горизонту. Уилсон показывает ориентир при независимости недель. Временная зависимость может изменить фактическое покрытие."
-            )
-            st.dataframe(
-                [
-                    {
-                        "Изделие": plan.items[check.sku].label,
-                        "Неделя": check.week,
-                        "Калибровка": check.calibration_weeks,
-                        "Контроль": check.holdout_weeks,
-                        "Попаданий": check.covered_weeks,
-                        "Нижняя P95": _show(check.lower),
-                        "Верхняя P95": _show(check.upper),
-                        "Покрытие": _show(check.coverage),
-                        "Уилсон 95%": f"{_show(check.wilson_lower)} … {_show(check.wilson_upper)}",
-                        "Статус": {
-                            "evaluated": "Оценено",
-                            "insufficient_history": "Мало истории",
-                            "coverage_below_target": "Покрытие ниже ориентира",
-                        }[check.status],
-                    }
-                    for check in plan.forecast_checks
-                ],
-                hide_index=True,
-            )
     with st.expander("Обоснование позиции"):
         detail = st.selectbox(
             "Позиция",

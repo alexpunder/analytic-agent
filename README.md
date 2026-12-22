@@ -1146,16 +1146,14 @@ SQLite. Для просмотра и подтверждения уже сохр�
    по четырём закрытым неделям и собирает рабочие входы. Для готового прогноза
    этой недели укажите `--forecast`. Сезонный вариант требует готовый прогноз
    с годовой историей, сформированный через `scripts.demand_forecast`.
-3. Проверьте ранний дефицит, складской разрез и обоснование строк. Для проверки
-   P95 передайте историю спроса через `--history` или
-   `AGENT_PRODUCTION_HISTORY_PATH`. Короткий ряд отображается как ограничение.
-   При подтверждении рабочего проекта с предупреждениями укажите решение.
+3. Проверьте ранний дефицит, складской разрез и обоснование строк. При
+   подтверждении рабочего проекта с предупреждениями укажите решение.
 4. `AGENT_PRODUCTION_PLANNING_ENABLED=true` включает ответы штатного чата по
    сохранённому плану и инструменты MCP `get_production_plan`,
    `get_production_plan_line` и `get_production_plan_validation`.
 
 ```powershell
-uv run python -m scripts.production_plan create --weeks 4 --history data/production-calibration-history.json
+uv run python -m scripts.production_plan create --weeks 4
 uv run python -m scripts.production_plan show <ID>
 uv run python -m scripts.production_plan revise <ID> <SKU> <YYYY-MM-DD> 20 "Разовый заказ"
 uv run python -m scripts.production_plan approve <ID> --note "Сроки и перемещения проверены планировщиком"

@@ -25,7 +25,6 @@ class AppSettings(BaseSettings):
     demand_forecast_path: Path | None = None
     production_planning_enabled: bool = False
     production_profile_path: Path | None = None
-    production_history_path: Path | None = None
     production_plan_db_path: Path = PROJECT_ROOT / "data" / "production-plans.sqlite3"
 
     def resolve_path(self, path: Path) -> Path:

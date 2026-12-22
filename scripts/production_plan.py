@@ -18,7 +18,7 @@ from src.integrations.onec.odata_planning import (
     forecast_from_onec,
 )
 from src.reports.demand_forecast import read_forecast_snapshot
-from src.reports.production_plan import ProductionPlanStore, read_calibration_history
+from src.reports.production_plan import ProductionPlanStore
 from src.storage.sqlite import SQLiteDatabase
 
 
@@ -45,13 +45,7 @@ async def _run(args, app):
         if not isinstance(forecast, DemandForecast):
             raise ValueError("Для плана нужен одиночный прогноз")
         inputs = await capture_planning_inputs(settings, forecast, args.method, profile)
-        history_path = args.history or app.production_history_path
-        history = (
-            read_calibration_history(app.resolve_path(history_path))
-            if history_path
-            else None
-        )
-        return await store.create(forecast, inputs, args.method, history=history)
+        return await store.create(forecast, inputs, args.method)
     if args.action == "revise":
         return await store.revise(
             args.id,
@@ -73,7 +67,6 @@ def main() -> int:
     create = sub.add_parser("create")
     create.add_argument("--forecast", type=Path)
     create.add_argument("--profile", type=Path)
-    create.add_argument("--history", type=Path)
     create.add_argument("--method", choices=METHODS, default="mean_4")
     create.add_argument("--weeks", type=int, choices=range(1, 13), default=4)
     for action in ("show", "approve", "revise"):

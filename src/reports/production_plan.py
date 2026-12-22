@@ -4,12 +4,11 @@ import hashlib
 import re
 from datetime import UTC, datetime
 from html import escape
-from pathlib import Path
 
 from pydantic import AwareDatetime
 
 from src.analytics.demand_forecast import DemandForecast, Method
-from src.analytics.demand_history import WEEK, DemandHistoryInput
+from src.analytics.demand_history import WEEK
 from src.analytics.production_evidence import REVIEW_VERSION
 from src.analytics.production_plan import (
     Adjustment,
@@ -17,7 +16,6 @@ from src.analytics.production_plan import (
     ProductionPlan,
     build_production_plan,
 )
-from src.analytics.production_uncertainty import evaluate_forecast
 from src.reports.demand_forecast import ForecastToolResult
 from src.reports.owners.base import Contract
 from src.storage.sqlite import SQLiteDatabase
@@ -29,14 +27,6 @@ class SavedPlan(Contract):
     created_at: AwareDatetime
     approved_at: AwareDatetime | None
     review_note: str | None = None
-
-
-def read_calibration_history(path: Path) -> DemandHistoryInput:
-    with path.open("rb") as file:
-        data = file.read(16 * 1024 * 1024 + 1)
-    if len(data) > 16 * 1024 * 1024:
-        raise ValueError("Файл истории проверки превышает 16 МБ")
-    return DemandHistoryInput.model_validate_json(data)
 
 
 class ProductionPlanStore:
@@ -101,12 +91,7 @@ class ProductionPlanStore:
         forecast: DemandForecast,
         inputs: PlanningInputs,
         method: Method,
-        *,
-        history: DemandHistoryInput | None = None,
     ) -> SavedPlan:
-        if history is not None:
-            checks = evaluate_forecast(forecast, method, history)
-            inputs = inputs.model_copy(update={"forecast_checks": checks})
         async with self.database.connect() as conn:
             await self._schema(conn)
             return await self._save(conn, forecast, inputs, method, None, ())
@@ -226,18 +211,10 @@ def review_flags(plan):
         flags.append(
             "Контрольный склад выпуска не задан, сроки проверены по общему пулу"
         )
-    if len(plan.forecast_checks) != len(plan.forecast_skus) * len(
-        {row.week for row in plan.rows}
-    ) or any(check.status != "evaluated" for check in plan.forecast_checks):
-        flags.append(
-            "Для части прогноза нет подтверждения покрытия на контрольных неделях"
-        )
     if any(row.quantity is None for row in plan.rows):
         flags.append("Для части позиций объём не рассчитан")
     if any(row.adjustment is not None for row in plan.rows):
-        flags.append(
-            "Ручной сценарий. Интервалы характеризуют базовый прогноз до корректировки"
-        )
+        flags.append("Спрос скорректирован вручную")
     return tuple(flags)
 
 
@@ -259,14 +236,6 @@ def summarize_validation(saved):
         )
     if plan.source_audits:
         lines.append(f"Проверено проекций источника: {len(plan.source_audits)}.")
-    if plan.forecast_checks:
-        counts = {
-            state: sum(check.status == state for check in plan.forecast_checks)
-            for state in ("evaluated", "insufficient_history", "coverage_below_target")
-        }
-        lines.append(
-            f"Контроль прогноза: {counts['evaluated']} точек прошли проверку покрытия; {counts['insufficient_history']} с короткой историей; {counts['coverage_below_target']} с покрытием ниже ориентира. Интервал характеризует спрос по истории."
-        )
     lines.extend(f"- {flag}" for flag in review_flags(plan))
     return ForecastToolResult(
         text="\n\n".join(lines),
@@ -323,28 +292,6 @@ def summarize_line(saved, sku, week):
         lines.append(
             f"- Изделие **{escape(plan.items[requirement.parent].label)}** требует {show(requirement.quantity)}. Спецификация `{requirement.recipe_id}`."
         )
-    check = next(
-        (
-            value
-            for value in plan.forecast_checks
-            if value.sku == sku and value.week == week
-        ),
-        None,
-    )
-    if check and check.lower is not None:
-        lines.append(
-            f"Исторический диапазон P95 базового спроса {check.lower:f}–{check.upper:f}. Покрытие {check.covered_weeks}/{check.holdout_weeks}. Это оценка спроса по истории."
-        )
-        if check.status == "coverage_below_target":
-            lines.append(
-                "Контрольное покрытие оказалось ниже 95%. Интервал служит диагностикой, уверенность не подтверждена."
-            )
-        if check.wilson_lower is not None and check.wilson_upper is not None:
-            lines.append(
-                f"Ориентир Уилсона для доли попаданий: {check.wilson_lower:.1%}–{check.wilson_upper:.1%}. Он рассчитан при допущении независимости недель."
-            )
-    elif sku in plan.forecast_skus:
-        lines.append("Для P95 по этой неделе данных недостаточно.")
     lines.extend(row.issues)
     return ForecastToolResult(
         text="\n\n".join(lines),

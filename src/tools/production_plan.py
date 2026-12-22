@@ -99,13 +99,13 @@ async def verified_plan_reply(registry, prompt, previous_plan_id):
         return await tools["get_production_plan_line"](plan_id=id_, sku=key, week=day)
     if re.search(
         r"почему|объясн|строк|обосн|почему\s+столько", prompt, re.I
-    ) and not re.search(r"p95|провер|над[её]ж|уверен|интервал|довер", prompt, re.I):
+    ) and not re.search(r"провер|сверк|над[её]ж|риски", prompt, re.I):
         return ForecastToolResult(
             text="Для однозначного обоснования укажите ID плана, полный SKU и дату понедельника (YYYY-MM-DD).",
             fact_count=0,
             plan_id=id_,
         )
-    if re.search(r"p95|провер|над[её]ж|уверен|интервал|довер", prompt, re.I):
+    if re.search(r"провер|сверк|над[её]ж|риски", prompt, re.I):
         overview = await tools["get_production_plan"](plan_id=id_) if not id_ else None
         pinned = id_ or overview.plan_id
         if pinned:

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -6,12 +7,7 @@ import httpx
 import pytest
 
 from src.analytics.demand_forecast import DemandForecast, ForecastPoint, ForecastSeries
-from src.analytics.demand_history import (
-    DemandCoverage,
-    DemandCutoff,
-    DemandHistoryInput,
-    DemandMovement,
-)
+from src.analytics.demand_history import DemandCutoff
 from src.analytics.production_evidence import Location, LocationStock
 from src.analytics.production_plan import (
     Adjustment,
@@ -24,7 +20,6 @@ from src.analytics.production_plan import (
     Stock,
     build_production_plan,
 )
-from src.analytics.production_uncertainty import evaluate_forecast
 from src.integrations.onec.odata_planning import (
     AMOUNT,
     BALANCES,
@@ -273,43 +268,35 @@ def test_timing_keeps_friday_delivery_out_of_monday_and_prior_suggestions_out_of
     assert material.timing.arrivals_by_need == 20 and material.shortage == 0
 
 
-def _validation_history(points):
-    start = WEEK - timedelta(weeks=len(points))
-    weeks = [start + timedelta(weeks=i) for i in range(len(points))]
-    return DemandHistoryInput(
-        source_revision="closed",
-        mode="synthetic",
-        channel="retail",
-        skus=(PRODUCT.key,),
-        start=start,
-        end_exclusive=WEEK,
-        movements=tuple(
-            DemandMovement(
-                row_id=f"row-{i}", sku=PRODUCT.key, day=day, kind="sale", units=units
-            )
-            for i, (units, day) in enumerate(zip(points, weeks, strict=True))
-        ),
-        complete_weeks=tuple(
-            DemandCoverage(sku=PRODUCT.key, week_start=day) for day in weeks
-        ),
+@pytest.mark.anyio
+async def test_archive_ignores_retired_validation_field_when_opening_and_revising(
+    tmp_path,
+):
+    forecast, inputs = scenario()
+    database = SQLiteDatabase(tmp_path / "production.sqlite3")
+    store = ProductionPlanStore(database, "manager")
+    saved = await store.create(forecast, inputs, "mean_4")
+    async with database.connect() as conn:
+        row = await store._read(conn, saved.plan.id)
+        old_inputs = json.loads(row["inputs"])
+        old_plan = json.loads(row["body"])
+        old_inputs["forecast_checks"] = old_plan["forecast_checks"] = [
+            {"status": "insufficient_history"}
+        ]
+        await conn.execute(
+            "UPDATE production_plans SET inputs=?,body=? WHERE owner_id=? AND id=?",
+            (json.dumps(old_inputs), json.dumps(old_plan), "manager", saved.plan.id),
+        )
+        await conn.commit()
+    assert await store.get(saved.plan.id) == saved
+    assert (await store.recent())[0] == saved
+    revised = await store.revise(
+        saved.plan.id,
+        Adjustment(key=PRODUCT.key, week=WEEK, demand_delta=5, reason="Разовый заказ"),
     )
-
-
-def test_uncertainty_uses_earlier_calibration_and_reports_short_or_poor_holdout():
-    forecast, _ = scenario()
-    short = evaluate_forecast(forecast, "mean_4", _validation_history([10] * 12))
-    quiet = evaluate_forecast(forecast, "mean_4", _validation_history([10] * 36))
-    shifted = evaluate_forecast(
-        forecast, "mean_4", _validation_history([10] * 28 + [85] * 8)
-    )
-    assert [r.status for r in short] == ["insufficient_history"] * 2
-    assert all(r.upper is None for r in short)
-    assert quiet[0].status == "evaluated" and quiet[0].covered_weeks == 8
-    assert quiet[0].wilson_lower < Decimal("0.95")
-    assert shifted[0].status == "coverage_below_target"
-    assert (
-        shifted[0].lower == quiet[0].lower and shifted[0].upper == quiet[0].upper == 10
-    )
+    assert revised.parent_id == saved.plan.id
+    assert revised.plan.rows[0].quantity == 15
+    assert "forecast_checks" not in revised.plan.model_dump()
 
 
 @pytest.mark.anyio
@@ -351,7 +338,7 @@ async def test_observed_plan_requires_reviewer_comment_and_chat_has_no_model_cal
             )
         ]
     )
-    assert "покрытия" in first and saved.plan.id in first
+    assert "сверкой с регистром" in first and saved.plan.id in first
     followup = "".join(
         [
             part
