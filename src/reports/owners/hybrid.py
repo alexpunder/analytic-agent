@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -22,6 +23,10 @@ from src.integrations.marketplaces.native import (
 )
 from src.integrations.marketplaces.ozon_finance import OzonFinanceCollector
 from src.integrations.marketplaces.ozon_finance_mock import OzonFinanceMock
+from src.integrations.marketplaces.ozon_realization import (
+    OZON_REALIZATION_VERSION,
+    collect_ozon_realization,
+)
 from src.integrations.marketplaces.yandex_realization import (
     YANDEX_FINANCIAL_VERSION,
     collect_yandex_realization,
@@ -78,6 +83,7 @@ from src.reports.owners.workbooks import (
     MONTH_REFERENCE_RATES,
     TAB_VERSION,
     CostProfile,
+    LaborReference,
     WeeklyWorkbookFiles,
     read_cost_book,
     read_labor_hours,
@@ -251,6 +257,15 @@ class HybridWeekService:
                     domain="production",
                 ),
                 SourceBinding(
+                    key="production-labor-reference",
+                    provider="owners-labor-reference-v1",
+                    scope_id=inputs.labor_reference.digest or "unavailable"
+                    if inputs.labor_reference
+                    else "unavailable",
+                    mode="live",
+                    domain="production",
+                ),
+                SourceBinding(
                     key="owner-calculator",
                     provider=COST_VERSION,
                     scope_id=calculator_scope,
@@ -268,6 +283,15 @@ class HybridWeekService:
             + financial
             + (
                 SourceBinding(
+                    key="ozon-realization",
+                    provider=f"{OZON_REALIZATION_VERSION}-{ozon_route}",
+                    scope_id=market.ozon_client_id or "unconfigured"
+                    if market.ozon_mode == "live"
+                    else "demo-ozon",
+                    mode="live" if market.ozon_mode == "live" else "mock",
+                    domain=ChannelId.OZON,
+                ),
+                SourceBinding(
                     key="onec-inventory",
                     provider="onec-physical-stock-v1",
                     scope_id=inventory_id or "unconfigured",
@@ -281,7 +305,7 @@ class HybridWeekService:
                 version="1",
                 demo_only=False,
                 effective_from=periods.current.start,
-                rationale="Хранить происхождение и сопоставимость раздельно, без общего итога компании.",
+                rationale="Суммировать рабочие продажи в принятой денежной базе по одному первичному источнику на канал.",
             ),
         )
 
@@ -356,7 +380,7 @@ class HybridWeekService:
                 self._market(context, ChannelId.OZON),
                 self._yandex_sources(context),
                 self._shipments(context, profile, profile_issue),
-                self._finance(context, ChannelId.OZON),
+                self._ozon_finance_sources(context),
                 self._production(context, production_profile, production_issue),
                 self._products(context, profile),
                 self._inventory(context, inventory_profile),
@@ -526,6 +550,20 @@ class HybridWeekService:
             for row in production
             if row.metric == "output_units" and row.dimension
         }
+        reference_file = self.workbooks.labor_reference
+        reference = None
+        if reference_file and reference_file.body is not None:
+            try:
+                reference = LaborReference.model_validate_json(reference_file.body)
+            except ValueError:
+                results.append(
+                    self._source(
+                        context,
+                        "production-labor-reference",
+                        periods.current,
+                        note=("Файл контрольных часов имеет неверный формат.",),
+                    )
+                )
         for period in (periods.current, periods.previous):
             tab = sheets[period.start]
             source = self._source(
@@ -541,6 +579,48 @@ class HybridWeekService:
             results.append(source)
             if not source.snapshot_id:
                 continue
+            rows.append(
+                WeeklyObservation(
+                    "production",
+                    "timesheet_unallocated_hours",
+                    tab.unallocated_hours,
+                    source,
+                )
+            )
+            reference_hours = reference.weeks.get(period.start) if reference else None
+            if reference_hours:
+                reference_source = self._source(
+                    context,
+                    "production-labor-reference",
+                    period,
+                    snapshot_id=reference_file.digest,
+                    version="owners-labor-reference-v1",
+                    note=(
+                        f"{reference.source}. Только сравнение, расчёт часов и труда основан на табеле.",
+                    ),
+                )
+                results.append(reference_source)
+                for area, value in reference_hours.items():
+                    dimension = DimensionRef(kind="area", id=area, label=AREAS[area])
+                    rows.extend(
+                        (
+                            WeeklyObservation(
+                                "production",
+                                "timesheet_reference_hours",
+                                value,
+                                reference_source,
+                                dimension,
+                            ),
+                            WeeklyObservation(
+                                "production",
+                                "timesheet_reference_delta",
+                                tab.hours[area] - value,
+                                source,
+                                dimension,
+                                (reference_source,),
+                            ),
+                        )
+                    )
             rate_source = None
             if date(2026, 11, 23) <= period.start and period.end <= date(2026, 12, 6):
                 rate_source = self._source(
@@ -808,7 +888,10 @@ class HybridWeekService:
                         "revenue_per_client": data.amount_per_buyer,
                         "top5_share": data.top5_share,
                     }
-                    if data.invoice_ids is not None:
+                    if (
+                        data.invoice_ids is not None
+                        and len(data.invoice_ids) == data.documents
+                    ):
                         invoice_coverage.append((data.invoice_ids, data.amount, source))
                     results.append(source)
                     rows.extend(
@@ -822,19 +905,28 @@ class HybridWeekService:
                     context, key, period, note=(f"Накладные не включены: {issue}.",)
                 )
             )
-        if len(invoice_coverage) == 3 and sum(
-            len(ids) for ids, _, _ in invoice_coverage
-        ) == len(set().union(*(ids for ids, _, _ in invoice_coverage))):
+        disjoint = sum(len(ids) for ids, _, _ in invoice_coverage) == len(
+            set().union(*(ids for ids, _, _ in invoice_coverage))
+        )
+        if disjoint:
             origins = tuple(source for _, _, source in invoice_coverage)
-            rows.append(
-                WeeklyObservation(
-                    "shipments",
-                    "onec_shipment_revenue",
-                    sum((amount for _, amount, _ in invoice_coverage), Decimal(0)),
-                    origins[0],
-                    related_sources=origins[1:],
+            origin_ids = {source.id for source in origins}
+            rows = [
+                replace(row, primary_revenue=True)
+                if row.metric == "revenue" and row.source.id in origin_ids
+                else row
+                for row in rows
+            ]
+            if len(origins) == 3:
+                rows.append(
+                    WeeklyObservation(
+                        "shipments",
+                        "onec_shipment_revenue",
+                        sum((amount for _, amount, _ in invoice_coverage), Decimal(0)),
+                        origins[0],
+                        related_sources=origins[1:],
+                    )
                 )
-            )
         return results, rows
 
     @staticmethod
@@ -1001,7 +1093,15 @@ class HybridWeekService:
                 results.append(source)
                 if source.snapshot_id:
                     rows.extend(
-                        WeeklyObservation(ChannelId.WB, metric, value, source)
+                        WeeklyObservation(
+                            ChannelId.WB,
+                            metric,
+                            value,
+                            source,
+                            primary_revenue=(
+                                group == "finance" and metric == "revenue"
+                            ),
+                        )
                         for metric, value in values.items()
                     )
                     rows.extend(
@@ -1095,6 +1195,67 @@ class HybridWeekService:
         financial, finance_rows = await self._finance(context, ChannelId.YANDEX)
         return operational + financial, rows + finance_rows
 
+    async def _ozon_finance_sources(self, context):
+        accruals, rows = await self._finance(context, ChannelId.OZON)
+        config, period = self.marketplace, context.periods.current
+        key = "ozon-realization"
+        mock = config.ozon_mode == "mock"
+        try:
+            if config.ozon_mode == "disabled" or (
+                not mock and config.ozon_currency != "RUB"
+            ):
+                raise NativeSourceError("ozon_realization_currency_or_mode")
+            async with asyncio.timeout(90):
+                result = await collect_ozon_realization(
+                    Window(start=period.start, end=period.end),
+                    as_of=datetime.now(ZoneInfo(TIMEZONE)).date(),
+                    client_id="demo-ozon" if mock else config.ozon_client_id or "",
+                    api_key="offline-mock-only"
+                    if mock
+                    else config.ozon_api_key.get_secret_value(),
+                    transport=httpx.MockTransport(OzonFinanceMock(period.start))
+                    if mock
+                    else None,
+                )
+        except (NativeSourceError, ValueError, TimeoutError) as exc:
+            issue = (
+                str(exc)
+                if isinstance(exc, NativeSourceError)
+                else "проверьте период и настройки кабинета"
+            )
+            accruals.append(
+                self._source(
+                    context, key, period, note=(f"Реализация недоступна: {issue}.",)
+                )
+            )
+        else:
+            source = self._source(
+                context,
+                key,
+                period,
+                snapshot_id=result.snapshot_id,
+                version=OZON_REALIZATION_VERSION,
+                note=(
+                    "Дневной отчёт реализации: количество доставок минус количество возвратов в ценах продавца.",
+                ),
+            )
+            accruals.append(source)
+            rows.extend(
+                (
+                    WeeklyObservation(
+                        ChannelId.OZON,
+                        "revenue",
+                        result.revenue,
+                        source,
+                        primary_revenue=True,
+                    ),
+                    WeeklyObservation(
+                        ChannelId.OZON, "realized_units", result.units, source
+                    ),
+                )
+            )
+        return accruals, rows
+
     async def _finance(self, context, channel):
         config = self.marketplace
         period = context.periods.current
@@ -1162,11 +1323,14 @@ class HybridWeekService:
                         values["realization_after_all_discounts"] = (
                             result.amount_after_all_discounts
                         )
+                        if result.amount_at_seller_prices is not None:
+                            values["revenue"] = result.amount_at_seller_prices
                     provided = (
                         result.snapshot_id,
                         YANDEX_FINANCIAL_VERSION,
                         (
-                            "Месячный отчёт: доставлено минус выданные возвраты на даты событий. Денежная база включает все скидки, это не выручка до скидок площадки.",
+                            "Месячный отчёт: доставлено минус выданные возвраты в неделю события.",
+                            "Выручка в ценах продавца доступна при наличии исходной цены и всех отдельных скидок продавца.",
                         ),
                     )
             snapshot, version, note = provided
@@ -1174,7 +1338,13 @@ class HybridWeekService:
                 context, key, period, snapshot_id=snapshot, version=version, note=note
             )
             return [source], [
-                WeeklyObservation(channel, metric, value, source)
+                WeeklyObservation(
+                    channel,
+                    metric,
+                    value,
+                    source,
+                    primary_revenue=(metric == "revenue"),
+                )
                 for metric, value in values.items()
             ]
         except (NativeSourceError, ValueError, TimeoutError) as exc:
@@ -1202,7 +1372,14 @@ def _retail_points(source, candidate, drivers, dimension=None):
         "items_per_check": drivers.items_per_check if drivers else None,
     }
     return [
-        WeeklyObservation(ChannelId.RETAIL, key, value, source, dimension)
+        WeeklyObservation(
+            ChannelId.RETAIL,
+            key,
+            value,
+            source,
+            dimension,
+            primary_revenue=(dimension is None and key == "revenue"),
+        )
         for key, value in values.items()
         if value is not None
     ]

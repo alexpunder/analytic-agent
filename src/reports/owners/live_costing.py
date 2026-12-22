@@ -156,6 +156,11 @@ def calculate_costs(
                             sku=str(row.item),
                             label=row.label.strip()[:500] or "Без названия",
                             revenue=row.revenue,
+                            reason=(
+                                "Нет сопоставимого количества в штуках"
+                                if row.units is None
+                                else "Нет цены или привязки к карточке калькулятора"
+                            ),
                         )
                         for row in sorted(
                             missing, key=lambda gap: (-abs(gap.revenue), gap.item)

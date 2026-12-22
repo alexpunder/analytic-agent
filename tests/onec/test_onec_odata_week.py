@@ -70,6 +70,7 @@ from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_repo
 from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
+from src.reports.owners.hybrid_sections import WeeklyObservation, build_hybrid_report
 from src.reports.owners.models import OwnerReportRequest, WeekPeriod
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
 from src.storage.sqlite import SQLiteDatabase
@@ -241,6 +242,81 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         )
 
 
+def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
+    settings, tmp_path
+):
+    runtime = create_runtime()
+    service = HybridWeekService(
+        hybrid_archive(tmp_path / "owners.sqlite3", runtime.memory.owner_id),
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=settings,
+        wb=WBSettings(_env_file=None, enabled=True, mode="live"),
+        marketplace=MarketplaceSettings(
+            _env_file=None, ozon_mode="live", yandex_mode="live"
+        ),
+    )
+    context = service._context(OwnerReportRequest(week_start=MONDAY), None)
+    buckets = {
+        ChannelId.RETAIL: "retail-odata",
+        ChannelId.ONLINE: "onec-online",
+        ChannelId.WHOLESALE: "onec-wholesale",
+        ChannelId.GOLDEN_APPLE: "onec-golden_apple",
+        ChannelId.WB: "wb-finance",
+        ChannelId.OZON: "ozon-realization",
+        ChannelId.YANDEX: "yandex-finance",
+    }
+    sources = []
+    observations = []
+
+    def observe(channel, key, period, metric, value, *, primary=False):
+        source = service._source(context, key, period, snapshot_id="fixture")
+        sources.append(source)
+        observations.append(
+            WeeklyObservation(channel, metric, value, source, primary_revenue=primary)
+        )
+
+    for channel, key in buckets.items():
+        observe(
+            channel,
+            key,
+            context.periods.current,
+            "revenue",
+            0 if channel == ChannelId.YANDEX else 100,
+            primary=True,
+        )
+    observe(
+        ChannelId.OZON, "ozon-finance", context.periods.current, "accrual_net_rub", 900
+    )
+    observe(ChannelId.WB, "wb-orders", context.periods.current, "orders_units", 3500)
+    for channel in (ChannelId.RETAIL, ChannelId.WB):
+        observe(
+            channel,
+            buckets[channel],
+            context.periods.previous,
+            "revenue",
+            80,
+            primary=True,
+        )
+    report = build_hybrid_report(
+        context,
+        report_id="check",
+        created_at=datetime.now().astimezone(),
+        sources=tuple(sources),
+        observations=tuple(observations),
+    )
+    summary = report.sections[0].payload
+    revenue = next(
+        s.current for s in summary.series if s.current.definition_id == "revenue"
+    )
+    assert revenue.value == 600
+    assert len(revenue.source_refs) == 7
+    assert not summary.missing_revenue_channels
+    assert summary.previous_channels == (ChannelId.RETAIL, ChannelId.WB)
+    [comparison] = summary.comparable_previous
+    assert comparison.current.value == 200 and comparison.previous.value == 160
+    assert comparison.previous_change.absolute == 40
+
+
 async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     settings, tmp_path, monkeypatch
 ):
@@ -347,6 +423,12 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     assert headline_values["revenue"].value is None
     assert headline_values["onec_shipment_revenue"].value == 126
     assert len(headline_values["onec_shipment_revenue"].source_refs) == 3
+    assert headline_values["covered_revenue"].value == Decimal("145.91")
+    assert set(headline.payload.missing_revenue_channels) == {
+        ChannelId.WB,
+        ChannelId.OZON,
+        ChannelId.YANDEX,
+    }
     assert production.payload.series[0].current.value == 2
     assert production.payload.series[1].current.value == 15
     assert production.payload.areas[0].series[0].current.value == 12
@@ -366,7 +448,9 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     oz = {row.current.definition_id: row.current for row in market_rows["ozon"].series}
     assert ym["realization_after_all_discounts"].value == Decimal("695")
     assert oz["accrual_net_rub"].value == Decimal("350.10")
-    assert oz["revenue"].value is None and ym["revenue"].value is None
+    assert oz["revenue"].value == Decimal("120") and ym["revenue"].value == Decimal(
+        "755"
+    )
     assert any(
         row.current.channel == "wb" and row.current.value is not None
         for row in markets.payload.expense_series
@@ -386,7 +470,12 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     live_run = await service.create(request)
     assert live_run.status == "ready" and live_run.id != run.id
     partial = await archive.get(live_run.id)
-    assert all(row.current.value is None for row in partial.sections[0].payload.series)
+    available = {
+        row.current.definition_id: row.current.value
+        for row in partial.sections[0].payload.series
+    }
+    assert available["covered_revenue"] == revenue.value
+    assert available["revenue"] is None and available["onec_shipment_revenue"] is None
     assert partial.sections[2].payload.series[0].current.value == revenue.value
     live_keys = {"ozon-orders", "ozon-finance", "yandex-orders", "yandex-finance"}
     live_sources = [

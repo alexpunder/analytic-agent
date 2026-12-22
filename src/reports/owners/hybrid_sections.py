@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal
 
 from src.reports.owners.calculations import compare
@@ -41,10 +41,21 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 
-HYBRID_VERSION = "owners-weekly-sources-v7"
+HYBRID_VERSION = "owners-weekly-sources-v8"
+REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
-    "Нет подтверждённого общего покрытия и защиты от пересечения продаж каналов"
+    "В сводке используются рабочие продажи по первичному источнику каждого канала."
 )
+REVENUE_SCOPE = (
+    ChannelId.RETAIL,
+    ChannelId.ONLINE,
+    ChannelId.WHOLESALE,
+    ChannelId.GOLDEN_APPLE,
+    ChannelId.WB,
+    ChannelId.OZON,
+    ChannelId.YANDEX,
+)
+ONEC_SHIPMENT_CHANNELS = (ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE)
 NO_COMMERCIAL_PROFILE = (
     "Для каждого канала нужны сверенные правила отбора документов УНФ. "
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
@@ -58,6 +69,10 @@ HYBRID_PRODUCTION_METRICS = (
     "recorded_labor",
     "recorded_labor_per_item",
 )
+TIMESHEET_COMPARISON_METRICS = (
+    "timesheet_reference_hours",
+    "timesheet_reference_delta",
+)
 
 
 @dataclass(frozen=True)
@@ -70,6 +85,7 @@ class WeeklyObservation:
     source: SourceRef
     dimension: DimensionRef | None = None
     related_sources: tuple[SourceRef, ...] = ()
+    primary_revenue: bool = False
 
 
 def build_hybrid_report(
@@ -91,6 +107,7 @@ def build_hybrid_report(
     stock_items = {}
     expenses = []
     current_period = context.periods.current
+    revenues = {}
     for row in observations:
         if row.source.period is None or any(
             source.data_status != "complete"
@@ -102,6 +119,14 @@ def build_hybrid_report(
         if key in available:
             raise ValueError("Повтор показателя источника")
         available[key] = row
+        if (
+            row.primary_revenue
+            and row.channel in REVENUE_SCOPE
+            and row.source.mode == "live"
+            and row.source.period.end == row.source.period.start + timedelta(days=6)
+            and row.dimension is None
+        ):
+            revenues[row.channel, row.source.period.start] = row
         if (
             row.dimension
             and row.dimension.kind == "store"
@@ -196,6 +221,64 @@ def build_hybrid_report(
             values[f"{role}_change"] = compare(current, historical)
         return MetricSeries(current=current, **values)
 
+    def revenue_point(period, channels, definition="revenue", variant=""):
+        rows = [revenues[channel, period.start] for channel in channels]
+        selected = point(
+            SectionId.SUMMARY,
+            definition,
+            period,
+            reason="weekly_revenue_scope_incomplete",
+        )
+        if not rows:
+            return selected
+        with localcontext() as precision:
+            precision.prec = 64
+            amount = sum((Decimal(row.value) for row in rows), Decimal(0))
+        return ReportMetric.model_validate(
+            selected.model_dump()
+            | {
+                "id": selected.id + variant,
+                "value": amount,
+                "data_status": "complete",
+                "methodology_version": REVENUE_VERSION,
+                "reason": None,
+                "source_refs": tuple(row.source.id for row in rows),
+            }
+        )
+
+    included = tuple(
+        channel
+        for channel in REVENUE_SCOPE
+        if (channel, current_period.start) in revenues
+    )
+    missing = tuple(channel for channel in REVENUE_SCOPE if channel not in included)
+    comparable = {}
+    for role in ("previous", "year_ago"):
+        old_period = getattr(context.periods, role)
+        if old_period is None:
+            continue
+        matching = tuple(
+            channel
+            for channel in included
+            if (prior := revenues.get((channel, old_period.start))) is not None
+            and prior.source.scope_id
+            == revenues[channel, current_period.start].source.scope_id
+            and prior.source.methodology_version
+            == revenues[channel, current_period.start].source.methodology_version
+        )
+        if matching:
+            present = revenue_point(current_period, matching, variant=f"/{role}")
+            earlier = revenue_point(old_period, matching, variant=f"/{role}")
+            comparable[role] = (
+                matching,
+                (
+                    MetricSeries(
+                        current=present,
+                        **{role: earlier, f"{role}_change": compare(present, earlier)},
+                    ),
+                ),
+            )
+
     cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
 
     def channels(section, scope, metrics):
@@ -242,6 +325,12 @@ def build_hybrid_report(
         section(
             SectionId.SUMMARY,
             SummaryPayload(
+                total_channels=included,
+                missing_revenue_channels=missing,
+                previous_channels=comparable.get("previous", ((), ()))[0],
+                year_ago_channels=comparable.get("year_ago", ((), ()))[0],
+                comparable_previous=comparable.get("previous", ((), ()))[1],
+                comparable_year_ago=comparable.get("year_ago", ((), ()))[1],
                 stock_at=current_period.end + timedelta(days=1)
                 if stock_items
                 else None,
@@ -256,9 +345,22 @@ def build_hybrid_report(
                     )
                     for item in stock_items.values()
                 ),
-                series=tuple(
-                    series(SectionId.SUMMARY, key, reason=CHECK_COVERAGE)
-                    for key in ECONOMIC_METRICS
+                series=(
+                    MetricSeries(
+                        current=revenue_point(
+                            current_period, REVENUE_SCOPE if not missing else ()
+                        )
+                    ),
+                    MetricSeries(
+                        current=revenue_point(
+                            current_period, included, "covered_revenue"
+                        )
+                    ),
+                    *(
+                        series(SectionId.SUMMARY, key, reason=CHECK_COVERAGE)
+                        for key in ECONOMIC_METRICS
+                        if key != "revenue"
+                    ),
                 )
                 + (
                     series(
@@ -365,6 +467,7 @@ def build_hybrid_report(
                     for key in (
                         "production_order_assemblies",
                         *HYBRID_PRODUCTION_METRICS,
+                        "timesheet_unallocated_hours",
                     )
                 ),
                 areas=tuple(
@@ -378,7 +481,10 @@ def build_hybrid_report(
                                 area,
                                 NO_PRODUCTION_PROFILE,
                             )
-                            for key in HYBRID_PRODUCTION_METRICS
+                            for key in (
+                                *HYBRID_PRODUCTION_METRICS,
+                                *TIMESHEET_COMPARISON_METRICS,
+                            )
                         ),
                     )
                     for area in areas.values()

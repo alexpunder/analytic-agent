@@ -314,9 +314,19 @@ def _realization_archive(query: YandexMonthlyRequest) -> bytes:
             "DELIVERED_COUNT",
             "DELIVERED_PRICE_SUM_WITH_VAT_AND_DISCOUNTS",
             (
-                ("2026-11-29", "901", "sample-outside", 4, "2400.00"),
-                ("2026-11-30", "910", "ym-001", 2, "610.00"),
-                ("2026-12-01", "911", "ym-002", 1, "390.00"),
+                (
+                    "2026-11-29",
+                    "901",
+                    "sample-outside",
+                    4,
+                    "2400.00",
+                    "640",
+                    "0",
+                    "0",
+                    "0",
+                ),
+                ("2026-11-30", "910", "ym-001", 2, "610.00", "350", "20", "0", "5"),
+                ("2026-12-01", "911", "ym-002", 1, "390.00", "440", "10", "0", "0"),
             ),
         ),
         (
@@ -324,7 +334,7 @@ def _realization_archive(query: YandexMonthlyRequest) -> bytes:
             "RETURN_WAREHOUSE_OR_SC_ACCEPT_DATE",
             "RETURNED_COUNT",
             "RETURN_PRICE_SUM_WITH_VAT_AND_DISCOUNTS",
-            (("2026-12-02", "910", "ym-001", 1, "305.00"),),
+            (("2026-12-02", "910", "ym-001", 1, "305.00", "350", "20", "0", "5"),),
         ),
     )
     archive = io.BytesIO()
@@ -332,7 +342,19 @@ def _realization_archive(query: YandexMonthlyRequest) -> bytes:
         for name, date_col, count_col, sum_col, rows in plots:
             page = io.StringIO()
             writer = csv.writer(page, delimiter=";")
-            writer.writerow((date_col, "ORDER_ID", "YOUR_SKU", count_col, sum_col))
+            writer.writerow(
+                (
+                    date_col,
+                    "ORDER_ID",
+                    "YOUR_SKU",
+                    count_col,
+                    sum_col,
+                    "PRICE_WITH_VAT_AND_NO_DISCOUNT",
+                    "SHOP_MARKETPLACE_DISCOUNT",
+                    "SPASIBO_DISCOUNT",
+                    "YANDEX_PLUS_DISCOUNT",
+                )
+            )
             month = f"{query.year:04d}-{query.month:02d}"
             writer.writerows(row for row in rows if row[0][:7] == month)
             target.writestr(name, page.getvalue().encode("utf-8"))

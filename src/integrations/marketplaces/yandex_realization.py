@@ -20,8 +20,14 @@ from src.integrations.marketplaces.models import (
 )
 from src.integrations.marketplaces.native import NativeSourceError, request_yandex_csv
 
-YANDEX_FINANCIAL_VERSION = "yandex-realization-sheets-v1"
+YANDEX_FINANCIAL_VERSION = "yandex-realization-sheets-v2"
 MAX_REALIZATION_BYTES = 8_000_000
+SELLER_COLUMNS = (
+    "PRICE_WITH_VAT_AND_NO_DISCOUNT",
+    "SHOP_MARKETPLACE_DISCOUNT",
+    "SPASIBO_DISCOUNT",
+    "YANDEX_PLUS_DISCOUNT",
+)
 SHEETS = (
     (
         "delivered.csv",
@@ -41,14 +47,28 @@ SHEETS = (
 
 
 class YandexRealization(Contract):
-    """Доставки минус выданные возвраты. Денежная база включает все скидки."""
+    """Доставки минус выданные возвраты в двух денежных базах."""
 
     snapshot_id: str
     units: int
     amount_after_all_discounts: Exact
+    amount_at_seller_prices: Exact | None = None
 
 
-def _read_month(content: bytes, window: Window, month: date) -> tuple[int, Decimal]:
+def _seller_amount(row, units: int, paid: Decimal) -> Decimal | None:
+    try:
+        original, *discounts = (Decimal(row[column]) for column in SELLER_COLUMNS)
+    except (InvalidOperation, TypeError):
+        return None
+    if any(not value.is_finite() or value < 0 for value in (original, *discounts)):
+        return None
+    seller = (original - sum(discounts, Decimal(0))) * units
+    return seller if seller >= paid else None
+
+
+def _read_month(
+    content: bytes, window: Window, month: date
+) -> tuple[int, Decimal, Decimal | None]:
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             infos = archive.infolist()
@@ -60,6 +80,8 @@ def _read_month(content: bytes, window: Window, month: date) -> tuple[int, Decim
                 raise ValueError("archive_budget")
             net_units = 0
             amount = Decimal(0)
+            seller_amount = Decimal(0)
+            seller_complete = True
             for name, date_col, count_col, sum_col, sign in SHEETS:
                 sheet = archive.read(name).decode("utf-8-sig")
                 header = sheet.partition("\n")[0]
@@ -68,6 +90,7 @@ def _read_month(content: bytes, window: Window, month: date) -> tuple[int, Decim
                 required = {"ORDER_ID", "YOUR_SKU", date_col, count_col, sum_col}
                 if not required <= set(reader.fieldnames or ()):
                     raise ValueError("missing_columns")
+                seller_complete &= set(SELLER_COLUMNS) <= set(reader.fieldnames or ())
                 seen = set()
                 for index, row in enumerate(reader):
                     if index >= 50000:
@@ -95,7 +118,13 @@ def _read_month(content: bytes, window: Window, month: date) -> tuple[int, Decim
                     seen.add(identity)
                     net_units += sign * units
                     amount += sign * total
-        return net_units, amount
+                    if seller_complete:
+                        reference = _seller_amount(row, units, total)
+                        if reference is None:
+                            seller_complete = False
+                        else:
+                            seller_amount += sign * reference
+        return net_units, amount, seller_amount if seller_complete else None
     except (
         ValueError,
         KeyError,
@@ -135,6 +164,7 @@ async def collect_yandex_realization(
     )
     net_units = 0
     amount = Decimal(0)
+    seller_amount: Decimal | None = Decimal(0)
     previous_request = None
     for month in months:
         if not mock and previous_request is not None:
@@ -157,11 +187,17 @@ async def collect_yandex_realization(
         hashes.update(hashlib.sha256(content).digest())
         with localcontext() as precision:
             precision.prec = 64
-            units, money = _read_month(content, window, month)
+            units, money, seller = _read_month(content, window, month)
             net_units += units
             amount += money
+            seller_amount = (
+                seller_amount + seller
+                if seller_amount is not None and seller is not None
+                else None
+            )
     return YandexRealization(
         snapshot_id=hashes.hexdigest(),
         units=net_units,
         amount_after_all_discounts=amount,
+        amount_at_seller_prices=seller_amount,
     )

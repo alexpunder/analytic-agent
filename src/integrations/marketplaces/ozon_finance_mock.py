@@ -12,6 +12,7 @@ import httpx
 
 from src.integrations.marketplaces.constants import OZON_METHODS
 from src.integrations.marketplaces.contracts import validate_ozon
+from src.integrations.marketplaces.ozon_realization import ROUTE as REALIZATION_ROUTE
 
 
 def _mock_xlsx(label: str) -> bytes:
@@ -71,6 +72,36 @@ class OzonFinanceMock:
         return httpx.Response(200, json=payload)
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == REALIZATION_ROUTE:
+            if (
+                request.url.host != "api-seller.ozon.ru"
+                or request.headers.get("Api-Key") != self.api_key
+            ):
+                return httpx.Response(403)
+            if self.scenario in {"forbidden", "rate_limited"}:
+                return httpx.Response(403 if self.scenario == "forbidden" else 429)
+            day = date(**json.loads(request.content))
+            offset = (day - self.window_start).days
+            self.calls.append(
+                ("realization_day", request.url.path, json.loads(request.content))
+            )
+            rows = {
+                0: [
+                    {
+                        "rowNumber": 1,
+                        "seller_price_per_instance": 120,
+                        "delivery_commission": {"quantity": 2, "amount": 200},
+                    }
+                ],
+                2: [
+                    {
+                        "rowNumber": 1,
+                        "seller_price_per_instance": 120,
+                        "return_commission": {"quantity": 1, "amount": 100},
+                    }
+                ],
+            }
+            return httpx.Response(200, json={"rows": rows.get(offset, [])})
         if request.url.host == "ozon-reports.mock.invalid":
             if (
                 request.method != "GET"

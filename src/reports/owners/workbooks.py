@@ -10,19 +10,20 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 from xml.etree.ElementTree import ParseError
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from src.core.config import AppSettings
 from src.reports.owners.base import Contract, Date, Exact, Text
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.models import WeekPeriod
 
-TAB_VERSION = "owners-production-timesheet-v1"
+TAB_VERSION = "owners-production-timesheet-v2"
 COST_VERSION = "owners-cost-calculator-v1"
 LABOR_RATE_VERSION = "owners-labor-reference-nov-2026"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
@@ -68,6 +69,7 @@ class WeeklyWorkbookFiles:
     timesheet: WorkbookFile
     calculator: WorkbookFile
     sku_profile: WorkbookFile
+    labor_reference: WorkbookFile | None = None
 
     @classmethod
     def from_settings(cls, settings: AppSettings):
@@ -96,7 +98,27 @@ class WeeklyWorkbookFiles:
             sku_profile=load(
                 "owner_cost_profile_path", "data/owner-cost-profile.json", MAX_PROFILE
             ),
+            labor_reference=WorkbookFile.read(
+                settings.resolve_path(settings.owner_labor_reference_path), MAX_PROFILE
+            ),
         )
+
+
+class LaborReference(Contract):
+    source: Text
+    weeks: dict[Date, dict[Literal["candles", "diffusers", "body"], Exact]]
+
+    @field_validator("weeks")
+    @classmethod
+    def valid_weeks(cls, weeks):
+        if any(
+            day.weekday() or any(value < 0 for value in hours.values())
+            for day, hours in weeks.items()
+        ):
+            raise ValueError(
+                "Для контроля часов нужны понедельники и неотрицательные часы"
+            )
+        return weeks
 
 
 def normalized(value: str) -> str:
@@ -240,16 +262,17 @@ def read_labor_hours(
                         amount = _number(raw)
                     except (ValueError, InvalidOperation):
                         amount = None
-                    if area is None:
-                        if amount is not None:
-                            unallocated += amount
-                        unknown_count += 1
-                    elif (
+                    valid_work = (
                         mark in WORK_MARKS
                         and amount is not None
                         and 0 <= amount <= 24
                         and recorded[name] <= 1
-                    ):
+                    )
+                    if area is None:
+                        if valid_work:
+                            unallocated += amount
+                        unknown_count += 1
+                    elif valid_work:
                         hours[area] += amount
                     else:
                         uncertain[area] += 1

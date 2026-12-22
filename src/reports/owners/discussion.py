@@ -24,7 +24,12 @@ from src.reports.owners.constants import (
 )
 from src.reports.owners.html import metric_value
 from src.reports.owners.hybrid import hybrid_archive
-from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
+from src.reports.owners.models import (
+    OwnerReport,
+    ReportRunRef,
+    SummaryPayload,
+    WeekPeriod,
+)
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
 from src.reports.owners.summary import OwnerReportView, ReportFactView
 from src.reports.report_forecast import report_forecasts
@@ -101,6 +106,27 @@ def _demo_facts(
                 text += f". {missing_reason(point)}."
             elif point.definition_id == "physical_stock" and selected.payload.stock_at:
                 text += f" на {selected.payload.stock_at:%d.%m.%Y} 00:00 МСК"
+            if isinstance(selected.payload, SummaryPayload):
+                summary = selected.payload
+                if point.definition_id == "covered_revenue" and summary.total_channels:
+                    text += ". Учтены " + ", ".join(
+                        CHANNELS[c] for c in summary.total_channels
+                    )
+                    if summary.missing_revenue_channels:
+                        text += ". Нет сопоставимых сумм по каналам " + ", ".join(
+                            CHANNELS[c] for c in summary.missing_revenue_channels
+                        )
+                elif point.definition_id == "revenue" and point.id.endswith(
+                    ("/previous", "/year_ago")
+                ):
+                    comparable = (
+                        summary.previous_channels
+                        if point.id.endswith("/previous")
+                        else summary.year_ago_channels
+                    )
+                    text += ". Сопоставимые каналы " + ", ".join(
+                        CHANNELS[c] for c in comparable
+                    )
             for change, period in (
                 (series.previous_change, "к прошлой неделе"),
                 (series.year_ago_change, "к прошлому году"),
