@@ -2,9 +2,15 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
 from src.analytics.demand_forecast import build_demand_backtest, build_demand_forecast
 from src.analytics.demand_history import WEEK, DemandHistoryInput
+from src.reports.demand_forecast import (
+    TOOL_NAME,
+    build_forecast_answer,
+    forecast_summary,
+)
 
 
 def weekly_data(start, values):
@@ -94,3 +100,23 @@ def test_backtest_sums_errors_using_each_week_once():
     assert scores["seasonal_naive"].paired_weeks == 0
     with pytest.raises(ValueError, match="пересекаются"):
         build_demand_backtest(data, data, [start + WEEK * 4, start + WEEK * 5], 2)
+
+
+def test_saved_forecast_grounding_uses_only_tool_result():
+    start = date(2026, 9, 7)
+    data = weekly_data(start, [8, 10])
+    snapshot = build_demand_forecast(data, start + WEEK, 1, actuals=data)
+    result = forecast_summary(snapshot, sku="A")
+    messages = [
+        ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    tool_name=TOOL_NAME, content=result, tool_call_id="forecast"
+                ),
+            ]
+        )
+    ]
+    answer = build_forecast_answer(messages)
+    assert answer.fact_count == 1
+    assert "Прогноз за период 8 шт." in answer.text
+    assert "Нет сопоставимых недель прошлого года" in answer.text

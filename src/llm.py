@@ -38,6 +38,15 @@ from src.analytics.wb_grounding import (
 )
 from src.integrations.onec.odata import LIVE_ODATA_TOOLS
 from src.memory.context import recent_turns
+from src.reports.demand_forecast import POLICY as FORECAST_POLICY
+from src.reports.demand_forecast import (
+    TOOL_NAME as FORECAST_TOOL,
+)
+from src.reports.demand_forecast import (
+    build_forecast_answer,
+    forecast_parts,
+    is_forecast_request,
+)
 from src.reports.owners.grounding import POLICY as OWNER_POLICY
 from src.reports.owners.grounding import (
     has_owner_context,
@@ -115,17 +124,23 @@ async def stream_reply(
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
-    if private_onec and urlsplit(settings.api_url).hostname not in {
+    forecast_available = FORECAST_TOOL in runtime.tools.names
+    private_data = private_onec or forecast_available or bool(forecast_parts(history))
+    if private_data and urlsplit(settings.api_url).hostname not in {
         "127.0.0.1",
         "::1",
         "localhost",
     }:
-        raise ValueError("Рабочий пилот 1С разрешён только с локальной моделью")
+        raise ValueError(
+            "Рабочий пилот 1С разрешён только с локальной моделью"
+            if private_onec
+            else "Сохранённый прогноз разрешён только с локальной моделью"
+        )
     provider = OpenAIProvider(
         base_url=settings.api_url,
         api_key=settings.api_key.get_secret_value(),
         http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False)
-        if private_onec
+        if private_data
         else None,
     )
 
@@ -142,11 +157,24 @@ async def stream_reply(
         requested_wb = is_wb_data_request(prompt)
         prior_onec = has_onec_context(context)
         requested_onec = is_onec_request(prompt)
+        prior_forecast = bool(forecast_parts(context))
+        requested_forecast = (
+            forecast_available or prior_forecast
+        ) and is_forecast_request(prompt)
         owner_scope = is_owner_request(prompt) or (
-            has_owner_context(context) and not (requested_wb or requested_onec)
+            has_owner_context(context)
+            and not (requested_wb or requested_onec or requested_forecast)
+        )
+        forecast_scope = requested_forecast or (
+            prior_forecast and not (owner_scope or requested_wb or requested_onec)
         )
         guarded = (
-            owner_scope or prior_wb or requested_wb or prior_onec or requested_onec
+            owner_scope
+            or prior_wb
+            or requested_wb
+            or prior_onec
+            or requested_onec
+            or forecast_scope
         )
         chunks = []
         with capture_run_messages() as captured:
@@ -159,9 +187,13 @@ async def stream_reply(
                     owner_scope = owner_scope or bool(
                         owner_parts(result.new_messages())
                     )
+                    forecast_scope = forecast_scope or bool(
+                        forecast_parts(result.new_messages())
+                    )
                     guarded = (
                         guarded
                         or owner_scope
+                        or forecast_scope
                         or bool(
                             wb_parts(result.new_messages())
                             or onec_parts(result.new_messages())
@@ -179,12 +211,14 @@ async def stream_reply(
                 # Восстанавливаем только законченные пары, не незавершённые вызовы.
                 new_messages = list(captured[len(context) :])
                 owner_scope = owner_scope or bool(owner_parts(new_messages))
+                forecast_fallback = bool(forecast_parts(new_messages))
+                forecast_scope = forecast_scope or forecast_fallback
                 legacy_fallback = isinstance(exc, OutputTokenLimitExceeded) and (
                     wb_parts(new_messages) or onec_parts(new_messages)
                 )
-                if not (owner_scope or legacy_fallback) or not tool_pairs_complete(
-                    new_messages
-                ):
+                if not (
+                    owner_scope or forecast_fallback or legacy_fallback
+                ) or not tool_pairs_complete(new_messages):
                     raise
                 guarded = True
                 finish_reason = (
@@ -232,6 +266,16 @@ async def stream_reply(
                     if answer is None
                     else "wb-onec-grounded-v1",
                 )
+            if forecast_scope:
+                forecast_answer = build_forecast_answer(new_messages)
+                answer = GroundedAnswer(
+                    text=(answer.text + "\n\n" if answer else "")
+                    + forecast_answer.text,
+                    status=forecast_answer.status if answer is None else "source_based",
+                    fact_count=(answer.fact_count if answer else 0)
+                    + forecast_answer.fact_count,
+                    policy_version=FORECAST_POLICY,
+                )
             if answer is None:
                 raise ValueError("Нет проверяемого результата WB")
             raw_response_text = (
@@ -250,6 +294,8 @@ async def stream_reply(
                 policy_metadata["onec_grounding_policy"] = ONEC_POLICY
             if owner_scope:
                 policy_metadata["owner_grounding_policy"] = OWNER_POLICY
+            if forecast_scope:
+                policy_metadata["demand_forecast_grounding_policy"] = FORECAST_POLICY
             new_messages = with_grounded_response(
                 new_messages, answer.text, policy_metadata=policy_metadata
             )

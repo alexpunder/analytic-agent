@@ -13,6 +13,8 @@ from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.reports.chat_charts import collect_chat_charts
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.chat_charts import render_chat_charts
+from src.ui.demand_forecast import PAGE as FORECAST_PAGE
+from src.ui.demand_forecast import render_demand_forecast
 from src.ui.memory import render_memory_controls, save_conversation
 from src.ui.onec_reports import open_odata_report, render_onec_reports
 from src.ui.owner_reports import PAGE as OWNER_PAGE
@@ -57,7 +59,9 @@ def main() -> None:
     elif "app_section" not in st.session_state and st.query_params.get(OWNER_QUERY_KEY):
         st.session_state["app_section"] = OWNER_PAGE
     page = st.sidebar.radio(
-        "Раздел", ["Чат", OWNER_PAGE, "Отчёты WB", "Отчёты 1С"], key="app_section"
+        "Раздел",
+        ["Чат", OWNER_PAGE, "Отчёты WB", "Отчёты 1С", FORECAST_PAGE],
+        key="app_section",
     )
     if page == OWNER_PAGE:
         render_owner_reports(runtime)
@@ -69,6 +73,12 @@ def main() -> None:
         return
     if page == "Отчёты WB":
         render_wb_reports(runtime.settings.owner_id)
+        return
+    if page == FORECAST_PAGE:
+        path = runtime.settings.demand_forecast_path
+        render_demand_forecast(
+            runtime.settings.resolve_path(path) if path is not None else None
+        )
         return
     st.title("Чат с локальной моделью")
     st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
