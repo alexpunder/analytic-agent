@@ -1,0 +1,254 @@
+"""Товарные штуки по каналам и топ розницы с интернет-магазином."""
+
+import hashlib
+from collections import defaultdict
+from decimal import Decimal, localcontext
+from itertools import batched
+from uuid import UUID
+
+from pydantic import Field, ValidationError
+
+from src.integrations.onec.odata import (
+    DEMAND_UNIT_FIELDS,
+    DEMAND_UNIT_RESOURCE,
+    ITEM_RESOURCE,
+    PRODUCT_CATALOG_FIELDS,
+    PRODUCT_LINE_FIELDS,
+    RECEIPTS,
+    SHIPMENT_RESOURCE,
+    ODataIssue,
+    ODataSettings,
+    is_rub,
+    open_odata_client,
+)
+from src.integrations.onec.odata_shipments import ShipmentProfile, read_shipment_headers
+from src.integrations.onec.odata_week import (
+    DOCUMENT_BATCH,
+    MAX_BATCH_LINES,
+    MAX_WEEK_LINES_PER_KIND,
+    STOCK,
+    _counted_rows,
+    _read_kind,
+    _StockLine,
+)
+from src.reports.owners.base import Contract, Exact
+from src.reports.owners.constants import TOP_PRODUCTS, ChannelId
+from src.reports.owners.models import WeekPeriod
+
+PRODUCTS_VERSION = "onec-odata-weekly-products-v1"
+CLASSIFIER_TYPE = "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"
+
+
+class _Line(_StockLine):
+    unit: UUID = Field(validation_alias="ЕдиницаИзмерения")
+    unit_type: str = Field(validation_alias="ЕдиницаИзмерения_Type")
+
+
+class _Item(Contract):
+    id: UUID = Field(validation_alias="Ref_Key")
+    label: str = Field(validation_alias="Description")
+    parent: UUID = Field(validation_alias="Parent_Key")
+    kind: str | None = Field(validation_alias="ТипНоменклатуры")
+    unit: UUID | None = Field(validation_alias="ЕдиницаИзмерения_Key")
+
+
+class ProductRank(Contract):
+    id: UUID
+    label: str
+    revenue: Exact
+    units: Exact
+
+
+class WeeklyProducts(Contract):
+    content_id: str
+    quantities: dict[ChannelId, Exact]
+    top: tuple[ProductRank, ...]
+
+
+async def _by_key(client, base, resource, projection, keys, limit):
+    for batch in batched(sorted(keys), DOCUMENT_BATCH):
+        condition = " or ".join(f"Ref_Key eq guid'{key}'" for key in batch)
+        rows = await _counted_rows(client, base, resource, projection, condition, limit)
+        for row in rows:
+            if UUID(row["Ref_Key"]) not in batch:
+                raise ODataIssue("product_rows_outside_scope")
+            yield row
+
+
+async def _catalog(client, base, keys):
+    items = {}
+    frontier = keys
+    for _ in range(12):
+        if not frontier:
+            return items
+        async for row in _by_key(
+            client,
+            base,
+            ITEM_RESOURCE,
+            PRODUCT_CATALOG_FIELDS,
+            frontier,
+            DOCUMENT_BATCH,
+        ):
+            item = _Item.model_validate(row)
+            if item.id in items:
+                raise ODataIssue("duplicate_product_catalog_key")
+            items[item.id] = item
+        if not frontier <= items.keys():
+            raise ODataIssue("product_catalog_incomplete")
+        frontier = {
+            item.parent
+            for item in items.values()
+            if item.parent.int and item.parent not in items
+        }
+    raise ODataIssue("product_catalog_depth")
+
+
+def _excluded(item, catalog, excluded_folders):
+    seen = set()
+    while item.parent.int:
+        if item.parent in excluded_folders:
+            return True
+        if item.parent in seen:
+            raise ODataIssue("product_catalog_cycle")
+        seen.add(item.parent)
+        item = catalog[item.parent]
+    return False
+
+
+async def _invoice_lines(client, base, period, rule):
+    invoices = await read_shipment_headers(client, base, period, rule)
+    lines = []
+    async for row in _by_key(
+        client,
+        base,
+        SHIPMENT_RESOURCE + "_Запасы",
+        PRODUCT_LINE_FIELDS,
+        invoices,
+        MAX_BATCH_LINES,
+    ):
+        if len(lines) >= MAX_WEEK_LINES_PER_KIND:
+            raise ODataIssue("week_line_limit")
+        lines.append(_Line.model_validate(row))
+    covered = {r.reference for r in lines}
+    if any(
+        invoice.amount and id_ not in covered for id_, invoice in invoices.items()
+    ) or len({(r.reference, r.number) for r in lines}) != len(lines):
+        raise ODataIssue("shipment_product_coverage")
+    return lines
+
+
+async def read_weekly_products(
+    settings: ODataSettings,
+    period: WeekPeriod,
+    profile: ShipmentProfile,
+    *,
+    transport=None,
+) -> WeeklyProducts:
+    """Считать только закрытую разрешённую неделю; исходные строки не сохраняются."""
+    if not settings.enabled or settings.pilot_week_start != period.start:
+        raise ODataIssue("week_not_enabled")
+    base = settings.endpoint()
+    quantities = defaultdict(Decimal)
+    revenue = defaultdict(Decimal)
+    ranked_units = defaultdict(Decimal)
+    groups = []
+    try:
+        async with open_odata_client(
+            settings, base, transport, weekly=True, shipments=True, products=True
+        ) as client:
+            for kind, sign in zip(RECEIPTS, (1, -1), strict=True):
+                headers, lines = await _read_kind(
+                    client,
+                    base,
+                    kind,
+                    period.start,
+                    line_type=_Line,
+                    line_fields=PRODUCT_LINE_FIELDS,
+                )
+                if headers.keys() != lines.keys() or (
+                    headers
+                    and not await is_rub(
+                        client, base, {r.currency_key for r in headers.values()}
+                    )
+                ):
+                    raise ODataIssue("receipt_product_coverage")
+                groups.append(
+                    (
+                        ChannelId.RETAIL,
+                        sign,
+                        [row for rows in lines.values() for row in rows],
+                    )
+                )
+            for rule in profile.rules:
+                groups.append(
+                    (
+                        ChannelId(rule.domain),
+                        1,
+                        await _invoice_lines(client, base, period, rule),
+                    )
+                )
+            items = await _catalog(
+                client, base, {row.item_key for _, _, rows in groups for row in rows}
+            )
+            keys = {item.unit for item in items.values() if item.unit and item.unit.int}
+            units = {
+                UUID(row["Ref_Key"]): str(row["Code"])
+                async for row in _by_key(
+                    client,
+                    base,
+                    DEMAND_UNIT_RESOURCE,
+                    DEMAND_UNIT_FIELDS,
+                    keys,
+                    DOCUMENT_BATCH,
+                )
+            }
+    except ODataIssue:
+        raise
+    except (ValueError, TypeError, KeyError):
+        raise ODataIssue("invalid_product_rows") from None
+
+    with localcontext() as precision:
+        precision.prec = 64
+        for channel, sign, rows in groups:
+            quantities[channel] += 0
+            for row in rows:
+                item = items[row.item_key]
+                if item.kind is None:
+                    raise ODataIssue("product_type_unconfirmed")
+                if item.kind != STOCK:
+                    continue
+                if item.unit is None or item.unit not in units or row.quantity < 0:
+                    raise ODataIssue("product_unit_unconfirmed")
+                if units[item.unit] != "796":
+                    continue
+                if row.unit != item.unit or row.unit_type != CLASSIFIER_TYPE:
+                    raise ODataIssue("product_unit_conversion_required")
+                quantities[channel] += sign * row.quantity
+                if channel in (ChannelId.RETAIL, ChannelId.ONLINE) and not _excluded(
+                    item, items, profile.product_exclusion_folders
+                ):
+                    revenue[item.id] += sign * row.total
+                    ranked_units[item.id] += sign * row.quantity
+        candidates = sorted(revenue, key=lambda id_: (-revenue[id_], id_))
+        online_included = ChannelId.ONLINE in quantities
+        top = (
+            tuple(
+                ProductRank(
+                    id=id_,
+                    label=items[id_].label,
+                    revenue=revenue[id_],
+                    units=ranked_units[id_],
+                )
+                for id_ in candidates[:TOP_PRODUCTS]
+            )
+            if online_included and profile.product_exclusion_folders
+            else ()
+        )
+        content = repr(
+            (sorted(quantities.items()), tuple(row.model_dump_json() for row in top))
+        )
+        return WeeklyProducts(
+            content_id=hashlib.sha256(content.encode()).hexdigest(),
+            quantities=quantities,
+            top=top,
+        )

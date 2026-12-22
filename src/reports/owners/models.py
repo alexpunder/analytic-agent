@@ -39,6 +39,7 @@ from src.reports.owners.policies import ReportPolicy
 DataStatus = Literal["complete", "partial", "unavailable"]
 RunStatus = Literal["pending", "running", "ready", "failed"]
 Mode = Literal["mock", "live"]
+ReportMode = Literal["mock", "live", "hybrid"]
 Origin = Literal[
     "computed_from_mock", "synthetic_stub", "computed_from_live", "unavailable"
 ]
@@ -118,7 +119,7 @@ class ReportContext(Contract):
     owner_id: ID
     request: OwnerReportRequest
     periods: ReportPeriods
-    mode: Mode
+    mode: ReportMode
     policy: ReportPolicy
     bindings: tuple[SourceBinding, ...] = Field(default=(), max_length=MAX_SOURCES)
     methodology_version: ID
@@ -150,7 +151,7 @@ class ReportContext(Contract):
         ):
             raise ValueError("Политика не покрывает текущую неделю")
         require_unique([b.key for b in self.bindings], "bindings")
-        if any(b.mode != self.mode for b in self.bindings):
+        if self.mode != "hybrid" and any(b.mode != self.mode for b in self.bindings):
             raise ValueError("Нельзя смешивать режимы источников")
         return self
 
@@ -647,5 +648,5 @@ class ReportRunRef(Contract):
     revision: StrictInt = Field(ge=1)
     status: RunStatus
     data_status: DataStatus
-    mode: Mode
+    mode: ReportMode
     period: WeekPeriod

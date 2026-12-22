@@ -5,6 +5,7 @@ import ssl
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 from functools import partial
+from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
@@ -46,6 +47,27 @@ DATA_FIELDS = (
     "ВалютаДокумента_Key",
 )
 WEEK_HEADER_FIELDS = (*DATA_FIELDS, "СтруктурнаяЕдиница_Key")
+SHIPMENT_RESOURCE = "Document_РасходнаяНакладная"
+SHIPMENT_FIELDS = (*DATA_FIELDS, "Организация_Key", "Контрагент_Key", "ВидОперации")
+ASSEMBLY_RESOURCE = "Document_СборкаЗапасов"
+ASSEMBLY_FIELDS = (
+    "Ref_Key",
+    "Date",
+    "Posted",
+    "DeletionMark",
+    "ВидОперации",
+    "ЗаказНаПроизводство_Key",
+)
+ASSEMBLY_PRODUCTS = ASSEMBLY_RESOURCE + "_Продукция"
+ASSEMBLY_PRODUCT_FIELDS = (
+    "Ref_Key",
+    "LineNumber",
+    "Номенклатура_Key",
+    "Количество",
+    "ЕдиницаИзмерения",
+    "ЕдиницаИзмерения_Type",
+)
+ASSEMBLY_ITEM_FIELDS = ("Ref_Key", "Parent_Key", "ЕдиницаИзмерения_Key")
 LINE_FIELDS = (
     "Ref_Key",
     "LineNumber",
@@ -54,6 +76,14 @@ LINE_FIELDS = (
     "Сумма",
     "Всего",
     "СтруктурнаяЕдиница_Key",
+)
+PRODUCT_LINE_FIELDS = (*LINE_FIELDS, "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type")
+PRODUCT_CATALOG_FIELDS = (
+    "Ref_Key",
+    "Description",
+    "Parent_Key",
+    "ТипНоменклатуры",
+    "ЕдиницаИзмерения_Key",
 )
 ITEM_RESOURCE = "Catalog_Номенклатура"
 STORE_RESOURCE = "Catalog_СтруктурныеЕдиницы"
@@ -96,6 +126,8 @@ class ODataSettings(BaseSettings):
     enabled: bool = False
     pilot_day: date | None = None
     pilot_week_start: date | None = None
+    shipments_profile_path: Path | None = None
+    production_profile_path: Path | None = None
     web_url: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ONEC_ODATA_WEB_URL", "LINK_1C"),
@@ -184,12 +216,19 @@ async def require_read_only(
     weekly: bool = False,
     register: bool = False,
     demand_history: bool = False,
+    shipments: bool = False,
+    assemblies: bool = False,
+    products: bool = False,
 ) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
     url = request.url
     prefix = f"{base.path.rstrip('/')}/"
     resource = url.path.removeprefix(prefix) if url.path.startswith(prefix) else ""
     projections = dict.fromkeys(RECEIPTS, DATA_FIELDS)
+    if shipments:
+        projections[SHIPMENT_RESOURCE] = SHIPMENT_FIELDS
+    if assemblies:
+        projections[ASSEMBLY_RESOURCE] = ASSEMBLY_FIELDS
     if weekly:
         projections.update(dict.fromkeys(RECEIPTS, WEEK_HEADER_FIELDS))
         projections.update({entity + "_Запасы": LINE_FIELDS for entity in RECEIPTS})
@@ -204,13 +243,24 @@ async def require_read_only(
             projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
             if register:
                 projections[SALES_REGISTER] = DEMAND_REGISTER_FIELDS
+    if assemblies:
+        projections[ASSEMBLY_PRODUCTS] = ASSEMBLY_PRODUCT_FIELDS
+        projections[ITEM_RESOURCE] = ASSEMBLY_ITEM_FIELDS
+        projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
+    if products:
+        projections.update(
+            {entity + "_Запасы": PRODUCT_LINE_FIELDS for entity in RECEIPTS}
+        )
+        projections[SHIPMENT_RESOURCE + "_Запасы"] = PRODUCT_LINE_FIELDS
+        projections[ITEM_RESOURCE] = PRODUCT_CATALOG_FIELDS
+        projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
     fields = (
         ("Code",)
         if CURRENCY_RESOURCE.fullmatch(resource)
         else projections.get(resource)
     )
     options = {"$format", "$select", "$filter", "$top"}
-    if weekly and resource in projections:
+    if (weekly or shipments or assemblies) and resource in projections:
         options.add("$inlinecount")
     try:
         body = request.content
@@ -240,6 +290,9 @@ def open_odata_client(
     weekly: bool = False,
     register: bool = False,
     demand_history: bool = False,
+    shipments: bool = False,
+    assemblies: bool = False,
+    products: bool = False,
 ) -> httpx.AsyncClient:
     """Создать клиент чтения для одного ограниченного запуска."""
     username = settings.username.get_secret_value()
@@ -252,6 +305,9 @@ def open_odata_client(
         weekly=weekly,
         register=register,
         demand_history=demand_history,
+        shipments=shipments,
+        assemblies=assemblies,
+        products=products,
     )
     return httpx.AsyncClient(
         auth=httpx.BasicAuth(username, password),

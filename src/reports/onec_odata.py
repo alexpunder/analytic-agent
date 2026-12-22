@@ -283,6 +283,25 @@ class ODataWeekReports:
                 row = await cursor.fetchone()
         return UUID(row["id"]) if row else None
 
+    async def ready_for_week(
+        self, scope_key: str, week_start: date
+    ) -> ODataWeekReport | None:
+        """Прочитать последний сверенный снимок точной недели в заданном OData scope."""
+        async with self.database.connect() as connection:
+            await self._table(connection)
+            await self._origins_table(connection)
+            async with connection.execute(
+                """SELECT reports.body FROM onec_odata_week_origins AS origin
+                   JOIN onec_odata_week_reports AS reports
+                     ON reports.owner_id=origin.owner_id AND reports.id=origin.report_id
+                   WHERE origin.owner_id=? AND origin.scope_key=? AND origin.week_start=?
+                     AND json_type(reports.body, '$.audit.candidate')='object'
+                   ORDER BY reports.created_at DESC, reports.id DESC LIMIT 1""",
+                (self.owner_id, scope_key, week_start.isoformat()),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return ODataWeekReport.model_validate_json(row["body"]) if row else None
+
     async def get(self, report_id: str) -> ODataWeekReport | None:
         """Открыть свой снимок по ID через локальное хранилище."""
         async with self.database.connect() as connection:

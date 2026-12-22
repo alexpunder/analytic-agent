@@ -15,6 +15,7 @@ from src.reports.owners.constants import (
     SectionId,
 )
 from src.reports.owners.html import metric_value
+from src.reports.owners.hybrid import hybrid_archive
 from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
 from src.reports.owners.summary import OwnerReportView, ReportFactView
@@ -46,11 +47,20 @@ def _demo_facts(
     dimension: str,
 ) -> OwnerReportView:
     facts = []
+    sources = {source.id: source for source in report.sources}
     for selected in report.sections:
         if section is not None and selected.id != section:
             continue
         for series in selected.metric_series():
             point = series.current
+            point_modes = {sources[ref].mode for ref in point.source_refs}
+            if (
+                report.context.mode == "hybrid"
+                and "live" in point_modes
+                and point.dimension
+                and point.dimension.kind == "store"
+            ):
+                continue
             title = METRIC_SPECS[point.definition_id][0]
             label = " · ".join(
                 filter(
@@ -68,6 +78,12 @@ def _demo_facts(
             text = f"{title} — {metric_value(point)}"
             if label:
                 text = f"{label[:100]} · {text}"
+            if report.context.mode == "hybrid" and point.value is not None:
+                text = (
+                    "Тестовые данные · "
+                    if "mock" in point_modes
+                    else "Рабочий источник · "
+                ) + text
             if point.value is None:
                 text += f". {missing_reason(point)}."
             for change, period in (
@@ -235,6 +251,12 @@ def discussion_tools(runtime: AgentRuntime, report_id: str) -> ToolRegistry:
         retail = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
         if week := await retail.get(report_id):
             return _retail_facts(week, *filters)
+        store = hybrid_archive(
+            runtime.settings.resolve_path(runtime.settings.owner_reports_db_path),
+            runtime.memory.owner_id,
+        )
+        if report := await store.get(report_id):
+            return _demo_facts(report, *filters)
         if runtime.owner_reports and (
             report := await runtime.owner_reports.get(report_id)
         ):

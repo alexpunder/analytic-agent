@@ -71,7 +71,7 @@ class OzonFinanceSnapshot(Contract):
     нельзя отправлять в контекст модели; store/агентная проекция — отдельные этапы.
     """
 
-    mode: Literal["mock"] = "mock"
+    mode: Literal["mock", "live"] = "mock"
     version: Literal[OZON_FINANCE_VERSION] = OZON_FINANCE_VERSION
     client_id: str
     window: Window

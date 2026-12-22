@@ -397,6 +397,19 @@ class OwnerReportStore:
             row = await self._row(db, run_id) if db else None
         return _run(row) if row else None
 
+    async def recent_ready(self) -> tuple[OwnerReportRun, ...]:
+        """Перечислить до 30 последних готовых снимков текущего владельца."""
+        async with self._read() as db:
+            if db is None:
+                return ()
+            async with db.execute(
+                f"""SELECT {RUN_FIELDS} FROM owners_report_runs
+                    WHERE scope=? AND status='ready'
+                    ORDER BY finished_at DESC, revision DESC, id DESC LIMIT 30""",
+                (self.scope,),
+            ) as cursor:
+                return tuple(_run(row) for row in await cursor.fetchall())
+
     async def get_inputs(self, run_id: str) -> DemoInputs | None:
         """Прочитать зафиксированный bundle, включая stub и native mock-артефакты."""
         async with self._read() as db:
@@ -438,7 +451,7 @@ class OwnerReportStore:
             await db.commit()
 
     async def finish(self, run: OwnerReportRun, report: OwnerReport) -> None:
-        """Атомарно опубликовать семь разделов и готовую версию после записи входов."""
+        """Атомарно опубликовать семь разделов и сведения об источниках снимка."""
         if (report.id, report.revision, report.parent_id, report.status) != (
             run.id,
             run.revision,
@@ -457,7 +470,8 @@ class OwnerReportStore:
                 run,
                 "status='ready', report=?, data_status=?, finished_at=?",
                 (header, report.data_status, now),
-                "AND inputs IS NOT NULL AND julianday(deadline)>julianday('now')",
+                """AND (inputs IS NOT NULL OR json_extract(context, '$.mode')='hybrid')
+                   AND julianday(deadline)>julianday('now')""",
             ):
                 raise RuntimeError("Запуск недоступен для завершения")
             await db.executemany(

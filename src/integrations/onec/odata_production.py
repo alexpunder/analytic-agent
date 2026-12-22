@@ -1,0 +1,215 @@
+"""Диагностика проведённых документов сборки по производственным заказам."""
+
+import hashlib
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, StrictBool, ValidationError, model_validator
+
+from src.core.config import PROJECT_ROOT
+from src.integrations.onec.odata import (
+    ASSEMBLY_FIELDS,
+    ASSEMBLY_ITEM_FIELDS,
+    ASSEMBLY_PRODUCT_FIELDS,
+    ASSEMBLY_PRODUCTS,
+    ASSEMBLY_RESOURCE,
+    DEMAND_UNIT_FIELDS,
+    DEMAND_UNIT_RESOURCE,
+    ITEM_RESOURCE,
+    ODataIssue,
+    ODataSettings,
+    open_odata_client,
+)
+from src.integrations.onec.odata_week import _counted_rows
+from src.reports.owners.base import Contract, Exact
+from src.reports.owners.models import WeekPeriod
+
+ASSEMBLIES_VERSION = "onec-odata-production-assemblies-v1"
+MAX_ASSEMBLIES = 500
+EMPTY_GUID = UUID(int=0)
+PIECES_VERSION = "onec-odata-production-pieces-v1"
+AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
+Area = Literal["candles", "diffusers", "body"]
+
+
+class _Assembly(Contract):
+    id: UUID = Field(alias="Ref_Key")
+    date: datetime = Field(alias="Date")
+    posted: StrictBool = Field(alias="Posted")
+    deleted: StrictBool = Field(alias="DeletionMark")
+    operation: str = Field(alias="ВидОперации")
+    order_id: UUID = Field(alias="ЗаказНаПроизводство_Key")
+
+
+class AssemblySnapshot(Contract):
+    count: int
+    content_id: str
+    output: dict[Area, int] | None = None
+
+
+class ProductionProfile(Contract):
+    scope_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    folders: dict[UUID, Area | Literal["excluded"]] = Field(
+        min_length=1, max_length=100
+    )
+
+    @model_validator(mode="after")
+    def covers_areas(self):
+        if not AREAS.keys() <= set(self.folders.values()):
+            raise ValueError("Профиль должен охватывать все три участка")
+        return self
+
+
+class _Product(Contract):
+    document: UUID = Field(alias="Ref_Key")
+    number: int = Field(alias="LineNumber", ge=1)
+    item: UUID = Field(alias="Номенклатура_Key")
+    quantity: Exact = Field(alias="Количество", ge=0)
+    unit: UUID = Field(alias="ЕдиницаИзмерения")
+    unit_type: str = Field(alias="ЕдиницаИзмерения_Type")
+
+
+class _Item(Contract):
+    id: UUID = Field(alias="Ref_Key")
+    folder: UUID = Field(alias="Parent_Key")
+    unit: UUID = Field(alias="ЕдиницаИзмерения_Key")
+
+
+def load_production_profile(
+    path: Path | None, scope_key: str
+) -> ProductionProfile | None:
+    if path is None:
+        return None
+    try:
+        profile = ProductionProfile.model_validate_json(
+            (PROJECT_ROOT / path).read_bytes()
+        )
+    except (OSError, ValidationError):
+        raise ODataIssue("invalid_production_profile") from None
+    if profile.scope_key != scope_key:
+        raise ODataIssue("production_profile_scope")
+    return profile
+
+
+async def _by_keys(client, base, resource, projection, keys):
+    rows = []
+    keys = sorted(set(keys))
+    for offset in range(0, len(keys), 15):
+        condition = " or ".join(
+            f"Ref_Key eq guid'{key}'" for key in keys[offset : offset + 15]
+        )
+        rows.extend(
+            await _counted_rows(client, base, resource, projection, condition, 2000)
+        )
+    return rows
+
+
+async def _finished_products(client, base, assembly_ids, profile):
+    products = [
+        _Product.model_validate(row)
+        for row in await _by_keys(
+            client, base, ASSEMBLY_PRODUCTS, ASSEMBLY_PRODUCT_FIELDS, assembly_ids
+        )
+    ]
+    if {r.document for r in products} != set(assembly_ids) or len(
+        {(r.document, r.number) for r in products}
+    ) != len(products):
+        raise ODataIssue("assembly_product_coverage")
+    keys = {r.item for r in products}
+    catalog = [
+        _Item.model_validate(row)
+        for row in await _by_keys(
+            client, base, ITEM_RESOURCE, ASSEMBLY_ITEM_FIELDS, keys
+        )
+    ]
+    items = {r.id: r for r in catalog}
+    if items.keys() != keys or len(items) != len(catalog):
+        raise ODataIssue("assembly_item_coverage")
+    units = await _by_keys(
+        client,
+        base,
+        DEMAND_UNIT_RESOURCE,
+        DEMAND_UNIT_FIELDS,
+        {r.unit for r in catalog},
+    )
+    piece_keys = {UUID(row["Ref_Key"]) for row in units if str(row["Code"]) == "796"}
+    values = dict.fromkeys(AREAS, 0)
+    for row in products:
+        item = items[row.item]
+        area = profile.folders.get(item.folder)
+        if area == "excluded":
+            continue
+        if (
+            area is None
+            or row.unit != item.unit
+            or row.unit not in piece_keys
+            or row.unit_type != "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"
+            or row.quantity != row.quantity.to_integral_value()
+        ):
+            raise ODataIssue("unmapped_assembly_product_or_unit")
+        values[area] += int(row.quantity)
+    identity = "\n".join(
+        r.model_dump_json()
+        for r in sorted(products, key=lambda row: (row.document, row.number))
+    )
+    return values, identity
+
+
+async def read_assembly_count(
+    settings: ODataSettings,
+    period: WeekPeriod,
+    *,
+    transport=None,
+    profile: ProductionProfile | None = None,
+) -> AssemblySnapshot:
+    """Прочитать проведённые сборки и штучный выпуск по участкам разрешённой недели."""
+    if not settings.enabled or settings.pilot_week_start != period.start:
+        raise ODataIssue("week_not_enabled")
+    base = settings.endpoint()
+    condition = (
+        f"Posted eq true and DeletionMark eq false and ВидОперации eq 'Сборка'"
+        f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
+        f" and Date ge datetime'{period.start}T00:00:00'"
+        f" and Date lt datetime'{period.end + timedelta(days=1)}T00:00:00'"
+    )
+    seen = {}
+    output = None
+    identity = ""
+    try:
+        async with open_odata_client(
+            settings, base, transport, assemblies=True
+        ) as client:
+            raw = await _counted_rows(
+                client,
+                base,
+                ASSEMBLY_RESOURCE,
+                ASSEMBLY_FIELDS,
+                condition,
+                MAX_ASSEMBLIES,
+            )
+            for data in raw:
+                row = _Assembly.model_validate(data)
+                if (
+                    row.id in seen
+                    or not row.posted
+                    or row.deleted
+                    or row.operation != "Сборка"
+                    or row.order_id == EMPTY_GUID
+                    or not period.start <= row.date.date() <= period.end
+                ):
+                    raise ODataIssue("invalid_assembly_rows")
+                seen[row.id] = row.model_dump_json()
+            if profile is not None:
+                output, identity = await _finished_products(client, base, seen, profile)
+    except (ValidationError, KeyError, TypeError, ValueError) as exc:
+        if isinstance(exc, ODataIssue):
+            raise
+        raise ODataIssue("invalid_production_rows") from None
+    content = "\n".join(seen[id_] for id_ in sorted(seen)) + identity
+    return AssemblySnapshot(
+        count=len(seen),
+        content_id=hashlib.sha256(content.encode()).hexdigest(),
+        output=output,
+    )

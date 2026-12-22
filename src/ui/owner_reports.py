@@ -2,14 +2,18 @@
 
 import asyncio
 import sqlite3
-from datetime import timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import streamlit as st
 
 from src.agent.runtime import AgentRuntime
+from src.integrations.marketplaces.config import MarketplaceSettings
+from src.integrations.onec.odata import ODataSettings
+from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataReportStore, ODataWeekReport, ODataWeekReports
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
+from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
@@ -17,9 +21,11 @@ from src.reports.owners.models import (
     MethodologyPayload,
     MetricSeries,
     OwnerReport,
+    OwnerReportRequest,
     ProductionProductsPayload,
     ReportMetric,
     RetailPayload,
+    SourceRef,
     SummaryPayload,
 )
 from src.reports.owners.presentation import (
@@ -30,7 +36,7 @@ from src.reports.owners.presentation import (
     change_label,
     missing_reason,
 )
-from src.reports.owners.store import OwnerReportBusy
+from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
 
@@ -55,7 +61,9 @@ def _point(metric: ReportMetric | None) -> str:
     return f"{exact_label(metric.value)} {unit_label(metric.unit, metric.currency)}"
 
 
-def _table(series: tuple[MetricSeries, ...]) -> None:
+def _table(
+    series: tuple[MetricSeries, ...], sources: dict[str, SourceRef] | None = None
+) -> None:
     if not series:
         st.caption("Показатели недоступны.")
         return
@@ -64,6 +72,20 @@ def _table(series: tuple[MetricSeries, ...]) -> None:
             "Разрез": _label(row.current),
             "Показатель": METRIC_SPECS[row.current.definition_id][0],
             "Текущая": _point(row.current),
+            **(
+                {
+                    "Данные": ", ".join(
+                        dict.fromkeys(
+                            ORIGINS[sources[id_].origin]
+                            for id_ in row.current.source_refs
+                        )
+                    )
+                    if row.current.value is not None
+                    else "—"
+                }
+                if sources is not None
+                else {}
+            ),
             "Предыдущая": _point(row.previous),
             "Изменение к предыдущей": change_label(row.previous_change),
             "Год назад": _point(row.year_ago),
@@ -157,7 +179,11 @@ def _coverage(payload: SummaryPayload | RetailPayload, *, key: str) -> None:
 
 
 def _render_summary(
-    payload: SummaryPayload, economics: ChannelEconomicsPayload, *, key: str
+    payload: SummaryPayload,
+    economics: ChannelEconomicsPayload,
+    *,
+    key: str,
+    sources: dict[str, SourceRef] | None = None,
 ) -> None:
     current = next(
         (
@@ -222,6 +248,12 @@ def _render_summary(
                 metric = series.current if series else None
                 unit = unit_label(metric.unit, metric.currency) if metric else ""
                 render_metric(CHANNELS[channel], metric.value if metric else None, unit)
+                if (
+                    sources is not None
+                    and metric is not None
+                    and metric.value is not None
+                ):
+                    st.caption(ORIGINS[sources[metric.source_refs[0]].origin])
                 if series is not None and series.previous is not None:
                     st.caption(
                         f"К прошлой неделе {change_label(series.previous_change)}"
@@ -231,12 +263,30 @@ def _render_summary(
                         f"К прошлому году {change_label(series.year_ago_change)}"
                     )
 
-    _breakdown(
-        tuple(series for series in by_channel.values() if series is not None),
-        "revenue",
-        "Выручка по направлениям",
-        key=f"{key}-channels",
+    channel_series = tuple(
+        series for series in by_channel.values() if series is not None
     )
+    if sources is None:
+        _breakdown(
+            channel_series, "revenue", "Выручка по направлениям", key=f"{key}-channels"
+        )
+    else:
+        for mode, title in (
+            ("live", "Рабочие источники"),
+            ("mock", "Тестовые источники"),
+        ):
+            group = tuple(
+                series
+                for series in channel_series
+                if series.current.value is not None
+                and sources[series.current.source_refs[0]].mode == mode
+            )
+            _breakdown(
+                group,
+                "revenue",
+                f"Выручка по направлениям · {title}",
+                key=f"{key}-{mode}",
+            )
     with st.expander("Показатели выбранных каналов"):
         _table(payload.series)
     _coverage(payload, key=key)
@@ -282,11 +332,21 @@ def render_owner_snapshot(report: OwnerReport) -> None:
         f"Версия {report.revision} · {DATA_STATES[report.data_status]} · "
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
-    st.warning("Демонстрационные показатели. Пропуски в данных отображаются как «—».")
+    if report.context.mode == "hybrid":
+        st.warning(
+            "Рабочие и тестовые источники показаны раздельно. Общий итог компании "
+            "появится после сверки покрытия каналов."
+        )
+    else:
+        st.warning(
+            "Демонстрационные показатели. Пропуски в данных отображаются как «—»."
+        )
     economics = next(
         s.payload for s in report.sections if s.id == SectionId.CHANNEL_ECONOMICS
     )
     tabs = st.tabs([section.title for section in report.sections])
+    source_by_id = {source.id: source for source in report.sources}
+    hybrid_sources = source_by_id if report.context.mode == "hybrid" else None
     for section, tab in zip(report.sections, tabs, strict=True):
         with tab:
             payload = section.payload
@@ -295,8 +355,25 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 _sources(report, payload)
                 continue
             st.caption(DATA_STATES[section.data_status])
+            if report.context.mode == "hybrid":
+                current = [
+                    source_by_id[id_]
+                    for id_ in section.source_refs
+                    if (span := source_by_id[id_].period) and span.start == period.start
+                ]
+                if current:
+                    captions = (
+                        f"{source.binding_key} · {ORIGINS[source.origin]}"
+                        for source in current
+                    )
+                    st.caption(" · ".join(captions))
             if isinstance(payload, SummaryPayload):
-                _render_summary(payload, economics, key=key)
+                _render_summary(
+                    payload,
+                    economics,
+                    key=key,
+                    sources=hybrid_sources,
+                )
             elif isinstance(payload, RetailPayload):
                 _table(payload.series)
                 with st.expander("Показатели магазинов"):
@@ -322,7 +399,7 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                         _breakdown(series, metric, title, key=f"{key}-{metric}")
             else:
                 series = tuple(s for row in payload.rows for s in row.series)
-                _table(series)
+                _table(series, hybrid_sources)
                 _breakdown(series, "revenue", "Выручка по каналам", key=key)
                 if isinstance(payload, ChannelEconomicsPayload):
                     _breakdown(
@@ -350,7 +427,7 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                     )
                     if payload.expense_series:
                         with st.expander("Диагностические расходы площадок"):
-                            _table(payload.expense_series)
+                            _table(payload.expense_series, hybrid_sources)
             if section.facts or section.limitations:
                 with st.expander("Наблюдения и ограничения"):
                     for fact in section.facts:
@@ -455,11 +532,66 @@ def _render_working_retail(
     st.caption(f"Снимок {report.report_id}")
 
 
+def _hybrid_service(
+    runtime: AgentRuntime, archive: OwnerReportStore
+) -> HybridWeekService:
+    return HybridWeekService(
+        archive,
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=ODataSettings(),
+        wb=WBSettings(),
+        marketplace=MarketplaceSettings(),
+    )
+
+
+def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> None:
+    recent = asyncio.run(archive.recent_ready())
+    if recent:
+        choices = {run.id: run for run in recent}
+        selected = st.selectbox(
+            "Последние недельные отчёты",
+            list(choices),
+            format_func=lambda id_: (
+                f"{choices[id_].period.start:%d.%m.%Y} · версия {choices[id_].revision}"
+            ),
+        )
+        st.button(
+            "Открыть архивный снимок", on_click=open_owner_report, args=(selected,)
+        )
+    today = datetime.now(ZoneInfo(TIMEZONE)).date()
+    latest = today - timedelta(days=today.weekday() + 7)
+    with st.form("hybrid_week_create"):
+        start = st.date_input(
+            "Начало закрытой недели", value=ODataSettings().pilot_week_start or latest
+        )
+        yoy = st.checkbox("Загрузить годовое сравнение WB", value=False)
+        create = st.form_submit_button("Собрать недельный отчёт")
+    if create:
+        try:
+            with st.spinner("Читаем разрешённые источники…"):
+                run = asyncio.run(
+                    _hybrid_service(runtime, archive).create(
+                        OwnerReportRequest(week_start=start, include_yoy=yoy)
+                    )
+                )
+        except (ValueError, sqlite3.Error, OSError):
+            st.warning(
+                "Проверьте понедельник недели и настройки подключённых источников."
+            )
+        else:
+            st.query_params[QUERY_KEY] = run.id
+            st.rerun()
+
+
 def render_owner_reports(runtime: AgentRuntime) -> None:
     """Открыть свой снимок по ID, проверить состояние или явно обновить отчёт."""
     st.title(PAGE)
     service = runtime.owner_reports
     retail = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    archive = hybrid_archive(
+        runtime.settings.resolve_path(runtime.settings.owner_reports_db_path),
+        runtime.memory.owner_id,
+    )
     report_id = st.query_params.get(QUERY_KEY, "")
     with st.form("owner_report_open"):
         entered = st.text_input("ID отчёта", value=report_id, max_chars=100)
@@ -468,9 +600,40 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         st.query_params[QUERY_KEY] = entered.strip()
         st.rerun()
     if not report_id:
-        st.info(
-            "Запустите недельный отчёт в блоке «Типовые задачи» чата или введите ID."
+        _render_hybrid_create(runtime, archive)
+        return
+    status = asyncio.run(archive.status(report_id))
+    if status is not None:
+        if status.status != "ready":
+            st.info(
+                "Снимок ещё собирается."
+                if status.status == "running"
+                else "Сборка остановилась. Запустите тот же отчёт повторно."
+            )
+            if status.status == "running":
+                st.button("Проверить состояние", key="weekly_report_poll")
+            return
+        report = asyncio.run(archive.get(report_id))
+        if report is None:
+            st.error("Готовый снимок недоступен.")
+            return
+        st.button(
+            "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
         )
+        if st.button("Обновить отчёт", key="hybrid_refresh"):
+            try:
+                with st.spinner("Собирается следующая версия…"):
+                    updated = asyncio.run(
+                        _hybrid_service(runtime, archive).create(
+                            report.context.request, refresh_id=report_id
+                        )
+                    )
+            except (ValueError, sqlite3.Error, OSError):
+                st.warning("Обновление недоступно. Проверьте конфигурацию источников.")
+            else:
+                st.query_params[QUERY_KEY] = updated.id
+                st.rerun()
+        render_owner_snapshot(report)
         return
     try:
         week = asyncio.run(retail.get(report_id))
