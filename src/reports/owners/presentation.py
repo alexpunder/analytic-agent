@@ -1,8 +1,10 @@
-"""Общие подписи экрана и PDF отчёта руководителя."""
+"""Общие подписи экрана и письма с отчётом руководителя."""
 
 from src.reports.formatting import exact_label
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.models import MetricChange, ReportMetric
+
+REPORT_QUERY_KEY = "owner_report"
 
 CHANNELS = {
     ChannelId.RETAIL: "Розница",

@@ -80,14 +80,20 @@ def main() -> None:
             runtime.settings.resolve_path(path) if path is not None else None
         )
         return
-    st.title("Чат с локальной моделью")
-    st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
-    render_task_cards(runtime)
-
     if "messages" not in st.session_state:
         clear_chat()
     if "conversation_id" not in st.session_state:
         st.session_state.conversation_id = str(uuid4())
+    if report_id := st.session_state.pop("requested_report_discussion", None):
+        clear_chat()
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": "Задайте вопрос о показателях выбранной версии отчёта.",
+                "owner_report_id": report_id,
+                "report_context_id": report_id,
+            }
+        )
 
     with st.sidebar:
         st.header("Диалог")
@@ -95,6 +101,15 @@ def main() -> None:
         st.button("Новый диалог", on_click=clear_chat)
         st.caption("Диалоги сохраняются локально. Новый диалог не удаляет старые.")
         render_memory_controls(runtime.memory)
+
+    messages = st.session_state.messages
+    active_report = messages[0].get("report_context_id") if messages else None
+    if active_report is not None:
+        st.title("Обсуждение отчёта")
+    else:
+        st.title("Чат с локальной моделью")
+        st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
+        render_task_cards(runtime)
 
     for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
@@ -176,7 +191,9 @@ def main() -> None:
         status = ReplyStatus()
 
         def response_stream() -> Iterator[str]:
-            for chunk in stream_reply_sync(prompt, history, settings, status=status):
+            for chunk in stream_reply_sync(
+                prompt, history, settings, status=status, report_id=active_report
+            ):
                 chunks.append(chunk)
                 yield chunk
 

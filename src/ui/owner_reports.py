@@ -26,6 +26,7 @@ from src.reports.owners.presentation import (
     CHANNELS,
     DATA_STATES,
     ORIGINS,
+    REPORT_QUERY_KEY,
     change_label,
     missing_reason,
 )
@@ -34,7 +35,7 @@ from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
 
 PAGE = "Отчёты руководителя"
-QUERY_KEY = "owner_report"
+QUERY_KEY = REPORT_QUERY_KEY
 PERIOD_LABELS = (
     "Текущая неделя",
     "Предыдущая неделя",
@@ -364,6 +365,12 @@ def open_owner_report(report_id: str) -> None:
     st.session_state["requested_section"] = PAGE
 
 
+def discuss_owner_report(report_id: str) -> None:
+    """Запросить новый диалог с привязкой к открытому снимку."""
+    st.session_state["requested_section"] = "Чат"
+    st.session_state["requested_report_discussion"] = report_id
+
+
 def _render_working_retail(
     report: ODataWeekReport, stores: tuple[ODataReportStore, ...]
 ) -> None:
@@ -469,6 +476,11 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         week = asyncio.run(retail.get(report_id))
         if week is not None:
             stores = asyncio.run(retail.get_store_evidence(report_id))
+            st.button(
+                "Задать вопрос об отчёте",
+                on_click=discuss_owner_report,
+                args=(report_id,),
+            )
             _render_working_retail(week, stores or ())
             return
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
@@ -496,6 +508,9 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         st.caption(
             "Чтобы заменить ручные входы, загрузите новый файл к исходному отчёту."
         )
+    st.button(
+        "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
+    )
     if st.button(
         "Обновить отчёт",
         disabled=imported or "create_owner_report" not in runtime.tools.names,

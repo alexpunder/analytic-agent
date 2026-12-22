@@ -48,6 +48,7 @@ from src.reports.onec_odata_reconciliation import (
     reconcile_odata_stores,
 )
 from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_report
+from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
 from src.storage.sqlite import SQLiteDatabase
 
@@ -750,6 +751,32 @@ async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monke
     assert [item.value for item in restored.metric] == [
         item.value for item in reopened.metric
     ]
+    next(
+        b for b in restored.button if b.label == "Задать вопрос об отчёте"
+    ).click().run()
+    assert restored.title[0].value == "Обсуждение отчёта"
+    assert (
+        restored.session_state.messages[0]["report_context_id"]
+        == result.report.report_id
+    )
+
+    [tool] = discussion_tools(runtime, result.report.report_id).definitions
+    view = await tool.function(metric="revenue")
+    assert view.run.id == result.report.report_id and view.run.mode == "live"
+    [fact] = view.facts
+    assert fact.text == "Нетто-выручка — 19,91 ₽"
+    assert not (await tool.function(metric="прибыль")).facts
+    assert not (await tool.function(dimension="Пилотная точка")).facts
+    with pytest.raises(ValueError, match="локальной моделью"):
+        _ = [
+            part
+            async for part in stream_reply(
+                "Какая была выручка?",
+                [],
+                ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
+                report_id=result.report.report_id,
+            )
+        ]
 
 
 async def test_release_status_opens_ready_archive_after_failure(settings, monkeypatch):

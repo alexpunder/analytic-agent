@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -46,6 +46,11 @@ from src.reports.demand_forecast import (
     build_forecast_answer,
     forecast_parts,
     is_forecast_request,
+)
+from src.reports.owners.discussion import (
+    DISCUSSION_INSTRUCTIONS,
+    DISCUSSION_TOOL,
+    discussion_tools,
 )
 from src.reports.owners.grounding import POLICY as OWNER_POLICY
 from src.reports.owners.grounding import (
@@ -96,6 +101,7 @@ async def stream_reply(
     settings: ChatSettings,
     *,
     status: ReplyStatus | None = None,
+    report_id: str | None = None,
 ) -> AsyncIterator[str]:
     """Выдать обычный поток либо WB-представление с привязкой к инструментам.
 
@@ -107,6 +113,7 @@ async def stream_reply(
         status: При передаче получает причину завершения, версию WB-политики
             и исходный черновик. Вызывающий код сохраняет аудит отдельно от
             показанного пользователю текста; здесь нет записи в SQLite.
+        report_id: Закреплённый снимок для диалога, открытого со страницы отчёта.
 
     Yields:
         Текстовые дельты обычного чата. При WB-возвратах, явном WB-запросе или
@@ -121,16 +128,28 @@ async def stream_reply(
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
     runtime = create_runtime()
+    if report_id is not None:
+        runtime = replace(runtime, tools=discussion_tools(runtime, report_id))
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
     forecast_available = FORECAST_TOOL in runtime.tools.names
-    private_data = private_onec or forecast_available or bool(forecast_parts(history))
+    private_discussion = report_id is not None or any(
+        part.tool_name == DISCUSSION_TOOL for part in owner_parts(history)
+    )
+    private_data = (
+        private_discussion
+        or private_onec
+        or forecast_available
+        or bool(forecast_parts(history))
+    )
     if private_data and urlsplit(settings.api_url).hostname not in {
         "127.0.0.1",
         "::1",
         "localhost",
     }:
+        if private_discussion:
+            raise ValueError("Обсуждение отчёта доступно только с локальной моделью")
         raise ValueError(
             "Рабочий пилот 1С разрешён только с локальной моделью"
             if private_onec
@@ -150,6 +169,7 @@ async def stream_reply(
             runtime,
             max_tokens=settings.max_tokens,
             timeout_seconds=settings.timeout_seconds,
+            instructions=DISCUSSION_INSTRUCTIONS if report_id is not None else None,
         )
 
         context = recent_turns(history, runtime.settings.history_turns)
@@ -161,9 +181,13 @@ async def stream_reply(
         requested_forecast = (
             forecast_available or prior_forecast
         ) and is_forecast_request(prompt)
-        owner_scope = is_owner_request(prompt) or (
-            has_owner_context(context)
-            and not (requested_wb or requested_onec or requested_forecast)
+        owner_scope = (
+            report_id is not None
+            or is_owner_request(prompt)
+            or (
+                has_owner_context(context)
+                and not (requested_wb or requested_onec or requested_forecast)
+            )
         )
         forecast_scope = requested_forecast or (
             prior_forecast and not (owner_scope or requested_wb or requested_onec)
@@ -237,8 +261,9 @@ async def stream_reply(
                 answer, owner_report_id = owner_answer(
                     new_messages,
                     draft if finish_reason in (None, "stop") else "",
-                    enabled=runtime.owner_reports is not None,
+                    enabled=report_id is not None or runtime.owner_reports is not None,
                     model_failed=finish_reason not in (None, "stop"),
+                    discussion=report_id is not None,
                 )
             else:
                 answer = (
@@ -327,6 +352,7 @@ def stream_reply_sync(
     settings: ChatSettings,
     *,
     status: ReplyStatus | None = None,
+    report_id: str | None = None,
 ) -> Iterator[str]:
     """Мост в Streamlit: весь async-поток потребляет одна задача и один контекст."""
     with asyncio.Runner() as runner:
@@ -334,8 +360,9 @@ def stream_reply_sync(
 
         async def produce() -> None:
             try:
+                options = {"report_id": report_id} if report_id is not None else {}
                 async with aclosing(
-                    stream_reply(prompt, history, settings, status=status)
+                    stream_reply(prompt, history, settings, status=status, **options)
                 ) as stream:
                     async for chunk in stream:
                         await events.put(chunk)

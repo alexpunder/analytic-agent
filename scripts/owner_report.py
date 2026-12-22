@@ -67,7 +67,7 @@ async def _run(args: argparse.Namespace) -> int:
     elif args.command == "status":
         result = await service.status(args.id)
     elif args.command == "mailpit":
-        status = await deliver_demo_report(service.store, args.id, args.browser)
+        status = await deliver_demo_report(service.store, args.id)
         print(json.dumps({"report_id": args.id, "delivery": status}))
         return int(status != "sent")
     else:
@@ -99,11 +99,8 @@ def main() -> int:
     )
     manual.add_argument("id", help="ID исходного демонстрационного отчёта")
     manual.add_argument("input", type=Path, help="Файл owners-manual-v1 в JSON")
-    mailpit = commands.add_parser("mailpit", help="Отправить снимок как PDF в Mailpit")
+    mailpit = commands.add_parser("mailpit", help="Отправить снимок письмом в Mailpit")
     mailpit.add_argument("id", help="ID готового демонстрационного отчёта")
-    mailpit.add_argument(
-        "--browser", type=Path, help="Путь к Chromium или Edge для первой отправки"
-    )
     for action, help_text in (
         ("get", "Открыть готовый снимок"),
         ("status", "Прочитать состояние запуска"),

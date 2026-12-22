@@ -6,25 +6,26 @@ from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime
-from pathlib import Path
+from urllib.parse import urlencode
 
 from src.reports.owners.constants import SectionId
-from src.reports.owners.models import OwnerReport
-from src.reports.owners.pdf import (
+from src.reports.owners.html import (
     DEMO_NOTICE,
     metric_value,
     period_label,
-    render_report_pdf,
+    render_report_html,
 )
-from src.reports.owners.presentation import DATA_STATES
+from src.reports.owners.models import OwnerReport
+from src.reports.owners.presentation import DATA_STATES, REPORT_QUERY_KEY
 from src.reports.owners.store import MailStatus, OwnerReportStore
 
 SENDER = "reports@analytic-agent.test"
 RECIPIENT = "owner@analytic-agent.test"
 
 
-def _message(report: OwnerReport, pdf: bytes) -> bytes:
+def _message(report: OwnerReport) -> bytes:
     period = report.context.periods.current
+    report_url = f"http://127.0.0.1:8501/?{urlencode({REPORT_QUERY_KEY: report.id})}"
     revenue = next(
         (
             series.current
@@ -46,15 +47,11 @@ def _message(report: OwnerReport, pdf: bytes) -> bytes:
         f"{DEMO_NOTICE}\n"
         f"{DATA_STATES[report.data_status]}.\n"
         f"Выручка выбранных каналов — {metric_value(revenue)}.\n"
-        f"Во вложении семь разделов отчёта. Версия {report.revision}.\n"
+        f"Версия {report.revision}.\n"
         f"ID снимка {report.id}.\n"
+        f"Открыть отчёт и задать вопрос в приложении — {report_url}\n"
     )
-    msg.add_attachment(
-        pdf,
-        maintype="application",
-        subtype="pdf",
-        filename=f"report-{period.start}.pdf",
-    )
+    msg.add_alternative(render_report_html(report, report_url), subtype="html")
     return msg.as_bytes()
 
 
@@ -81,13 +78,11 @@ def _submit(message: bytes) -> MailStatus:
         smtp.close()
 
 
-async def deliver_demo_report(
-    store: OwnerReportStore, report_id: str, browser: Path | None
-) -> MailStatus:
+async def deliver_demo_report(store: OwnerReportStore, report_id: str) -> MailStatus:
     """Доставить сохранённый mock-снимок в localhost Mailpit.
 
-    Browser нужен для первого письма. Повтор после временного сбоя использует
-    ранее сохранённое MIME. Финальный или неопределённый статус блокирует
+    Повтор после временного сбоя использует прежнее сохранённое MIME.
+    Финальный или неопределённый статус блокирует
     повторную отправку того же снимка.
     """
     claim = await store.claim_mail(report_id)
@@ -95,10 +90,7 @@ async def deliver_demo_report(
         report = await store.get(report_id)
         if report is None or report.context.mode != "mock" or report.status != "ready":
             raise ValueError("Mailpit принимает только готовый демонстрационный отчёт")
-        if browser is None:
-            raise ValueError("Для первой отправки укажите --browser")
-        pdf = await asyncio.to_thread(render_report_pdf, report, browser)
-        claim = await store.claim_mail(report_id, _message(report, pdf))
+        claim = await store.claim_mail(report_id, _message(report))
     if claim is None:
         raise RuntimeError("Письмо не удалось сохранить перед отправкой")
     status, message = claim

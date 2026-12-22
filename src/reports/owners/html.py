@@ -1,9 +1,6 @@
-"""Печатная версия сохранённого демонстрационного отчёта."""
+"""HTML-представление сохранённого демонстрационного отчёта для письма."""
 
-import subprocess
 from html import escape
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from src.reports.formatting import exact_label, unit_label
@@ -26,18 +23,13 @@ from src.reports.owners.presentation import (
 )
 
 DEMO_NOTICE = "Демонстрационные данные. Бизнес-приёмка не проводилась."
-MAX_PDF_BYTES = 4 * 1024 * 1024
-PRINT_STYLE = """
-@page { size: A4 landscape; margin: 14mm 13mm; }
+REPORT_STYLE = """
 body { font: 10pt/1.35 Arial, "DejaVu Sans", sans-serif; color: #17283e; }
 h1 { font-size: 24pt; margin: 0 0 8px; }
-h2 { font-size: 16pt; margin: 0 0 8px; break-after: avoid; }
+h2 { font-size: 16pt; margin: 1.4em 0 8px; }
 p { margin: 6px 0; }
 .notice { border-left: 4px solid #9a5c14; padding-left: 8px; }
-section.report-section { break-before: page; }
 table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 9pt; }
-thead { display: table-header-group; }
-tr { break-inside: avoid; }
 td, th { text-align: left; vertical-align: top; padding: 5px 6px;
          border-bottom: 1px solid #c7d1dd; overflow-wrap: anywhere; }
 th { color: #31465f; }
@@ -88,7 +80,7 @@ def _list(items: tuple[str, ...]) -> str:
     )
 
 
-def render_report_html(report: OwnerReport) -> str:
+def render_report_html(report: OwnerReport, report_url: str) -> str:
     """Развернуть семь сохранённых разделов в локальный HTML без сборки и пересчёта."""
     sections = []
     for section in report.sections:
@@ -180,9 +172,8 @@ def render_report_html(report: OwnerReport) -> str:
                     for source in report.sources
                 ],
             ) + _list(payload.exclusions)
-        section_class = ' class="report-section"' if sections else ""
         sections.append(
-            f"<section{section_class}><h2>{escape(section.title)}</h2>"
+            f"<section><h2>{escape(section.title)}</h2>"
             f"<p>{DATA_STATES[section.data_status]}</p>{details}{table}"
             f"{_list(tuple(map(limitation_label, section.limitations)))}"
             "</section>"
@@ -192,44 +183,11 @@ def render_report_html(report: OwnerReport) -> str:
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta http-equiv="Content-Security-Policy" '
         "content=\"default-src 'none'; style-src 'unsafe-inline'\">"
-        f"<title>Отчёт руководителя</title><style>{PRINT_STYLE}</style></head>"
+        f"<title>Отчёт руководителя</title><style>{REPORT_STYLE}</style></head>"
         "<body><h1>Отчёт руководителя</h1>"
         f"<p>{period_label(report.context.periods.current)} · версия {report.revision}</p>"
         f"<p>Сформировано {created:%d.%m.%Y %H:%M} (Москва) · снимок {escape(report.id)}</p>"
         f'<p class="notice">{DEMO_NOTICE} {DATA_STATES[report.data_status]}.</p>'
+        f'<p><a href="{escape(report_url)}">Открыть отчёт в приложении и задать вопрос</a></p>'
         f"{''.join(sections)}</body></html>"
     )
-
-
-def render_report_pdf(report: OwnerReport, browser: Path) -> bytes:
-    """Напечатать HTML сохранённого снимка через установленный Chromium или Edge."""
-    binary = browser.resolve(strict=True)
-    with TemporaryDirectory(prefix="owner-report-print-") as directory:
-        root = Path(directory)
-        html = root / "report.html"
-        pdf = root / "report.pdf"
-        html.write_text(render_report_html(report), encoding="utf-8")
-        try:
-            subprocess.run(
-                [
-                    str(binary),
-                    "--headless",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--disable-background-networking",
-                    "--no-pdf-header-footer",
-                    f"--user-data-dir={root / 'browser-profile'}",
-                    f"--print-to-pdf={pdf}",
-                    html.as_uri(),
-                ],
-                check=True,
-                timeout=60,
-                capture_output=True,
-            )
-            with pdf.open("rb") as file:
-                body = file.read(MAX_PDF_BYTES + 1)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise ValueError("Chromium не смог напечатать отчёт в PDF") from exc
-    if not body.startswith(b"%PDF-") or len(body) > MAX_PDF_BYTES:
-        raise ValueError("Получен некорректный PDF или размер превышает 4 МиБ")
-    return body
