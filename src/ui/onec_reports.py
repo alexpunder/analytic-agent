@@ -1,23 +1,31 @@
-"""Страница готовых demo-отчётов 1С; rerun не запускает сбор."""
+"""Архив отчётов 1С и состояние планового выпуска из локальной базы."""
 
 import asyncio
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime
 
 import streamlit as st
 
 from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.config import OneCSettings
+from src.integrations.onec.odata import ODataSettings
 from src.integrations.onec.retail import RetailService
 from src.memory.store import MemoryStore
 from src.reports.onec import RetailReportService, retail_breakdown_charts
-from src.reports.onec_odata import ODataWeekReports, ODataWeekResult, render_odata_week
+from src.reports.onec_odata import (
+    ODATA_WEEK_ISSUES,
+    ODataWeekReports,
+    ODataWeekResult,
+    render_odata_week,
+)
+from src.reports.onec_odata_schedule import read_weekly_release
+from src.reports.owners.schedule import WeeklyReportSchedule, plan_weekly_report
 from src.ui.charts import render_chart, render_metric, unit_label
 from src.ui.owner_reports import open_owner_report
 
 
 def open_odata_report(report_id: str) -> None:
-    """Перейти из ответа чата в готовый отчёт розницы."""
+    """Выбрать сохранённый снимок розницы по ID в архиве отчётов 1С."""
     st.session_state.requested_section = "Отчёты 1С"
     st.session_state.onec_report_source = "Рабочая УНФ · пилот OData"
     st.session_state.onec_odata_report_selection = report_id
@@ -39,6 +47,7 @@ def render_onec_reports(memory: MemoryStore) -> None:
 
 
 def _render_odata_reports(reports: ODataWeekReports) -> None:
+    _render_release_status(reports)
     try:
         rows = list(asyncio.run(reports.recent()))
         selected = st.session_state.get("onec_odata_report_selection")
@@ -75,6 +84,64 @@ def _render_odata_reports(reports: ODataWeekReports) -> None:
     st.button(
         "Открыть в отчёте ЛПР", on_click=open_owner_report, args=(report.report_id,)
     )
+
+
+def _render_release_status(reports: ODataWeekReports) -> None:
+    st.subheader("Плановый выпуск")
+    try:
+        settings = ODataSettings()
+        slot = plan_weekly_report(datetime.now(UTC), WeeklyReportSchedule())
+        release = asyncio.run(read_weekly_release(reports, settings, slot))
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        st.warning("Статус выпуска недоступен.")
+        return
+    labels = {
+        "waiting": "Выпуск ещё не запущен",
+        "late": "Окно запуска завершилось",
+        "blocked": "Выпуск недоступен по текущим настройкам",
+        "running": "Идёт сбор данных",
+        "ready": "Сводка готова",
+        "partial": "Сводка сохранена с неполными данными",
+        "failed": "Сбор завершился с ошибкой",
+    }
+    issues = {
+        "configuration": "Проверьте настройки подключения OData.",
+        "http_error": "1С отклонила запрос на чтение.",
+        "transport": "Связь с 1С прервалась.",
+        "week_timeout": "1С не ответила за время сбора.",
+        "interrupted": "Сбор прерван до сохранения снимка.",
+        "report_incomplete": "Показатели недели ещё не подтверждены.",
+    }
+    st.caption(
+        f"Неделя {release.slot.period.start:%d.%m.%Y} — {release.slot.period.end:%d.%m.%Y}"
+    )
+    label = labels[release.status]
+    if release.issue:
+        reason = issues.get(release.issue) or ODATA_WEEK_ISSUES.get(release.issue)
+        if reason:
+            label = f"{label}. {reason}"
+    if release.status in {"blocked", "partial", "failed"}:
+        st.warning(label)
+    else:
+        st.write(label)
+    if release.updated_at is not None:
+        st.caption(
+            f"Обновлено {release.updated_at.astimezone(MOSCOW):%d.%m.%Y %H:%M} (Москва)"
+            f" · попыток {release.attempts}"
+        )
+    report_id = release.latest_ready_report_id
+    if release.report_id is not None and release.report_id != report_id:
+        st.button(
+            "Открыть снимок этого выпуска",
+            on_click=open_odata_report,
+            args=(str(release.report_id),),
+        )
+    if report_id is not None:
+        st.button(
+            "Открыть последнюю готовую сводку",
+            on_click=open_odata_report,
+            args=(str(report_id),),
+        )
 
 
 def _render_demo_reports(owner_id: str) -> None:

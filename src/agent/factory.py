@@ -29,10 +29,12 @@ def build_agent(
     *,
     max_tokens: int,
     timeout_seconds: float,
+    instructions: str | None = None,
 ) -> Agent:
     return Agent(
         model,
-        instructions=f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}",
+        instructions=instructions
+        or f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}",
         tools=runtime.tools.agent_tools(),
         retries=0,
         model_settings={

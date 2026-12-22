@@ -5,9 +5,10 @@ import json
 import sqlite3
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 import aiosqlite
@@ -23,6 +24,26 @@ CREATE TABLE IF NOT EXISTS owners_report_invocations (
     invocation TEXT NOT NULL,
     requested_at TEXT NOT NULL,
     PRIMARY KEY (run_id, invocation)
+)
+"""
+MAIL_DELIVERIES = """
+CREATE TABLE IF NOT EXISTS owners_report_mail (
+    run_id TEXT PRIMARY KEY REFERENCES owners_report_runs(id),
+    message BLOB NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'retry', 'rejected', 'uncertain')),
+    updated_at TEXT NOT NULL
+)
+"""
+MailStatus = Literal["sending", "sent", "retry", "rejected", "uncertain"]
+MailOutcome = Literal["sent", "retry", "rejected", "uncertain"]
+DELAY_MAIL = """
+CREATE TABLE IF NOT EXISTS owners_report_delay_mail (
+    scope TEXT NOT NULL,
+    week_start TEXT NOT NULL,
+    message BLOB NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'retry', 'rejected', 'uncertain')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, week_start)
 )
 """
 SCHEMA = """
@@ -239,6 +260,136 @@ class OwnerReportStore:
             f"SELECT {RUN_FIELDS} FROM owners_report_runs WHERE scope=? AND id=?",
             (self.scope, run_id),
         )
+
+    async def claim_mail(
+        self, run_id: str, message: bytes | None = None
+    ) -> tuple[MailStatus, bytes | None] | None:
+        """Зарезервировать доставку своего готового снимка и вернуть сохранённое MIME.
+
+        None означает, что для первой попытки требуется подготовить письмо.
+        При активной или завершённой доставке возвращается только статус.
+        """
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            run = await self._row(db, run_id)
+            if run is None or run["status"] != "ready":
+                raise ValueError("Готовый снимок недоступен")
+            await db.execute(MAIL_DELIVERIES)
+            row = await _one(
+                db,
+                "SELECT status, message FROM owners_report_mail WHERE run_id=?",
+                (run_id,),
+            )
+            now = datetime.now(UTC).isoformat()
+            if row:
+                status = row["status"]
+                if status != "retry":
+                    return status, None
+                message = row["message"]
+                await db.execute(
+                    """UPDATE owners_report_mail SET status='sending', updated_at=?
+                       WHERE run_id=?""",
+                    (now, run_id),
+                )
+            elif message is None:
+                return None
+            else:
+                await db.execute(
+                    "INSERT INTO owners_report_mail VALUES (?, ?, 'sending', ?)",
+                    (run_id, message, now),
+                )
+            await db.commit()
+        return "sending", message
+
+    async def finish_mail(self, run_id: str, status: MailOutcome) -> None:
+        """Записать результат своей зарезервированной попытки доставки."""
+        async with self._connect() as db:
+            await db.execute(
+                """UPDATE owners_report_mail SET status=?, updated_at=?
+                   WHERE run_id=? AND status='sending'
+                   AND EXISTS (SELECT 1 FROM owners_report_runs WHERE id=? AND scope=?)""",
+                (status, datetime.now(UTC).isoformat(), run_id, run_id, self.scope),
+            )
+            await db.commit()
+
+    async def claim_delay_mail(
+        self, week_start: date, message: bytes | None
+    ) -> tuple[MailStatus, bytes | None] | None:
+        """Получить право на первое письмо о задержке или повтор сохранённого."""
+        key = (self.scope, week_start.isoformat())
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await db.execute(DELAY_MAIL)
+            row = await _one(
+                db,
+                "SELECT status, message FROM owners_report_delay_mail WHERE scope=? AND week_start=?",
+                key,
+            )
+            now = datetime.now(UTC).isoformat()
+            if row is not None:
+                if row["status"] != "retry":
+                    return row["status"], None
+                message = row["message"]
+                await db.execute(
+                    """UPDATE owners_report_delay_mail SET status='sending', updated_at=?
+                       WHERE scope=? AND week_start=?""",
+                    (now, *key),
+                )
+            elif message is None:
+                return None
+            else:
+                await db.execute(
+                    "INSERT INTO owners_report_delay_mail VALUES (?, ?, ?, 'sending', ?)",
+                    (*key, message, now),
+                )
+            await db.commit()
+        return "sending", message
+
+    async def finish_delay_mail(self, week_start: date, status: MailOutcome) -> None:
+        """Записать результат зарезервированной отправки о задержке недели."""
+        async with self._connect() as db:
+            await db.execute(
+                """UPDATE owners_report_delay_mail SET status=?, updated_at=?
+                   WHERE scope=? AND week_start=? AND status='sending'""",
+                (
+                    status,
+                    datetime.now(UTC).isoformat(),
+                    self.scope,
+                    week_start.isoformat(),
+                ),
+            )
+            await db.commit()
+
+    async def primary_run(self, context: ReportContext) -> OwnerReportRun | None:
+        """Найти первоначальную ревизию точного запроса без запуска сборки."""
+        async with self._read() as db:
+            if db is None:
+                return None
+            row = await _one(
+                db,
+                f"""SELECT {RUN_FIELDS} FROM owners_report_runs
+                    WHERE scope=? AND context=? AND parent_id IS NULL""",
+                (self.scope, context.model_dump_json()),
+            )
+        return _run(row, context) if row else None
+
+    async def latest_full_demo_run(self, week_start: date) -> OwnerReportRun | None:
+        """Найти последнюю готовую сборку full_demo с допустимой датой."""
+        async with self._read() as db:
+            if db is None:
+                return None
+            row = await _one(
+                db,
+                f"""SELECT {RUN_FIELDS} FROM owners_report_runs
+                    WHERE scope=? AND status='ready' AND data_status!='unavailable'
+                      AND json_extract(context, '$.request.demo_scenario')='full_demo'
+                      AND json_extract(context, '$.periods.current.start')<=?
+                    ORDER BY json_extract(context, '$.periods.current.start') DESC,
+                             finished_at DESC, revision DESC, id DESC
+                    LIMIT 1""",
+                (self.scope, week_start.isoformat()),
+            )
+        return _run(row) if row else None
 
     async def status(self, run_id: str) -> OwnerReportRun | None:
         """Прочитать состояние своего запуска; истёкший running виден как прерванный."""

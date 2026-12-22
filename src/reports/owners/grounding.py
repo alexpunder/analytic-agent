@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
 
 from src.analytics.wb_grounding import GroundedAnswer
+from src.reports.owners.discussion import DISCUSSION_TOOL
 from src.reports.owners.models import InsightSelection
 from src.reports.owners.summary import OwnerReportView
 from src.tools.owners import OWNER_TOOLS
@@ -31,7 +32,8 @@ def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
         part
         for message in messages
         for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.tool_name in OWNER_TOOLS
+        if isinstance(part, ToolReturnPart)
+        and (part.tool_name in OWNER_TOOLS or part.tool_name == DISCUSSION_TOOL)
     ]
 
 
@@ -55,6 +57,7 @@ def owner_answer(
     *,
     enabled: bool,
     model_failed: bool = False,
+    discussion: bool = False,
 ) -> tuple[GroundedAnswer, str | None]:
     """Принять только выбор fact IDs. Для неверного черновика вывести шаблон."""
     parts = owner_parts(messages)
@@ -94,21 +97,36 @@ def owner_answer(
     try:
         choice = InsightSelection.model_validate_json(draft)
         ids = choice.fact_ids
-        if not 1 <= len(ids) <= 3 or not set(ids) <= facts.keys():
+        if len(ids) > 3 or (not ids and not discussion) or not set(ids) <= facts.keys():
             raise ValueError("Недопустимый выбор фактов")
         limit = ""
     except ValueError:
-        ids = tuple(facts)[:3]
-        limit = "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
+        ids = () if discussion else tuple(facts)[:3]
+        limit = (
+            ""
+            if discussion
+            else "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
+        )
     period = f"{run.period.start:%d.%m.%Y}–{run.period.end:%d.%m.%Y}"
     completeness = {
         "complete": "",
         "partial": " Данные частичные.",
         "unavailable": " Данные недоступны.",
     }
-    text = f"Демонстрационный отчёт за **{period}** сохранён.{completeness[run.data_status]} ID: `{run.id}`."
+    label = (
+        "Пилотный отчёт по рознице 1С"
+        if run.mode == "live"
+        else "Демонстрационный отчёт"
+    )
+    text = f"{label} за **{period}**, версия {run.revision}.{completeness[run.data_status]} ID: `{run.id}`."
+    if run.mode == "live":
+        text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:
         text += "\n\n" + "\n".join(f"- {_literal(facts[id_].text)}" for id_ in ids)
+    elif discussion:
+        text += "\n\n" + _literal(
+            view.notice or "В этом снимке не удалось подтвердить ответ на вопрос."
+        )
     return GroundedAnswer(
         text + limit, "grounded" if ids else "source_based", len(ids), POLICY
     ), run.id

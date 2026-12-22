@@ -128,6 +128,66 @@ def test_task_chat_and_new_session_use_one_saved_report(offline_reports, monkeyp
     assert asyncio.run(offline_reports.get(report_id)) == initial
 
 
+def test_report_link_starts_pinned_chat_and_restores_context(
+    offline_reports, monkeypatch
+):
+    async def create():
+        initial = await offline_reports.create(
+            OwnerReportRequest(week_start="2026-11-30")
+        )
+        updated = await offline_reports.refresh(initial.id)
+        assert updated.status == "ready" and updated.id != initial.id
+        return initial.id
+
+    report_id = asyncio.run(create())
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Обсуждение должно читать снимок, а не собирать новый")
+
+    monkeypatch.setattr(pipeline, "load_demo_inputs", forbidden)
+
+    async def model(messages, info):
+        assert {tool.name for tool in info.function_tools} == {"get_report_facts"}
+        if not (parts := owner_parts(messages[-1:])):
+            filters = {"section": "retail", "metric": "average_check"}
+            if owner_parts(messages[:-1]):
+                filters["dimension"] = "retail"
+            yield {
+                0: DeltaToolCall(
+                    name="get_report_facts",
+                    json_args=json.dumps(filters),
+                    tool_call_id="pinned-owner",
+                )
+            }
+        else:
+            result = OwnerReportView.model_validate(parts[-1].content)
+            assert result.run.id == report_id and result.run.revision == 1
+            assert all("Средний чек" in fact.text for fact in result.facts)
+            yield json.dumps({"fact_ids": [result.facts[0].id]})
+
+    monkeypatch.setattr(
+        "src.llm.OpenAIChatModel", lambda *a, **k: FunctionModel(stream_function=model)
+    )
+    app = AppTest.from_file(APP, default_timeout=25)
+    app.query_params[QUERY_KEY] = report_id
+    app.run()
+    _button(app, "Задать вопрос об отчёте").click().run()
+    assert app.title[0].value == "Обсуждение отчёта"
+    app.chat_input[0].set_value("Какой был средний чек?").run()
+    assert not app.exception
+    answer = app.session_state.messages[-1]
+    assert answer["owner_report_id"] == report_id
+    assert "Средний чек" in answer["content"] and "версия 1" in answer["content"]
+    conversation_id = app.session_state.conversation_id
+    fresh = AppTest.from_file(APP, default_timeout=25).run()
+    fresh.selectbox(key="saved_conversation").set_value(conversation_id).run()
+    _button(fresh, "Открыть диалог").click().run()
+    assert fresh.title[0].value == "Обсуждение отчёта"
+    fresh.chat_input[0].set_value("Уточни средний чек").run()
+    assert not fresh.exception
+    assert fresh.session_state.messages[-1]["owner_report_id"] == report_id
+
+
 def test_replace_ozon_stub_with_normalized_http_provider(offline_reports, monkeypatch):
     periods = []
     base_stub = providers.DemoChannelStub

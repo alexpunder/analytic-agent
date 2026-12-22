@@ -22,33 +22,20 @@ from src.reports.owners.models import (
     RetailPayload,
     SummaryPayload,
 )
+from src.reports.owners.presentation import (
+    CHANNELS,
+    DATA_STATES,
+    ORIGINS,
+    REPORT_QUERY_KEY,
+    change_label,
+    missing_reason,
+)
 from src.reports.owners.store import OwnerReportBusy
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
 
 PAGE = "Отчёты руководителя"
-QUERY_KEY = "owner_report"
-CHANNELS = {
-    ChannelId.RETAIL: "Розница",
-    ChannelId.ONLINE: "Интернет-магазин",
-    ChannelId.WHOLESALE: "Опт",
-    ChannelId.GOLDEN_APPLE: "Золотое яблоко",
-    ChannelId.WB: "Wildberries",
-    ChannelId.OZON: "Ozon",
-    ChannelId.YANDEX: "Яндекс Маркет",
-    ChannelId.LAMODA: "Ламода",
-}
-DATA_STATES = {
-    "complete": "Данные доступны",
-    "partial": "Данные частичные",
-    "unavailable": "Данные недоступны",
-}
-ORIGINS = {
-    "computed_from_mock": "Расчёт на демонстрационных данных",
-    "synthetic_stub": "Синтетический вход",
-    "unavailable": "Источник недоступен",
-    "computed_from_live": "Расчёт по рабочим данным",
-}
+QUERY_KEY = REPORT_QUERY_KEY
 PERIOD_LABELS = (
     "Текущая неделя",
     "Предыдущая неделя",
@@ -68,17 +55,6 @@ def _point(metric: ReportMetric | None) -> str:
     return f"{exact_label(metric.value)} {unit_label(metric.unit, metric.currency)}"
 
 
-def _change(change) -> str:
-    if change is None or change.absolute is None:
-        return "—"
-    percent = (
-        exact_label(change.percent) + " %"
-        if change.percent is not None
-        else "процент недоступен"
-    )
-    return f"{exact_label(change.absolute)} ({percent})"
-
-
 def _table(series: tuple[MetricSeries, ...]) -> None:
     if not series:
         st.caption("Показатели недоступны.")
@@ -89,35 +65,14 @@ def _table(series: tuple[MetricSeries, ...]) -> None:
             "Показатель": METRIC_SPECS[row.current.definition_id][0],
             "Текущая": _point(row.current),
             "Предыдущая": _point(row.previous),
-            "Изменение к предыдущей": _change(row.previous_change),
+            "Изменение к предыдущей": change_label(row.previous_change),
             "Год назад": _point(row.year_ago),
-            "Изменение к прошлому году": _change(row.year_ago_change),
-            "Причина пропуска": _missing_reason(row.current),
+            "Изменение к прошлому году": change_label(row.year_ago_change),
+            "Причина пропуска": missing_reason(row.current),
         }
         for row in series
     ]
     st.dataframe(rows, hide_index=True)
-
-
-def _missing_reason(metric: ReportMetric) -> str:
-    if metric.value is not None:
-        return ""
-    return {
-        "source_missing": "Нет источника за этот период",
-        "source_not_complete": "Источник загружен частично или недоступен",
-        "metric_missing": "Источник не предоставил этот показатель",
-        "zero_denominator": "Нулевая база для расчёта",
-        "negative_units": "Отрицательное количество после возвратов",
-        "incompatible_definition": "Определение показателя не совпадает с методикой",
-        "manual_realization_missing": "Нет строк реализации из ручного файла за эту неделю",
-        "cost_card_missing": "Для SKU нет действующей карточки калькулятора",
-        "cost_event_coverage_mismatch": "Строки себестоимости покрывают другой набор событий",
-        "return_original_date_missing": "Нет даты исходной продажи для возврата",
-        "manual_revenue_mismatch": "Сумма реализации в файле расходится со снимком",
-        "manual_units_mismatch": "Количество в файле расходится со снимком",
-        "profit_expenses_incomplete": "Нет полного реестра расходов площадки и налогов",
-        "full_pnl_unavailable": "Нет согласованной базы для расчёта прибыли",
-    }.get(metric.reason, "См. ограничения раздела")
 
 
 def _trend(series: MetricSeries, title: str, *, key: str) -> None:
@@ -247,7 +202,7 @@ def _render_summary(
 
     for column, (label, change, coverage) in zip(columns, comparisons, strict=True):
         with column:
-            st.metric(label, _change(change))
+            st.metric(label, change_label(change))
             if coverage:
                 st.caption("Сравниваем " + ", ".join(CHANNELS[c] for c in coverage))
 
@@ -268,9 +223,13 @@ def _render_summary(
                 unit = unit_label(metric.unit, metric.currency) if metric else ""
                 render_metric(CHANNELS[channel], metric.value if metric else None, unit)
                 if series is not None and series.previous is not None:
-                    st.caption(f"К прошлой неделе {_change(series.previous_change)}")
+                    st.caption(
+                        f"К прошлой неделе {change_label(series.previous_change)}"
+                    )
                 if series is not None and series.year_ago is not None:
-                    st.caption(f"К прошлому году {_change(series.year_ago_change)}")
+                    st.caption(
+                        f"К прошлому году {change_label(series.year_ago_change)}"
+                    )
 
     _breakdown(
         tuple(series for series in by_channel.values() if series is not None),
@@ -406,6 +365,12 @@ def open_owner_report(report_id: str) -> None:
     st.session_state["requested_section"] = PAGE
 
 
+def discuss_owner_report(report_id: str) -> None:
+    """Запросить новый диалог с привязкой к открытому снимку."""
+    st.session_state["requested_section"] = "Чат"
+    st.session_state["requested_report_discussion"] = report_id
+
+
 def _render_working_retail(
     report: ODataWeekReport, stores: tuple[ODataReportStore, ...]
 ) -> None:
@@ -511,6 +476,11 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         week = asyncio.run(retail.get(report_id))
         if week is not None:
             stores = asyncio.run(retail.get_store_evidence(report_id))
+            st.button(
+                "Задать вопрос об отчёте",
+                on_click=discuss_owner_report,
+                args=(report_id,),
+            )
             _render_working_retail(week, stores or ())
             return
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
@@ -538,6 +508,9 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         st.caption(
             "Чтобы заменить ручные входы, загрузите новый файл к исходному отчёту."
         )
+    st.button(
+        "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
+    )
     if st.button(
         "Обновить отчёт",
         disabled=imported or "create_owner_report" not in runtime.tools.names,
