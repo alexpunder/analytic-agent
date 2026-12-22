@@ -28,7 +28,10 @@ from src.integrations.marketplaces.yandex_realization import (
 )
 from src.integrations.onec.odata import ODataIssue, ODataSettings
 from src.integrations.onec.odata_production import (
+    AREAS,
     ASSEMBLIES_VERSION,
+    PIECES_VERSION,
+    load_production_profile,
     read_assembly_count,
 )
 from src.integrations.onec.odata_shipments import (
@@ -87,7 +90,10 @@ class HybridWeekService:
         self.onec, self.wb, self.marketplace = onec, wb, marketplace
 
     def _context(
-        self, request: OwnerReportRequest, profile_id: str | None
+        self,
+        request: OwnerReportRequest,
+        profile_id: str | None,
+        production_id: str | None = None,
     ) -> ReportContext:
         try:
             retail_scope = odata_report_scope_key(self.onec)
@@ -128,7 +134,7 @@ class HybridWeekService:
             SourceBinding(
                 key="onec-assemblies",
                 provider=f"{ASSEMBLIES_VERSION}-{onec_route}",
-                scope_id=retail_scope,
+                scope_id=production_id or retail_scope,
                 mode="live",
                 domain="production",
             ),
@@ -225,7 +231,20 @@ class HybridWeekService:
             if profile
             else None
         )
-        context = self._context(request, profile_id)
+        production_profile, production_issue = None, None
+        if self.onec.production_profile_path is not None:
+            try:
+                production_profile = load_production_profile(
+                    self.onec.production_profile_path, odata_report_scope_key(self.onec)
+                )
+            except ODataIssue as exc:
+                production_issue = exc.code
+        production_id = (
+            hashlib.sha256(production_profile.model_dump_json().encode()).hexdigest()
+            if production_profile
+            else None
+        )
+        context = self._context(request, profile_id, production_id)
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
@@ -252,7 +271,7 @@ class HybridWeekService:
                 self._yandex_sources(context),
                 self._shipments(context, profile, profile_issue),
                 self._finance(context, ChannelId.OZON),
-                self._production(context),
+                self._production(context, production_profile, production_issue),
             )
             parts = (retail, wb, ozon, yandex, shipments, ozon_finance, production)
             report = build_hybrid_report(
@@ -275,11 +294,20 @@ class HybridWeekService:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
 
-    async def _production(self, context):
+    async def _production(self, context, profile, profile_issue):
         period, key = context.periods.current, "onec-assemblies"
         try:
             async with asyncio.timeout(25):
-                assemblies = await read_assembly_count(self.onec, period)
+                if profile is not None:
+                    try:
+                        assemblies = await read_assembly_count(
+                            self.onec, period, profile=profile
+                        )
+                    except ODataIssue as exc:
+                        profile_issue = exc.code
+                        assemblies = await read_assembly_count(self.onec, period)
+                else:
+                    assemblies = await read_assembly_count(self.onec, period)
         except (ODataIssue, TimeoutError) as exc:
             cause = exc.code if isinstance(exc, ODataIssue) else "истекло время чтения"
             source = self._source(
@@ -298,16 +326,40 @@ class HybridWeekService:
             key,
             period,
             snapshot_id=snapshot,
-            version=ASSEMBLIES_VERSION,
+            version=PIECES_VERSION
+            if assemblies.output is not None
+            else ASSEMBLIES_VERSION,
             note=(
-                "Число документов сборки, привязанных к заказу производства. Штуки выпуска и труд по нему не оцениваются.",
+                "Готовые изделия из строк «Продукция» проведённых сборок по заказам, в штуках по участкам. Часы берутся из табеля."
+                if assemblies.output is not None
+                else f"Число документов сборки по заказам. Выпуск в штуках: {profile_issue or 'профиль участков не настроен'}.",
             ),
         )
-        return [source], [
+        rows = [
             WeeklyObservation(
                 "production", "production_order_assemblies", assemblies.count, source
             )
         ]
+        if assemblies.output is not None:
+            rows.append(
+                WeeklyObservation(
+                    "production",
+                    "output_units",
+                    sum(assemblies.output.values()),
+                    source,
+                )
+            )
+            rows.extend(
+                WeeklyObservation(
+                    "production",
+                    "output_units",
+                    count,
+                    source,
+                    DimensionRef(kind="area", id=area, label=AREAS[area]),
+                )
+                for area, count in assemblies.output.items()
+            )
+        return [source], rows
 
     async def _shipments(self, context, profile, profile_issue):
         period = context.periods.current

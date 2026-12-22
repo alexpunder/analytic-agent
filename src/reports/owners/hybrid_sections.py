@@ -40,7 +40,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 
-HYBRID_VERSION = "owners-weekly-sources-v2"
+HYBRID_VERSION = "owners-weekly-sources-v3"
 CHECK_COVERAGE = (
     "Нет подтверждённого общего покрытия и защиты от пересечения продаж каналов"
 )
@@ -48,9 +48,7 @@ NO_COMMERCIAL_PROFILE = (
     "Для каждого канала нужны сверенные правила отбора документов УНФ. "
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
 )
-NO_PRODUCTION_PROFILE = (
-    "Фактический выпуск, подходящий табель и товарный ряд ИМ ещё не сверены"
-)
+NO_PRODUCTION_PROFILE = "Часы и труд требуют производственного табеля. Для товарного топа нужны строки чеков и накладных."
 NO_FINANCE = "Заказы, доставки и начисления площадок имеют разные базы. Прибыль и себестоимость требуют отдельных источников."
 
 
@@ -78,6 +76,7 @@ def build_hybrid_report(
     """Представить исходные показатели и однородные сравнения без суммирования каналов."""
     available = {}
     stores = {}
+    areas = {}
     expenses = []
     current_period = context.periods.current
     for row in observations:
@@ -96,6 +95,12 @@ def build_hybrid_report(
             stores[dim] = row.dimension
         if row.metric.startswith("expense_"):
             expenses.append(row)
+        if (
+            row.dimension
+            and row.dimension.kind == "area"
+            and row.source.period.start == current_period.start
+        ):
+            areas[dim] = row.dimension
 
     def point(
         section,
@@ -291,6 +296,22 @@ def build_hybrid_report(
                         reason=NO_PRODUCTION_PROFILE,
                     )
                     for key in ("production_order_assemblies", *PRODUCTION_METRICS)
+                ),
+                areas=tuple(
+                    EntityRow(
+                        entity=area,
+                        series=tuple(
+                            series(
+                                SectionId.PRODUCTION_PRODUCTS,
+                                key,
+                                "production",
+                                area,
+                                NO_PRODUCTION_PROFILE,
+                            )
+                            for key in PRODUCTION_METRICS
+                        ),
+                    )
+                    for area in areas.values()
                 ),
             ),
             NO_PRODUCTION_PROFILE,

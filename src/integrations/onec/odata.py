@@ -58,6 +58,16 @@ ASSEMBLY_FIELDS = (
     "ВидОперации",
     "ЗаказНаПроизводство_Key",
 )
+ASSEMBLY_PRODUCTS = ASSEMBLY_RESOURCE + "_Продукция"
+ASSEMBLY_PRODUCT_FIELDS = (
+    "Ref_Key",
+    "LineNumber",
+    "Номенклатура_Key",
+    "Количество",
+    "ЕдиницаИзмерения",
+    "ЕдиницаИзмерения_Type",
+)
+ASSEMBLY_ITEM_FIELDS = ("Ref_Key", "Parent_Key", "ЕдиницаИзмерения_Key")
 LINE_FIELDS = (
     "Ref_Key",
     "LineNumber",
@@ -109,6 +119,7 @@ class ODataSettings(BaseSettings):
     pilot_day: date | None = None
     pilot_week_start: date | None = None
     shipments_profile_path: Path | None = None
+    production_profile_path: Path | None = None
     web_url: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ONEC_ODATA_WEB_URL", "LINK_1C"),
@@ -223,6 +234,10 @@ async def require_read_only(
             projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
             if register:
                 projections[SALES_REGISTER] = DEMAND_REGISTER_FIELDS
+    if assemblies:
+        projections[ASSEMBLY_PRODUCTS] = ASSEMBLY_PRODUCT_FIELDS
+        projections[ITEM_RESOURCE] = ASSEMBLY_ITEM_FIELDS
+        projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
     fields = (
         ("Code",)
         if CURRENCY_RESOURCE.fullmatch(resource)

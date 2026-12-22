@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import pytest
@@ -21,7 +22,9 @@ from src.agent.runtime import create_runtime
 from src.analytics.onec_grounding import build_onec_answer, odata_report_id
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.onec.odata import (
+    ASSEMBLY_PRODUCTS,
     ASSEMBLY_RESOURCE,
+    DEMAND_UNIT_RESOURCE,
     ITEM_RESOURCE,
     ODATA_WEEK_TOOL,
     RECEIPTS,
@@ -33,7 +36,11 @@ from src.integrations.onec.odata import (
     ODataSettings,
     require_read_only,
 )
-from src.integrations.onec.odata_production import AssemblySnapshot, read_assembly_count
+from src.integrations.onec.odata_production import (
+    AssemblySnapshot,
+    ProductionProfile,
+    read_assembly_count,
+)
 from src.integrations.onec.odata_shipments import ShipmentRule, read_shipment_totals
 from src.integrations.onec.odata_week import (
     read_odata_week_audit,
@@ -163,9 +170,31 @@ async def test_shipments_read_only_and_outside_scope_rows_are_rejected(settings)
 
 async def test_assemblies_count_only_documents_linked_to_manufacturing(settings):
     settings.pilot_week_start = MONDAY
+    unit = {"Ref_Key": KEY, "Code": "796", "Description": "шт"}
+    product = {
+        "Ref_Key": KEY,
+        "LineNumber": "1",
+        "Номенклатура_Key": OTHER,
+        "Количество": "12",
+        "ЕдиницаИзмерения": KEY,
+        "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+    }
+    catalog = {"Ref_Key": OTHER, "Parent_Key": KEY, "ЕдиницаИзмерения_Key": KEY}
 
     def handle(request):
-        assert request.method == "GET" and request.url.path.endswith(ASSEMBLY_RESOURCE)
+        assert request.method == "GET"
+        route = request.url.path.rsplit("/", 1)[-1]
+        projected = {
+            ASSEMBLY_PRODUCTS: product,
+            ITEM_RESOURCE: catalog,
+            DEMAND_UNIT_RESOURCE: unit,
+        }
+        if route in projected:
+            assert "Ref_Key eq guid" in request.url.params["$filter"]
+            return httpx.Response(
+                200, json={"odata.count": 1, "value": [projected[route]]}
+            )
+        assert route == ASSEMBLY_RESOURCE
         assert (
             f"ЗаказНаПроизводство_Key ne guid'{EMPTY}'" in request.url.params["$filter"]
         )
@@ -191,6 +220,19 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         settings, period, transport=httpx.MockTransport(handle)
     )
     assert snapshot.count == 1
+    profile = ProductionProfile(
+        scope_key="f" * 64,
+        folders={UUID(KEY): "candles", UUID(OTHER): "body", UUID(int=3): "diffusers"},
+    )
+    output = await read_assembly_count(
+        settings, period, transport=httpx.MockTransport(handle), profile=profile
+    )
+    assert output.output == {"candles": 12, "diffusers": 0, "body": 0}
+    unit["Code"] = "163"
+    with pytest.raises(ODataIssue, match="unmapped_assembly_product_or_unit"):
+        await read_assembly_count(
+            settings, period, transport=httpx.MockTransport(handle), profile=profile
+        )
 
 
 async def test_hybrid_report_preserves_real_retail_and_mock_markets(
@@ -206,7 +248,11 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
         )
 
     async def assembly(*args):
-        return AssemblySnapshot(count=2, content_id="synthetic-document-digest")
+        return AssemblySnapshot(
+            count=2,
+            content_id="synthetic-document-digest",
+            output={"candles": 12, "diffusers": 3, "body": 0},
+        )
 
     monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
     monkeypatch.setattr("src.reports.owners.hybrid.read_assembly_count", assembly)
@@ -237,6 +283,8 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     assert references[revenue.source_refs[0]].snapshot_id == original.report.report_id
     assert all(row.current.value is None for row in headline.payload.series)
     assert production.payload.series[0].current.value == 2
+    assert production.payload.series[1].current.value == 15
+    assert production.payload.areas[0].series[0].current.value == 12
     market_rows = {row.channel: row for row in markets.payload.rows}
     ym = {
         row.current.definition_id: row.current for row in market_rows["yandex"].series
