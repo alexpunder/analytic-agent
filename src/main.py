@@ -14,7 +14,7 @@ from src.reports.chat_charts import collect_chat_charts
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
 from src.ui.chat_charts import render_chat_charts
 from src.ui.memory import render_memory_controls, save_conversation
-from src.ui.onec_reports import render_onec_reports
+from src.ui.onec_reports import open_odata_report, render_onec_reports
 from src.ui.owner_reports import PAGE as OWNER_PAGE
 from src.ui.owner_reports import QUERY_KEY as OWNER_QUERY_KEY
 from src.ui.owner_reports import open_owner_report, render_owner_reports
@@ -65,7 +65,7 @@ def main() -> None:
     if OWNER_QUERY_KEY in st.query_params:
         del st.query_params[OWNER_QUERY_KEY]
     if page == "Отчёты 1С":
-        render_onec_reports(runtime.settings.owner_id)
+        render_onec_reports(runtime.memory)
         return
     if page == "Отчёты WB":
         render_wb_reports(runtime.settings.owner_id)
@@ -105,6 +105,19 @@ def main() -> None:
                 st.button(
                     "Открыть отчёт руководителя",
                     key=f"owner-link-{st.session_state.conversation_id}-{message_index}",
+                    on_click=open_owner_report,
+                    args=(report_id,),
+                )
+            if report_id := message.get("onec_odata_report_id"):
+                st.button(
+                    "Открыть недельный пилот 1С",
+                    key=f"onec-link-{st.session_state.conversation_id}-{message_index}",
+                    on_click=open_odata_report,
+                    args=(report_id,),
+                )
+                st.button(
+                    "Открыть в отчёте ЛПР",
+                    key=f"onec-owner-link-{st.session_state.conversation_id}-{message_index}",
                     on_click=open_owner_report,
                     args=(report_id,),
                 )
@@ -217,6 +230,7 @@ def main() -> None:
                         else None,
                         "model_draft": status.model_draft,
                         "owner_report_id": status.owner_report_id,
+                        "onec_odata_report_id": status.onec_odata_report_id,
                     }
                 )
                 st.session_state.model_history = history

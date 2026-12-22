@@ -5,7 +5,9 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import httpx2
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import AgentRunError, OutputTokenLimitExceeded
@@ -21,6 +23,7 @@ from src.analytics.onec_grounding import (
     build_onec_answer,
     has_onec_context,
     is_onec_request,
+    odata_report_id,
     onec_parts,
 )
 from src.analytics.wb_grounding import POLICY_VERSION as WB_POLICY
@@ -33,6 +36,7 @@ from src.analytics.wb_grounding import (
     wb_parts,
     with_grounded_response,
 )
+from src.integrations.onec.odata import LIVE_ODATA_TOOLS
 from src.memory.context import recent_turns
 from src.reports.owners.grounding import POLICY as OWNER_POLICY
 from src.reports.owners.grounding import (
@@ -52,6 +56,7 @@ class ReplyStatus:
     fact_count: int = 0
     model_draft: str | None = None
     owner_report_id: str | None = None
+    onec_odata_report_id: str | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -106,11 +111,23 @@ async def stream_reply(
         OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
+    runtime = create_runtime()
+    private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
+        part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
+    )
+    if private_onec and urlsplit(settings.api_url).hostname not in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+    }:
+        raise ValueError("Рабочий пилот 1С разрешён только с локальной моделью")
     provider = OpenAIProvider(
         base_url=settings.api_url,
         api_key=settings.api_key.get_secret_value(),
+        http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False)
+        if private_onec
+        else None,
     )
-    runtime = create_runtime()
 
     async with provider.client:
         agent = build_agent(
@@ -243,6 +260,9 @@ async def stream_reply(
                 status.fact_count = answer.fact_count
                 status.model_draft = raw_response_text
                 status.owner_report_id = owner_report_id
+                status.onec_odata_report_id = (
+                    odata_report_id(new_messages) if onec_scope else None
+                )
             finish_reason = "stop"  # Полный ответ приложения, не черновик модели.
             yield answer.text
         elif not draft.strip():

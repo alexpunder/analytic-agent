@@ -1,0 +1,575 @@
+"""Проверки полноты и границ недельного чтения без рабочей 1С."""
+
+import json
+import re
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+from fastmcp import Client
+from pydantic import SecretStr, ValidationError
+from pydantic_ai.messages import ModelRequest, ToolReturnPart
+from streamlit.testing.v1 import AppTest
+
+from scripts.reconcile_onec_odata_week import check as reconcile_cli
+from src.agent.runtime import create_runtime
+from src.analytics.onec_grounding import build_onec_answer, odata_report_id
+from src.integrations.onec.odata import (
+    ITEM_RESOURCE,
+    ODATA_WEEK_TOOL,
+    RECEIPTS,
+    SALES_REGISTER,
+    SALES_REGISTER_FIELDS,
+    STORE_RESOURCE,
+    ODataIssue,
+    ODataSettings,
+    require_read_only,
+)
+from src.integrations.onec.odata_week import (
+    read_odata_week_audit,
+    read_odata_week_snapshot,
+)
+from src.llm import ChatSettings, stream_reply
+from src.mcp.server import create_server
+from src.reports.onec_odata import (
+    ODataWeekReports,
+    ODataWeekResult,
+    compare_retail_weeks,
+    retail_drivers,
+)
+from src.reports.onec_odata_reconciliation import (
+    ODataStoreControl,
+    reconcile_odata_stores,
+)
+
+pytestmark = pytest.mark.anyio
+MONDAY = date(2026, 11, 30)
+KEY = "10000000-0000-0000-0000-000000000001"
+OTHER = "10000000-0000-0000-0000-000000000002"
+EMPTY = "00000000-0000-0000-0000-000000000000"
+
+
+@pytest.fixture
+def settings():
+    return ODataSettings(
+        _env_file=None,
+        enabled=True,
+        web_url="https://onec.example.test/base/",
+        username="read",
+        password="demo",
+    )
+
+
+def _header():
+    return {
+        "Ref_Key": KEY,
+        "Date": f"{MONDAY}T11:00:00",
+        "Posted": True,
+        "DeletionMark": False,
+        "СуммаДокумента": "19.91",
+        "ВалютаДокумента_Key": KEY,
+        "СтруктурнаяЕдиница_Key": KEY,
+    }
+
+
+def _line():
+    return {
+        "Ref_Key": KEY,
+        "LineNumber": "1",
+        "Номенклатура_Key": KEY,
+        "Количество": "1",
+        "Сумма": "20.01",
+        "Всего": "19.91",
+        "СтруктурнаяЕдиница_Key": EMPTY,
+    }
+
+
+def _endpoint(
+    request,
+    modify_lines=None,
+    rub=True,
+    item_kind="Запас",
+    include_return=False,
+    return_store=KEY,
+):
+    resource = request.url.path.rsplit("/", 1)[-1]
+    query = request.url.params
+    assert request.method == "GET" and not request.content
+    if resource == ITEM_RESOURCE:
+        rows = [{"Ref_Key": KEY, "ТипНоменклатуры": item_kind}] if item_kind else []
+        return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+    if resource == STORE_RESOURCE:
+        ids = re.findall(r"guid'([^']+)'", query["$filter"])
+        rows = [
+            {
+                "Ref_Key": ref,
+                "ТипСтруктурнойЕдиницы": "Розница",
+                "Description": "Пилотная точка",
+            }
+            for ref in ids
+        ]
+        return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+    if resource.startswith("Catalog_Валюты("):
+        assert query["$select"] == "Code"
+        return httpx.Response(200, json={"Code": "643" if rub else "840"})
+    assert query["$inlinecount"] == "allpages"
+    if resource.endswith("_Запасы"):
+        assert query["$filter"] == f"Ref_Key eq guid'{KEY}'"
+        line = _line()
+        if resource == f"{RECEIPTS[1]}_Запасы":
+            assert include_return
+            line |= {"Количество": "0.5", "Сумма": "5.01", "Всего": "5.01"}
+        else:
+            assert resource == f"{RECEIPTS[0]}_Запасы"
+        data = {"odata.count": "1", "value": [line]}
+        return httpx.Response(200, json=modify_lines(data) if modify_lines else data)
+    assert resource in RECEIPTS
+    date_filter = re.search(r"Date ge datetime'(\d{4}-\d{2}-\d{2})", query["$filter"])
+    assert (
+        date_filter and "Posted eq true and DeletionMark eq false" in query["$filter"]
+    )
+    rows = []
+    if date_filter[1] == str(MONDAY):
+        if resource == RECEIPTS[0]:
+            rows = [_header()]
+        elif include_return:
+            rows = [
+                _header()
+                | {"СуммаДокумента": "5.01", "СтруктурнаяЕдиница_Key": return_store}
+            ]
+    return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+
+
+async def test_week_audit_checks_line_reconciliation_and_omits_raw_data(settings):
+    audit = await read_odata_week_audit(
+        settings, MONDAY, transport=httpx.MockTransport(_endpoint)
+    )
+    assert audit.currency == "RUB" and audit.business_verified is False
+    assert audit.week_end_exclusive == date(2026, 12, 7)
+    assert audit.sales.documents == audit.sales.stock_lines == 1
+    assert audit.sales.documents_without_store == 0
+    assert audit.sales.lines_without_store == 1
+    assert audit.sales.documents_with_different_stock_amount == 1
+    assert audit.sales.documents_with_different_stock_total == 0
+    assert (
+        audit.sales.stock_total_sum
+        == audit.sales.document_amount_sum
+        == Decimal("19.91")
+    )
+    assert audit.returns.documents == 0
+    assert audit.candidate.net_revenue == Decimal("19.91")
+    assert audit.candidate.sale_documents_with_included_lines == 1
+    assert KEY not in audit.model_dump_json()
+
+
+async def test_unconfirmed_currency_omits_monetary_diagnostics(settings):
+    audit = await read_odata_week_audit(
+        settings,
+        MONDAY,
+        transport=httpx.MockTransport(lambda r: _endpoint(r, rub=False)),
+    )
+    assert audit.currency is None
+    assert audit.sales.document_amount_sum is None
+    assert audit.sales.stock_amount_sum is None
+    assert audit.sales.documents_with_different_stock_total is None
+    assert audit.candidate is None
+
+
+async def test_service_amount_and_quantity_are_separate_from_stock_units(settings):
+    transport = httpx.MockTransport(lambda r: _endpoint(r, item_kind="Услуга"))
+    audit = await read_odata_week_audit(settings, MONDAY, transport=transport)
+    assert audit.candidate.net_revenue == Decimal("19.91")
+    assert audit.candidate.net_stock_quantity == 0
+    assert audit.candidate.net_quantity_including_services == 1
+
+
+async def test_returns_reduce_revenue_and_units_but_preserve_sale_count(settings):
+    transport = httpx.MockTransport(lambda r: _endpoint(r, include_return=True))
+    audit = await read_odata_week_audit(settings, MONDAY, transport=transport)
+    assert audit.returns.documents == 1
+    assert audit.candidate.net_revenue == Decimal("14.90")
+    assert audit.candidate.net_stock_quantity == Decimal("0.5")
+    assert audit.candidate.sale_documents_with_included_lines == 1
+
+
+@pytest.mark.parametrize("difference", ["0", "0.01"])
+async def test_sales_register_control_compares_signed_amount_and_quantity(
+    settings, difference
+):
+    seen = []
+
+    def endpoint(request):
+        if not request.url.path.endswith(SALES_REGISTER):
+            return _endpoint(request, include_return=True)
+        seen.append(request)
+        query = request.url.params
+        assert query["$select"] == ",".join(SALES_REGISTER_FIELDS)
+        recorder = next(e for e in RECEIPTS if query["$filter"].endswith(f".{e}'"))
+        rows = []
+        if f"datetime'{MONDAY}T00:00:00'" in query["$filter"].split(" and ")[0]:
+            sale = recorder == RECEIPTS[0]
+            rows = [
+                {
+                    "Recorder": KEY,
+                    "Recorder_Type": f"StandardODATA.{recorder}",
+                    "Period": f"{MONDAY}T11:00:00",
+                    "Active": True,
+                    "LineNumber": "1",
+                    "Количество": "1" if sale else "-0.5",
+                    "Сумма": str(Decimal("19.91") + Decimal(difference))
+                    if sale
+                    else "-5.01",
+                }
+            ]
+        return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+
+    snapshot = await read_odata_week_snapshot(
+        settings, MONDAY, transport=httpx.MockTransport(endpoint), check_register=True
+    )
+    check = snapshot.register_check
+    assert check.status == ("matched" if difference == "0" else "mismatch")
+    assert check.sales.register_documents == check.returns.register_documents == 1
+    assert check.sales.amount_mismatches == int(difference != "0")
+    assert check.returns.amount_mismatches == check.returns.quantity_mismatches == 0
+    assert check.business_verified is False and KEY not in check.model_dump_json()
+    assert len(seen) == 14
+    with pytest.raises(ODataIssue, match="read_only"):
+        await require_read_only(
+            seen[0], base=httpx.URL(settings.endpoint()), weekly=True
+        )
+
+
+@pytest.mark.parametrize("item_kind", ["ПодарочныйСертификат", "", "НеизвестныйТип"])
+async def test_certificate_exclusion_requires_resolved_item_type(settings, item_kind):
+    transport = httpx.MockTransport(lambda r: _endpoint(r, item_kind=item_kind))
+    audit = await read_odata_week_audit(settings, MONDAY, transport=transport)
+    if item_kind == "ПодарочныйСертификат":
+        assert (
+            audit.candidate.net_revenue
+            == audit.candidate.sale_documents_with_included_lines
+            == 0
+        )
+    else:
+        assert audit.candidate is None
+        assert audit.candidate_issues == ("item_type_not_confirmed",)
+
+
+@pytest.mark.parametrize(
+    ("patch", "code"),
+    [
+        ({"odata.count": "2"}, "incomplete_collection"),
+        ({"odata.nextLink": "https://other.invalid/private"}, "incomplete_collection"),
+        ({"value": [_line() | {"Ref_Key": OTHER}]}, "invalid_rows"),
+        ({"odata.count": "2", "value": [_line(), _line()]}, "invalid_rows"),
+    ],
+)
+async def test_rejects_incomplete_or_unbound_lines(settings, patch, code):
+    with pytest.raises(ODataIssue, match=code):
+        await read_odata_week_audit(
+            settings,
+            MONDAY,
+            transport=httpx.MockTransport(lambda r: _endpoint(r, lambda d: d | patch)),
+        )
+
+
+async def test_invalid_week_is_rejected_before_network(settings):
+    def endpoint(request):
+        pytest.fail("Неделя должна быть отклонена до обращения к 1С")
+
+    for day in (date(2026, 12, 1), date(9999, 12, 27)):
+        with pytest.raises(ODataIssue, match="week_not_enabled"):
+            await read_odata_week_audit(
+                settings, day, transport=httpx.MockTransport(endpoint)
+            )
+
+
+async def test_mcp_week_tool_saves_and_reopens_only_owned_snapshot(
+    settings, monkeypatch
+):
+    settings.pilot_week_start = MONDAY
+    reads = []
+
+    async def audit(config, day):
+        reads.append(day)
+        return await read_odata_week_snapshot(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
+    runtime = create_runtime(odata=settings)
+    assert ODATA_WEEK_TOOL not in create_runtime().tools.names
+    assert (
+        ODATA_WEEK_TOOL
+        not in create_runtime(
+            odata=settings.model_copy(update={"pilot_week_start": None})
+        ).tools.names
+    )
+    model_tools = {entry.name: entry for entry in runtime.tools.agent_tools()}
+    async with Client(create_server(runtime)) as client:
+        tools = {entry.name: entry for entry in await client.list_tools()}
+        assert not tools[ODATA_WEEK_TOOL].annotations.read_only_hint
+        assert not tools[ODATA_WEEK_TOOL].annotations.destructive_hint
+        assert not tools[ODATA_WEEK_TOOL].annotations.idempotent_hint
+        assert tools[ODATA_WEEK_TOOL].annotations.open_world_hint
+        assert tools[ODATA_WEEK_TOOL].input_schema == (
+            model_tools[ODATA_WEEK_TOOL].function_schema.json_schema
+        )
+        refused = await client.call_tool(ODATA_WEEK_TOOL, {"week_start": "2026-11-23"})
+        assert refused.structured_content["issue"] == "week_not_enabled"
+        assert not reads
+        result = await client.call_tool(ODATA_WEEK_TOOL, {"week_start": str(MONDAY)})
+    pilot = ODataWeekResult.model_validate(result.structured_content)
+    database = runtime.memory.database
+    reports = ODataWeekReports(database, runtime.memory.owner_id)
+    assert pilot.report and await reports.get(pilot.report.report_id) == pilot.report
+    assert pilot.report.drivers.average_check == Decimal("19.91")
+    assert pilot.report.drivers.items_per_check == Decimal("1.00")
+    zero = retail_drivers(
+        pilot.report.audit.candidate.model_copy(
+            update={"sale_documents_with_included_lines": 0}
+        )
+    )
+    assert zero.average_check is zero.items_per_check is None
+    assert await reports.recent() == (pilot.report,)
+    evidence = await reports.get_store_evidence(pilot.report.report_id)
+    assert str(evidence[0].store_id) == KEY
+    assert KEY not in pilot.model_dump_json()
+    assert evidence[0].label == "Пилотная точка" and evidence[0].drivers
+    assert "Пилотная точка" not in pilot.model_dump_json()
+    assert await ODataWeekReports(database, "other-owner").recent() == ()
+    assert (
+        await ODataWeekReports(database, "other-owner").get(pilot.report.report_id)
+        is None
+    )
+    assert (
+        await ODataWeekReports(database, "other-owner").get_store_evidence(
+            pilot.report.report_id
+        )
+        is None
+    )
+    assert reads == [MONDAY]
+    messages = [
+        ModelRequest(parts=[ToolReturnPart(ODATA_WEEK_TOOL, result.structured_content)])
+    ]
+    assert odata_report_id(messages) == pilot.report.report_id
+    answer = build_onec_answer(messages)
+    assert answer.fact_count == 5 and "19.91 ₽" in answer.text
+    assert "Бизнес-приёмка ожидается" in answer.text and "20.01" not in answer.text
+    with pytest.raises(ValueError, match="локальной моделью"):
+        _ = [
+            part
+            async for part in stream_reply(
+                "Продолжи",
+                messages,
+                ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
+            )
+        ]
+
+
+async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monkeypatch):
+    settings.pilot_week_start = MONDAY
+
+    async def audit(config, day):
+        return await read_odata_week_snapshot(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    result = await reports.collect(settings, MONDAY)
+    assert result.report
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Открытие снимка должно читать только локальную SQLite")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
+    app_path = Path(__file__).resolve().parents[2] / "src/main.py"
+    app = AppTest.from_file(app_path, default_timeout=20)
+    app.session_state.messages = [
+        {
+            "role": "assistant",
+            "content": "Пилотный отчёт",
+            "onec_odata_report_id": result.report.report_id,
+        }
+    ]
+    app.run()
+    next(b for b in app.button if b.label == "Открыть недельный пилот 1С").click().run()
+    assert not app.exception
+    assert "19.91 ₽" in "\n".join(m.value for m in app.markdown)
+    reopened = AppTest.from_file(app_path, default_timeout=20).run()
+    reopened.sidebar.radio[0].set_value("Отчёты 1С").run()
+    reopened.radio(key="onec_report_source").set_value(
+        "Рабочая УНФ · пилот OData"
+    ).run()
+    assert not reopened.exception
+    assert "19.91 ₽" in "\n".join(m.value for m in reopened.markdown)
+    next(b for b in reopened.button if b.label == "Открыть в отчёте ЛПР").click().run()
+    assert not reopened.exception
+    assert len(reopened.metric) == 4
+    assert any("Частичный отчёт ЛПР" in item.value for item in reopened.warning)
+    assert reopened.dataframe[0].value.iloc[0]["Торговая точка"] == "Пилотная точка"
+    restored = AppTest.from_file(app_path, default_timeout=20)
+    restored.query_params["owner_report"] = result.report.report_id
+    restored.run()
+    assert not restored.exception
+    assert [item.value for item in restored.metric] == [
+        item.value for item in reopened.metric
+    ]
+
+
+async def test_week_comparison_uses_saved_prior_version_and_source_scope(
+    settings, monkeypatch
+):
+    previous_week = MONDAY - timedelta(days=7)
+    sample = await read_odata_week_snapshot(
+        settings, MONDAY, transport=httpx.MockTransport(_endpoint)
+    )
+    prior_amount = Decimal("10")
+    days_read = []
+
+    async def audit(config, day):
+        days_read.append(day)
+        candidate = sample.audit.candidate
+        if day == previous_week:
+            candidate = candidate.model_copy(update={"net_revenue": prior_amount})
+        return sample.model_copy(
+            update={
+                "audit": sample.audit.model_copy(
+                    update={
+                        "week_start": day,
+                        "week_end_exclusive": day + timedelta(days=7),
+                        "candidate": candidate,
+                    }
+                )
+            }
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    prev_settings = settings.model_copy(update={"pilot_week_start": previous_week})
+    current_settings = settings.model_copy(update={"pilot_week_start": MONDAY})
+    first = (await reports.collect(prev_settings, previous_week)).report
+    current = (await reports.collect(current_settings, MONDAY)).report
+    assert first.previous is None
+    assert current.previous.report_id == first.report_id
+    assert current.previous.net_revenue.absolute == Decimal("9.91")
+    assert current.previous.net_revenue.percent == Decimal("99.10")
+    assert current.previous.sale_checks.absolute == 0
+    prior_amount = Decimal("0")
+    zero = (await reports.collect(prev_settings, previous_week)).report
+    change = compare_retail_weeks(current, zero)
+    assert change.net_revenue.absolute == Decimal("19.91")
+    assert change.net_revenue.percent is None
+    assert (await reports.get(current.report_id)).previous.report_id == first.report_id
+    other_scope = current_settings.model_copy(
+        update={"web_url": SecretStr("https://onec.example.test/other/")}
+    )
+    assert (await reports.collect(other_scope, MONDAY)).report.previous is None
+    other = ODataWeekReports(runtime.memory.database, "other")
+    assert (await other.collect(current_settings, MONDAY)).report.previous is None
+    assert days_read == [previous_week, MONDAY, previous_week, MONDAY, MONDAY]
+
+
+async def test_offline_store_control_detects_offsetting_errors(
+    settings, monkeypatch, tmp_path, capsys
+):
+    settings.pilot_week_start = MONDAY
+
+    async def read(config, day):
+        return await read_odata_week_snapshot(
+            config,
+            day,
+            transport=httpx.MockTransport(
+                lambda req: _endpoint(req, include_return=True, return_store=OTHER)
+            ),
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    saved = await reports.collect(settings, MONDAY)
+    report = saved.report
+    assert report and report.audit.candidate.net_revenue == Decimal("14.90")
+    evidence = await reports.get_store_evidence(report.report_id)
+    assert [row.candidate.net_revenue for row in evidence] == [
+        Decimal("19.91"),
+        Decimal("-5.01"),
+    ]
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Сверка должна использовать только сохранённый снимок")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
+    assert await reconcile_cli(report.report_id, None) == 0
+    template = json.loads(capsys.readouterr().out)
+    assert [row["store_id"] for row in template["stores"]] == [KEY, OTHER]
+    assert all(row["net_revenue"] is None for row in template["stores"])
+    input_rows = [
+        {
+            "store_id": KEY,
+            "net_revenue": "19.91",
+            "returns": "0.00",
+            "sale_checks": 1,
+            "quantity": "1",
+        },
+        {
+            "store_id": OTHER,
+            "net_revenue": "-5.01",
+            "returns": "5.01",
+            "sale_checks": 0,
+            "quantity": "-0.5",
+        },
+    ]
+    payload = {
+        "schema_version": 1,
+        "source_name": "Синтетический контроль",
+        "week_start": str(MONDAY),
+        "currency": "RUB",
+        "quantity_basis": "stock_and_services",
+        "stores": input_rows,
+    }
+    file = tmp_path / "control.json"
+    file.write_text(json.dumps(payload), encoding="utf-8")
+    assert await reconcile_cli(report.report_id, file) == 0
+    matched = json.loads(capsys.readouterr().out)
+    assert matched["business_verified"] is False
+    assert all(row["status"] == "matched" for row in matched["stores"])
+
+    input_rows[0]["net_revenue"] = "19.90"
+    input_rows[1]["net_revenue"] = "-5.00"
+    file.write_text(json.dumps(payload), encoding="utf-8")
+    assert await reconcile_cli(report.report_id, file) == 1
+    diff = json.loads(capsys.readouterr().out)
+    assert [row["metrics"]["net_revenue"]["difference"] for row in diff["stores"]] == [
+        "0.01",
+        "-0.01",
+    ]
+    control = ODataStoreControl.model_validate(payload)
+    assert (
+        reconcile_odata_stores(report, None, control).issue == "store_evidence_missing"
+    )
+    assert (
+        reconcile_odata_stores(
+            report,
+            evidence,
+            control.model_copy(update={"week_start": date(2026, 11, 23)}),
+        ).status
+        == "not_comparable"
+    )
+    missing = reconcile_odata_stores(
+        report, evidence, control.model_copy(update={"stores": control.stores[:1]})
+    )
+    assert missing.stores[-1].status == "missing_in_control"
+    uncovered = reconcile_odata_stores(report, evidence[:1], control)
+    assert uncovered.stores[-1].status == "missing_in_snapshot"
+    input_rows[1]["store_id"] = KEY
+    with pytest.raises(ValidationError, match="уникальные"):
+        ODataStoreControl.model_validate(payload)
+    input_rows.pop()
+    input_rows[0]["net_revenue"] = "19.901"
+    with pytest.raises(ValidationError, match="decimal places"):
+        ODataStoreControl.model_validate(payload)

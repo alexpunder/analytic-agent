@@ -1,11 +1,14 @@
 """Экран сохранённого отчёта руководителя и управление его ревизиями."""
 
 import asyncio
+import sqlite3
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 import streamlit as st
 
 from src.agent.runtime import AgentRuntime
+from src.reports.onec_odata import ODataReportStore, ODataWeekReport, ODataWeekReports
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
 from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
@@ -403,15 +406,95 @@ def open_owner_report(report_id: str) -> None:
     st.session_state["requested_section"] = PAGE
 
 
+def _render_working_retail(
+    report: ODataWeekReport, stores: tuple[ODataReportStore, ...]
+) -> None:
+    audit = report.audit
+    end = audit.week_end_exclusive - timedelta(days=1)
+    st.subheader(f"Розница 1С · {audit.week_start:%d.%m.%Y} — {end:%d.%m.%Y}")
+    st.caption(
+        f"Рабочая УНФ · OData · {report.methodology_version} · "
+        f"сбор {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
+    )
+    st.warning(
+        "Частичный отчёт ЛПР. Доступна розница за выбранную неделю. "
+        "Итоги компании, другие каналы, прибыль и сравнение год к году недоступны."
+    )
+    if not (candidate := audit.candidate):
+        st.info("Сверка источника завершилась без доступных показателей розницы.")
+        return
+    drivers = report.drivers
+    points = (
+        ("Нетто-выручка", candidate.net_revenue, "₽"),
+        ("Чеки продажи", candidate.sale_documents_with_included_lines, "чеки"),
+        ("Средний чек", drivers.average_check if drivers else None, "₽/чек"),
+        (
+            "Товаров и услуг в чеке",
+            drivers.items_per_check if drivers else None,
+            "шт./чек",
+        ),
+    )
+    for column, point in zip(st.columns(len(points)), points, strict=True):
+        with column:
+            render_metric(*point)
+    if stores:
+        rows = [
+            {
+                "Торговая точка": row.label or f"Точка {index}",
+                "Нетто-выручка, ₽": exact_label(
+                    row.candidate.net_revenue, min_places=2
+                ),
+                "Чеки продажи": row.candidate.sale_documents_with_included_lines,
+                "Средний чек, ₽": exact_label(row.drivers.average_check, min_places=2)
+                if row.drivers and row.drivers.average_check is not None
+                else "—",
+                "Товаров и услуг в чеке": exact_label(
+                    row.drivers.items_per_check, min_places=2
+                )
+                if row.drivers and row.drivers.items_per_check is not None
+                else "—",
+            }
+            for index, row in enumerate(stores, 1)
+        ]
+        st.dataframe(rows, hide_index=True)
+    if previous := report.previous:
+        st.subheader(f"К неделе с {previous.week_start:%d.%m.%Y}")
+        rows = []
+        for label, change, places in (
+            ("Нетто-выручка, ₽", previous.net_revenue, 2),
+            ("Чеки продажи", previous.sale_checks, 0),
+            ("Средний чек, ₽", previous.average_check, 2),
+            ("Товаров и услуг в чеке", previous.items_per_check, 2),
+        ):
+            rows.append(
+                {
+                    "Показатель": label,
+                    "Предыдущая неделя": exact_label(change.previous, min_places=places)
+                    if change
+                    else "—",
+                    "Изменение": exact_label(change.absolute, min_places=places)
+                    if change
+                    else "—",
+                    "Изменение, %": exact_label(change.percent, min_places=2)
+                    if change and change.percent is not None
+                    else "—",
+                }
+            )
+        st.dataframe(rows, hide_index=True)
+        st.caption(f"Снимок сравнения {previous.report_id}")
+    else:
+        st.caption(
+            "Для сравнения нужна сохранённая предыдущая неделя той же учётной записи 1С."
+        )
+    st.caption("Подарочные сертификаты исключены. Возвраты учтены по дате документа.")
+    st.caption(f"Снимок {report.report_id}")
+
+
 def render_owner_reports(runtime: AgentRuntime) -> None:
     """Открыть свой снимок по ID, проверить состояние или явно обновить отчёт."""
     st.title(PAGE)
     service = runtime.owner_reports
-    if service is None:
-        st.info(
-            "Отчёты руководителя недоступны. Для запуска нужны включённые mock WB и 1С."
-        )
-        return
+    retail = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
     report_id = st.query_params.get(QUERY_KEY, "")
     with st.form("owner_report_open"):
         entered = st.text_input("ID отчёта", value=report_id, max_chars=100)
@@ -423,6 +506,17 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         st.info(
             "Запустите недельный отчёт в блоке «Типовые задачи» чата или введите ID."
         )
+        return
+    try:
+        week = asyncio.run(retail.get(report_id))
+        if week is not None:
+            stores = asyncio.run(retail.get_store_evidence(report_id))
+            _render_working_retail(week, stores or ())
+            return
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        st.warning("Архив рабочих отчётов 1С недоступен.")
+    if service is None:
+        st.warning("Отчёт с этим ID недоступен.")
         return
     status = asyncio.run(service.status(report_id))
     if status is None:

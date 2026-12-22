@@ -13,6 +13,8 @@ class ToolDefinition:
     read_only: bool = True
     sequential: bool = False
     creates_local_snapshot: bool = False
+    idempotent: bool = True
+    open_world: bool = False
 
     @property
     def name(self) -> str:
@@ -30,6 +32,8 @@ class ToolRegistry:
         read_only: bool = True,
         sequential: bool = False,
         creates_local_snapshot: bool = False,
+        idempotent: bool = True,
+        open_world: bool = False,
     ) -> None:
         if not read_only:
             raise ValueError("Текущий реестр разрешает только инструменты чтения")
@@ -38,6 +42,8 @@ class ToolRegistry:
             read_only=not creates_local_snapshot,
             sequential=sequential,
             creates_local_snapshot=creates_local_snapshot,
+            idempotent=idempotent,
+            open_world=open_world,
         )
         if definition.name in self._tools:
             raise ValueError(f"Инструмент {definition.name} уже зарегистрирован")

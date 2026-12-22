@@ -225,6 +225,7 @@ __marimo__/
 
 # other
 docs/
+vkrs/
 
 # Local LLM weights
 /models/

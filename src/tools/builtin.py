@@ -5,11 +5,14 @@ from typing import Annotated
 from pydantic import Field
 
 from src.integrations.onec.config import OneCSettings
+from src.integrations.onec.odata import ODataSettings
 from src.integrations.wildberries.config import WBSettings
 from src.memory.models import StoredFact
 from src.memory.store import MemoryStore
+from src.reports.onec_odata import ODataWeekReports
 from src.skills.catalog import SkillCatalog, SkillContent, SkillInfo
 from src.tools.onec import register_onec_tools
+from src.tools.onec_odata import register_onec_odata_tool, register_onec_odata_week_tool
 from src.tools.registry import ToolRegistry
 from src.tools.wildberries import register_wb_tools
 
@@ -20,6 +23,7 @@ def build_tools(
     wb_settings: WBSettings | None = None,
     owner_id: str = "local",
     onec_settings: OneCSettings | None = None,
+    odata_settings: ODataSettings | None = None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
 
@@ -60,4 +64,10 @@ def build_tools(
         register_wb_tools(registry, wb_settings, owner_id)
     if onec_settings is not None and onec_settings.enabled:
         register_onec_tools(registry, onec_settings, owner_id)
+    if odata_settings is not None and odata_settings.enabled:
+        register_onec_odata_tool(registry, odata_settings)
+        if odata_settings.pilot_week_start is not None:
+            register_onec_odata_week_tool(
+                registry, odata_settings, ODataWeekReports(memory.database, owner_id)
+            )
     return registry
