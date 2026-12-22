@@ -77,6 +77,14 @@ LINE_FIELDS = (
     "Всего",
     "СтруктурнаяЕдиница_Key",
 )
+PRODUCT_LINE_FIELDS = (*LINE_FIELDS, "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type")
+PRODUCT_CATALOG_FIELDS = (
+    "Ref_Key",
+    "Description",
+    "Parent_Key",
+    "ТипНоменклатуры",
+    "ЕдиницаИзмерения_Key",
+)
 ITEM_RESOURCE = "Catalog_Номенклатура"
 STORE_RESOURCE = "Catalog_СтруктурныеЕдиницы"
 WEEK_CATALOG_FIELDS = {
@@ -210,6 +218,7 @@ async def require_read_only(
     demand_history: bool = False,
     shipments: bool = False,
     assemblies: bool = False,
+    products: bool = False,
 ) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
     url = request.url
@@ -237,6 +246,13 @@ async def require_read_only(
     if assemblies:
         projections[ASSEMBLY_PRODUCTS] = ASSEMBLY_PRODUCT_FIELDS
         projections[ITEM_RESOURCE] = ASSEMBLY_ITEM_FIELDS
+        projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
+    if products:
+        projections.update(
+            {entity + "_Запасы": PRODUCT_LINE_FIELDS for entity in RECEIPTS}
+        )
+        projections[SHIPMENT_RESOURCE + "_Запасы"] = PRODUCT_LINE_FIELDS
+        projections[ITEM_RESOURCE] = PRODUCT_CATALOG_FIELDS
         projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
     fields = (
         ("Code",)
@@ -276,6 +292,7 @@ def open_odata_client(
     demand_history: bool = False,
     shipments: bool = False,
     assemblies: bool = False,
+    products: bool = False,
 ) -> httpx.AsyncClient:
     """Создать клиент чтения для одного ограниченного запуска."""
     username = settings.username.get_secret_value()
@@ -290,6 +307,7 @@ def open_odata_client(
         demand_history=demand_history,
         shipments=shipments,
         assemblies=assemblies,
+        products=products,
     )
     return httpx.AsyncClient(
         auth=httpx.BasicAuth(username, password),

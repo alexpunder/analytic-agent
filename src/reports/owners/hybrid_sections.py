@@ -40,7 +40,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 
-HYBRID_VERSION = "owners-weekly-sources-v3"
+HYBRID_VERSION = "owners-weekly-sources-v4"
 CHECK_COVERAGE = (
     "Нет подтверждённого общего покрытия и защиты от пересечения продаж каналов"
 )
@@ -48,7 +48,7 @@ NO_COMMERCIAL_PROFILE = (
     "Для каждого канала нужны сверенные правила отбора документов УНФ. "
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
 )
-NO_PRODUCTION_PROFILE = "Часы и труд требуют производственного табеля. Для товарного топа нужны строки чеков и накладных."
+NO_PRODUCTION_PROFILE = "Часы и труд берутся из производственного табеля."
 NO_FINANCE = "Заказы, доставки и начисления площадок имеют разные базы. Прибыль и себестоимость требуют отдельных источников."
 
 
@@ -56,7 +56,7 @@ NO_FINANCE = "Заказы, доставки и начисления площа�
 class WeeklyObservation:
     """Значение подтверждено конкретным срезом источника."""
 
-    channel: ChannelId | Literal["production"]
+    channel: ChannelId | Literal["production", "retail_online"]
     metric: str
     value: Decimal | int
     source: SourceRef
@@ -77,6 +77,7 @@ def build_hybrid_report(
     available = {}
     stores = {}
     areas = {}
+    products = {}
     expenses = []
     current_period = context.periods.current
     for row in observations:
@@ -101,6 +102,12 @@ def build_hybrid_report(
             and row.source.period.start == current_period.start
         ):
             areas[dim] = row.dimension
+        if (
+            row.dimension
+            and row.dimension.kind == "product"
+            and row.source.period.start == current_period.start
+        ):
+            products[dim] = row.dimension
 
     def point(
         section,
@@ -135,7 +142,7 @@ def build_hybrid_report(
             value=found.value if found else None,
             unit=unit,
             currency="RUB" if unit in MONETARY_UNITS else None,
-            channel=None if channel == "production" else channel,
+            channel=channel if isinstance(channel, ChannelId) else None,
             dimension=dimension,
             period=period,
             methodology_version=found.source.methodology_version
@@ -313,6 +320,22 @@ def build_hybrid_report(
                     )
                     for area in areas.values()
                 ),
+                retail_online_top=tuple(
+                    EntityRow(
+                        entity=product,
+                        series=tuple(
+                            series(
+                                SectionId.PRODUCTION_PRODUCTS,
+                                key,
+                                "retail_online",
+                                product,
+                            )
+                            for key in ("revenue", "units")
+                        ),
+                    )
+                    for product in products.values()
+                ),
+                sku_mapping_version="onec-native-item-id-v1" if products else None,
             ),
             NO_PRODUCTION_PROFILE,
         ),

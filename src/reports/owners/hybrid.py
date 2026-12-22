@@ -34,6 +34,7 @@ from src.integrations.onec.odata_production import (
     load_production_profile,
     read_assembly_count,
 )
+from src.integrations.onec.odata_products import PRODUCTS_VERSION, read_weekly_products
 from src.integrations.onec.odata_shipments import (
     SHIPMENTS_VERSION,
     load_shipment_profile,
@@ -137,6 +138,12 @@ class HybridWeekService:
                 scope_id=production_id or retail_scope,
                 mode="live",
                 domain="production",
+            ),
+            SourceBinding(
+                key="onec-product-lines",
+                provider=f"{PRODUCTS_VERSION}-{onec_route}",
+                scope_id=profile_id or "unconfigured",
+                mode="live",
             ),
             SourceBinding(
                 key="wb-finance",
@@ -264,6 +271,7 @@ class HybridWeekService:
                 shipments,
                 ozon_finance,
                 production,
+                products,
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
                 self._wb(context),
@@ -272,8 +280,18 @@ class HybridWeekService:
                 self._shipments(context, profile, profile_issue),
                 self._finance(context, ChannelId.OZON),
                 self._production(context, production_profile, production_issue),
+                self._products(context, profile),
             )
-            parts = (retail, wb, ozon, yandex, shipments, ozon_finance, production)
+            parts = (
+                retail,
+                wb,
+                ozon,
+                yandex,
+                shipments,
+                ozon_finance,
+                production,
+                products,
+            )
             report = build_hybrid_report(
                 context,
                 report_id=claim.run.id,
@@ -293,6 +311,58 @@ class HybridWeekService:
         if status is None:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
+
+    async def _products(self, context, profile):
+        period, key = context.periods.current, "onec-product-lines"
+        issue = "Профиль каналов 1С не задан"
+        if profile:
+            try:
+                async with asyncio.timeout(90):
+                    result = await read_weekly_products(self.onec, period, profile)
+            except (ODataIssue, TimeoutError) as exc:
+                issue = (
+                    exc.code if isinstance(exc, ODataIssue) else "время чтения истекло"
+                )
+            else:
+                source = self._source(
+                    context,
+                    key,
+                    period,
+                    snapshot_id=result.content_id,
+                    version=PRODUCTS_VERSION,
+                    note=(
+                        "Штучные запасы по строкам чеков и накладных. Топ по SKU розницы и ИМ без кофеен, услуг и сертификатов.",
+                    ),
+                )
+                rows = [
+                    WeeklyObservation(channel, "units", value, source)
+                    for channel, value in result.quantities.items()
+                    if channel != ChannelId.RETAIL
+                ]
+                for row in result.top:
+                    dimension = DimensionRef(
+                        kind="product", id=str(row.id), label=row.label
+                    )
+                    rows.extend(
+                        (
+                            WeeklyObservation(
+                                "retail_online",
+                                "revenue",
+                                row.revenue,
+                                source,
+                                dimension,
+                            ),
+                            WeeklyObservation(
+                                "retail_online", "units", row.units, source, dimension
+                            ),
+                        )
+                    )
+                return [source], rows
+        return [
+            self._source(
+                context, key, period, note=(f"Товарные строки недоступны: {issue}.",)
+            )
+        ], []
 
     async def _production(self, context, profile, profile_issue):
         period, key = context.periods.current, "onec-assemblies"
@@ -399,6 +469,7 @@ class HybridWeekService:
                         "clients": data.buyers,
                         "average_shipment": data.average_document,
                         "revenue_per_client": data.amount_per_buyer,
+                        "top5_share": data.top5_share,
                     }
                     results.append(source)
                     rows.extend(

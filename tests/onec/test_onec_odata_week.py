@@ -41,7 +41,13 @@ from src.integrations.onec.odata_production import (
     ProductionProfile,
     read_assembly_count,
 )
-from src.integrations.onec.odata_shipments import ShipmentRule, read_shipment_totals
+from src.integrations.onec.odata_products import ProductRank, WeeklyProducts
+from src.integrations.onec.odata_shipments import (
+    ShipmentProfile,
+    ShipmentRule,
+    ShipmentTotals,
+    read_shipment_totals,
+)
 from src.integrations.onec.odata_week import (
     read_odata_week_audit,
     read_odata_week_snapshot,
@@ -61,7 +67,7 @@ from src.reports.onec_odata_reconciliation import (
     reconcile_odata_stores,
 )
 from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_report
-from src.reports.owners.constants import SectionId
+from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.models import OwnerReportRequest, WeekPeriod
@@ -239,6 +245,21 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     settings, tmp_path, monkeypatch
 ):
     settings.pilot_week_start = MONDAY
+    settings.shipments_profile_path = tmp_path / "shipment-profile.json"
+    settings.shipments_profile_path.write_text(
+        ShipmentProfile(
+            scope_key=odata_report_scope_key(settings),
+            rules=(
+                ShipmentRule(
+                    domain="online",
+                    organization=UUID(KEY),
+                    buyers=(UUID(OTHER),),
+                    operation="ПродажаПокупателю",
+                ),
+            ),
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
     runtime = create_runtime()
     reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
 
@@ -254,8 +275,27 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
             output={"candles": 12, "diffusers": 3, "body": 0},
         )
 
+    async def shipments(*args):
+        return ShipmentTotals(
+            content_id="shipment-digest",
+            documents=2,
+            buyers=1,
+            amount=42,
+            average_document=21,
+            amount_per_buyer=42,
+        )
+
+    async def products(*args):
+        return WeeklyProducts(
+            content_id="product-digest",
+            quantities={ChannelId.ONLINE: 4},
+            top=(ProductRank(id=UUID(OTHER), label="Товар", revenue=42, units=4),),
+        )
+
     monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
     monkeypatch.setattr("src.reports.owners.hybrid.read_assembly_count", assembly)
+    monkeypatch.setattr("src.reports.owners.hybrid.read_shipment_totals", shipments)
+    monkeypatch.setattr("src.reports.owners.hybrid.read_weekly_products", products)
     original = await reports.collect(settings, MONDAY)
     assert original.report is not None
     path = runtime.settings.resolve_path(runtime.settings.owner_reports_db_path)
@@ -277,7 +317,7 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     snapshot = await archive.get(run.id)
     assert len(snapshot.sections) == 7
     references = {source.id: source for source in snapshot.sources}
-    headline, _, retail, markets, _, production, _ = snapshot.sections
+    headline, _, retail, markets, commercial, production, _ = snapshot.sections
     revenue = retail.payload.series[0].current
     assert revenue.value == Decimal("19.91")
     assert references[revenue.source_refs[0]].snapshot_id == original.report.report_id
@@ -285,6 +325,15 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     assert production.payload.series[0].current.value == 2
     assert production.payload.series[1].current.value == 15
     assert production.payload.areas[0].series[0].current.value == 12
+    assert production.payload.retail_online_top[0].series[0].current.value == 42
+    online = next(
+        row for row in commercial.payload.rows if row.channel == ChannelId.ONLINE
+    )
+    product_units = next(
+        row.current for row in online.series if row.current.definition_id == "units"
+    )
+    assert product_units.value == 4
+    assert references[product_units.source_refs[0]].binding_key == "onec-product-lines"
     market_rows = {row.channel: row for row in markets.payload.rows}
     ym = {
         row.current.definition_id: row.current for row in market_rows["yandex"].series
@@ -333,6 +382,9 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     )
     monkeypatch.setattr(
         "src.reports.owners.hybrid.collect_yandex_analytics", fail_if_called
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.read_weekly_products", fail_if_called
     )
     app_path = Path(__file__).resolve().parents[2] / "src" / "main.py"
     app = AppTest.from_file(app_path, default_timeout=20)

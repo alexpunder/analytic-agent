@@ -1,6 +1,7 @@
 """Ограниченная недельная сводка проведённых расходных накладных УНФ."""
 
 import hashlib
+from collections import defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -49,6 +50,7 @@ class ShipmentProfile(Contract):
 
     scope_key: str = Field(pattern=r"^[a-f0-9]{64}$")
     rules: tuple[ShipmentRule, ...] = Field(min_length=1, max_length=3)
+    product_exclusion_folders: tuple[UUID, ...] = Field(default=(), max_length=30)
 
     @model_validator(mode="after")
     def disjoint(self):
@@ -88,6 +90,7 @@ class ShipmentTotals(Contract):
     amount: Exact = Field(ge=0)
     average_document: Exact | None
     amount_per_buyer: Exact | None
+    top5_share: Exact | None = None
 
 
 def load_shipment_profile(path: Path | None, scope_key: str) -> ShipmentProfile | None:
@@ -111,64 +114,20 @@ async def read_shipment_totals(
     """Прочитать только заголовки проведённых продаж, проверить группы и валюту."""
     if not settings.enabled or settings.pilot_week_start != period.start:
         raise ODataIssue("week_not_enabled")
-    inclusion = " or ".join(f"Контрагент_Key eq guid'{buyer}'" for buyer in rule.buyers)
-    exclusion = " and ".join(
-        f"Контрагент_Key ne guid'{buyer}'" for buyer in rule.excluded_buyers
-    )
-    buyer_filter = f"({inclusion})" if inclusion else f"({exclusion})"
-    invoices = {}
     base = settings.endpoint()
     async with open_odata_client(settings, base, transport, shipments=True) as client:
-        for offset in range(7):
-            day = period.start + timedelta(days=offset)
-            end = day + timedelta(days=1)
-            filter_text = (
-                f"Posted eq true and DeletionMark eq false and Date ge datetime'{day}T00:00:00'"
-                f" and Date lt datetime'{end}T00:00:00' and Организация_Key eq guid'{rule.organization}'"
-                f" and ВидОперации eq '{rule.operation}' and {buyer_filter}"
-            )
-            raw = await _counted_rows(
-                client,
-                base,
-                SHIPMENT_RESOURCE,
-                SHIPMENT_FIELDS,
-                filter_text,
-                MAX_INVOICES_PER_DAY,
-            )
-            try:
-                for item in raw:
-                    row = _Invoice.model_validate(item)
-                    if (
-                        row.id in invoices
-                        or not row.posted
-                        or row.deleted
-                        or row.date.date() != day
-                        or row.organization != rule.organization
-                        or row.operation != rule.operation
-                        or row.buyer.int == 0
-                        or (rule.buyers and row.buyer not in rule.buyers)
-                        or row.buyer in rule.excluded_buyers
-                    ):
-                        raise ODataIssue("invalid_shipments_rows")
-                    invoices[row.id] = row
-            except ValidationError:
-                raise ODataIssue("invalid_shipments_rows") from None
-        currency_keys = {row.currency for row in invoices.values()}
-        if len(currency_keys) > 1:
-            raise ODataIssue("currency_not_confirmed")
-        for currency in currency_keys:
-            data = await _read_json(
-                client,
-                base,
-                f"Catalog_Валюты(guid'{currency}')",
-                {"$format": "json", "$select": "Code"},
-            )
-            if str(data.get("Code")) != "643":
-                raise ODataIssue("currency_not_confirmed")
-    buyers = len({row.buyer for row in invoices.values()})
+        invoices = await read_shipment_headers(client, base, period, rule)
     with localcontext() as decimal_context:
         decimal_context.prec = 64
-        amount = sum((row.amount for row in invoices.values()), Decimal(0))
+        by_buyer = defaultdict(Decimal)
+        for row in invoices.values():
+            by_buyer[row.buyer] += row.amount
+        buyers = len(by_buyer)
+        amount = sum(by_buyer.values(), Decimal(0))
+        top5_share = None
+        if amount and rule.domain == "wholesale":
+            top5 = sum(sorted(by_buyer.values(), reverse=True)[:5])
+            top5_share = rounded(top5 / amount * 100)
         return ShipmentTotals(
             content_id=hashlib.sha256(
                 "\n".join(
@@ -180,4 +139,62 @@ async def read_shipment_totals(
             amount=amount,
             average_document=rounded(amount / len(invoices)) if invoices else None,
             amount_per_buyer=rounded(amount / buyers) if buyers else None,
+            top5_share=top5_share,
         )
+
+
+async def read_shipment_headers(client, base, period: WeekPeriod, rule: ShipmentRule):
+    """Одна проекция документов для денежных итогов и связанных товарных строк."""
+    inclusion = " or ".join(f"Контрагент_Key eq guid'{buyer}'" for buyer in rule.buyers)
+    exclusion = " and ".join(
+        f"Контрагент_Key ne guid'{buyer}'" for buyer in rule.excluded_buyers
+    )
+    buyer_filter = f"({inclusion})" if inclusion else f"({exclusion})"
+    invoices = {}
+    for offset in range(7):
+        day = period.start + timedelta(days=offset)
+        end = day + timedelta(days=1)
+        filter_text = (
+            f"Posted eq true and DeletionMark eq false and Date ge datetime'{day}T00:00:00'"
+            f" and Date lt datetime'{end}T00:00:00' and Организация_Key eq guid'{rule.organization}'"
+            f" and ВидОперации eq '{rule.operation}' and {buyer_filter}"
+        )
+        raw = await _counted_rows(
+            client,
+            base,
+            SHIPMENT_RESOURCE,
+            SHIPMENT_FIELDS,
+            filter_text,
+            MAX_INVOICES_PER_DAY,
+        )
+        try:
+            for item in raw:
+                row = _Invoice.model_validate(item)
+                if (
+                    row.id in invoices
+                    or not row.posted
+                    or row.deleted
+                    or row.date.date() != day
+                    or row.organization != rule.organization
+                    or row.operation != rule.operation
+                    or row.buyer.int == 0
+                    or (rule.buyers and row.buyer not in rule.buyers)
+                    or row.buyer in rule.excluded_buyers
+                ):
+                    raise ODataIssue("invalid_shipments_rows")
+                invoices[row.id] = row
+        except ValidationError:
+            raise ODataIssue("invalid_shipments_rows") from None
+    currency_keys = {row.currency for row in invoices.values()}
+    if len(currency_keys) > 1:
+        raise ODataIssue("currency_not_confirmed")
+    for currency in currency_keys:
+        data = await _read_json(
+            client,
+            base,
+            f"Catalog_Валюты(guid'{currency}')",
+            {"$format": "json", "$select": "Code"},
+        )
+        if str(data.get("Code")) != "643":
+            raise ODataIssue("currency_not_confirmed")
+    return invoices
