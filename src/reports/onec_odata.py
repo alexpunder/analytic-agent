@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from hashlib import sha256
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, TypeAdapter
 
@@ -136,6 +136,12 @@ class ODataWeekResult(Contract):
     issue: str | None = None
 
 
+def odata_report_scope_key(settings: ODataSettings) -> str:
+    """Локальный ключ публикации и учётной записи, без пароля."""
+    identity = (settings.endpoint(), settings.username.get_secret_value())
+    return sha256(repr(identity).encode()).hexdigest()
+
+
 class ODataWeekReports:
     def __init__(self, database: SQLiteDatabase, owner_id: str):
         self.database, self.owner_id = database, owner_id
@@ -176,19 +182,22 @@ class ODataWeekReports:
         return ODataWeekReport.model_validate_json(row["body"]) if row else None
 
     async def collect(
-        self, settings: ODataSettings, week_start: date
+        self,
+        settings: ODataSettings,
+        week_start: date,
+        *,
+        report_id: UUID | None = None,
     ) -> ODataWeekResult:
         """Прочитать одобренную неделю и атомарно сохранить агрегаты в SQLite."""
         if not settings.enabled or week_start != settings.pilot_week_start:
             return ODataWeekResult(issue="week_not_enabled")
         try:
-            identity = (settings.endpoint(), settings.username.get_secret_value())
-            scope_key = sha256(repr(identity).encode()).hexdigest()
+            scope_key = odata_report_scope_key(settings)
             snapshot = await read_odata_week_snapshot(settings, week_start)
         except ODataIssue as exc:
             return ODataWeekResult(issue=exc.code)
         report = ODataWeekReport(
-            report_id=str(uuid4()),
+            report_id=str(report_id or uuid4()),
             created_at=datetime.now(UTC),
             audit=snapshot.audit,
             drivers=retail_drivers(snapshot.audit.candidate)
