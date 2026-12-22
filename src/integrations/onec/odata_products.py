@@ -24,8 +24,10 @@ from src.integrations.onec.odata import (
 from src.integrations.onec.odata_shipments import ShipmentProfile, read_shipment_headers
 from src.integrations.onec.odata_week import (
     DOCUMENT_BATCH,
+    GIFT_CERTIFICATE,
     MAX_BATCH_LINES,
     MAX_WEEK_LINES_PER_KIND,
+    SERVICE,
     STOCK,
     _counted_rows,
     _read_kind,
@@ -59,10 +61,21 @@ class ProductRank(Contract):
     units: Exact
 
 
+class CostSale(Contract):
+    channel: ChannelId
+    item: UUID
+    label: str
+    kind: str
+    coffee: bool
+    revenue: Exact
+    units: Exact | None
+
+
 class WeeklyProducts(Contract):
     content_id: str
     quantities: dict[ChannelId, Exact]
     top: tuple[ProductRank, ...]
+    sales: tuple[CostSale, ...] = ()
 
 
 async def _by_key(client, base, resource, projection, keys, limit):
@@ -103,16 +116,14 @@ async def _catalog(client, base, keys):
     raise ODataIssue("product_catalog_depth")
 
 
-def _excluded(item, catalog, excluded_folders):
+def _ancestors(item, catalog):
     seen = set()
     while item.parent.int:
-        if item.parent in excluded_folders:
-            return True
         if item.parent in seen:
             raise ODataIssue("product_catalog_cycle")
         seen.add(item.parent)
         item = catalog[item.parent]
-    return False
+        yield item
 
 
 async def _invoice_lines(client, base, period, rule):
@@ -151,6 +162,9 @@ async def read_weekly_products(
     quantities = defaultdict(Decimal)
     revenue = defaultdict(Decimal)
     ranked_units = defaultdict(Decimal)
+    sales_money = defaultdict(Decimal)
+    sales_units = defaultdict(Decimal)
+    non_piece = set()
     groups = []
     try:
         async with open_odata_client(
@@ -215,17 +229,24 @@ async def read_weekly_products(
                 item = items[row.item_key]
                 if item.kind is None:
                     raise ODataIssue("product_type_unconfirmed")
+                key = (channel, item.id)
+                if channel != ChannelId.RETAIL or item.kind in {STOCK, SERVICE}:
+                    sales_money[key] += sign * row.total
                 if item.kind != STOCK:
+                    non_piece.add(key)
                     continue
                 if item.unit is None or item.unit not in units or row.quantity < 0:
                     raise ODataIssue("product_unit_unconfirmed")
                 if units[item.unit] != "796":
+                    non_piece.add(key)
                     continue
                 if row.unit != item.unit or row.unit_type != CLASSIFIER_TYPE:
                     raise ODataIssue("product_unit_conversion_required")
                 quantities[channel] += sign * row.quantity
-                if channel in (ChannelId.RETAIL, ChannelId.ONLINE) and not _excluded(
-                    item, items, profile.product_exclusion_folders
+                sales_units[key] += sign * row.quantity
+                if channel in (ChannelId.RETAIL, ChannelId.ONLINE) and not any(
+                    folder.id in profile.product_exclusion_folders
+                    for folder in _ancestors(item, items)
                 ):
                     revenue[item.id] += sign * row.total
                     ranked_units[item.id] += sign * row.quantity
@@ -244,11 +265,40 @@ async def read_weekly_products(
             if online_included and profile.product_exclusion_folders
             else ()
         )
+        sales = tuple(
+            CostSale(
+                channel=channel,
+                item=id_,
+                label=items[id_].label,
+                kind=items[id_].kind or "",
+                coffee=any(
+                    folder.label.strip().casefold()
+                    in {
+                        "кофейни",
+                        "horeca",
+                        "продукция кофейни",
+                        "сырье, товары для кофейни",
+                        "товары для перепродажи для кофейни",
+                    }
+                    for folder in _ancestors(items[id_], items)
+                ),
+                revenue=amount,
+                units=None
+                if (channel, id_) in non_piece
+                else sales_units[channel, id_],
+            )
+            for (channel, id_), amount in sorted(sales_money.items())
+        )
         content = repr(
-            (sorted(quantities.items()), tuple(row.model_dump_json() for row in top))
+            (
+                sorted(quantities.items()),
+                tuple(r.model_dump_json() for r in top),
+                tuple(r.model_dump_json() for r in sales),
+            )
         )
         return WeeklyProducts(
             content_id=hashlib.sha256(content.encode()).hexdigest(),
             quantities=quantities,
             top=top,
+            sales=sales,
         )

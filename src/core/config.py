@@ -22,6 +22,11 @@ class AppSettings(BaseSettings):
     history_turns: int = Field(default=4, ge=1, le=50)
     owner_reports_enabled: bool = False
     owner_reports_db_path: Path = PROJECT_ROOT / "data" / "owners.sqlite3"
+    owner_timesheet_path: Path = Path("docs/Производственный табель 2026.xlsx")
+    owner_cost_book_path: Path = Path(
+        "docs/Себестоимость_по_номенклатуре_ноябрь_2026_руки_50_₽.xlsx"
+    )
+    owner_cost_profile_path: Path = Path("data/owner-cost-profile.json")
     demand_forecast_path: Path | None = None
     production_planning_enabled: bool = False
     production_profile_path: Path | None = None

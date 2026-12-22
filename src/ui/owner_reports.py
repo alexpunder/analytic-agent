@@ -34,9 +34,11 @@ from src.reports.owners.presentation import (
     ORIGINS,
     REPORT_QUERY_KEY,
     change_label,
+    limitation_label,
     missing_reason,
 )
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
+from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
 
@@ -408,6 +410,37 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                         "Валовая маржа по каналам",
                         key=f"{key}-margin",
                     )
+                    if payload.cost_audit:
+                        with st.expander("Покрытие себестоимости по SKU"):
+                            st.dataframe(
+                                [
+                                    {
+                                        "Канал": CHANNELS[audit.channel],
+                                        "Выручка оценённых строк, ₽": exact_label(
+                                            audit.known_revenue
+                                        ),
+                                        "SKU без оценки": audit.uncovered_count,
+                                        "Причина": limitation_label(audit.reason or ""),
+                                    }
+                                    for audit in payload.cost_audit
+                                ],
+                                hide_index=True,
+                            )
+                            gaps = [
+                                {
+                                    "Канал": CHANNELS[audit.channel],
+                                    "Позиция": gap.label,
+                                    "ID SKU": gap.sku,
+                                    "Нетто-выручка, ₽": exact_label(gap.revenue),
+                                }
+                                for audit in payload.cost_audit
+                                for gap in audit.gaps
+                            ]
+                            if gaps:
+                                st.caption(
+                                    "До 15 позиций с наибольшей суммой по каждому каналу"
+                                )
+                                st.dataframe(gaps, hide_index=True)
                 if isinstance(payload, MarketplacesPayload):
                     st.caption(
                         "Реализация к заказам сопоставляет два потока за одну неделю. "
@@ -541,6 +574,7 @@ def _hybrid_service(
         onec=ODataSettings(),
         wb=WBSettings(),
         marketplace=MarketplaceSettings(),
+        workbooks=WeeklyWorkbookFiles.from_settings(runtime.settings),
     )
 
 
