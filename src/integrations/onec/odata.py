@@ -61,6 +61,26 @@ WEEK_CATALOG_FIELDS = {
     ITEM_RESOURCE: ("Ref_Key", "ТипНоменклатуры"),
     STORE_RESOURCE: ("Ref_Key", "ТипСтруктурнойЕдиницы", "Description"),
 }
+DEMAND_LINE_FIELDS = (
+    *LINE_FIELDS,
+    "Характеристика_Key",
+    "ЕдиницаИзмерения",
+    "ЕдиницаИзмерения_Type",
+    "НоменклатураНабора_Key",
+)
+DEMAND_ITEM_FIELDS = (
+    *WEEK_CATALOG_FIELDS[ITEM_RESOURCE],
+    "КатегорияНоменклатуры_Key",
+    "ЕдиницаИзмерения_Key",
+    "ИспользоватьНаборыЕдиницИзмерения",
+)
+DEMAND_UNIT_RESOURCE = "Catalog_КлассификаторЕдиницИзмерения"
+DEMAND_UNIT_FIELDS = ("Ref_Key", "Code", "Description")
+DEMAND_REGISTER_FIELDS = (
+    *SALES_REGISTER_FIELDS,
+    "Номенклатура_Key",
+    "Характеристика_Key",
+)
 
 
 class ODataSettings(BaseSettings):
@@ -163,6 +183,7 @@ async def require_read_only(
     base: httpx.URL,
     weekly: bool = False,
     register: bool = False,
+    demand_history: bool = False,
 ) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
     url = request.url
@@ -175,6 +196,14 @@ async def require_read_only(
         projections.update(WEEK_CATALOG_FIELDS)
         if register:
             projections[SALES_REGISTER] = SALES_REGISTER_FIELDS
+        if demand_history:
+            projections.update(
+                {entity + "_Запасы": DEMAND_LINE_FIELDS for entity in RECEIPTS}
+            )
+            projections[ITEM_RESOURCE] = DEMAND_ITEM_FIELDS
+            projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
+            if register:
+                projections[SALES_REGISTER] = DEMAND_REGISTER_FIELDS
     fields = (
         ("Code",)
         if CURRENCY_RESOURCE.fullmatch(resource)
@@ -210,6 +239,7 @@ def open_odata_client(
     *,
     weekly: bool = False,
     register: bool = False,
+    demand_history: bool = False,
 ) -> httpx.AsyncClient:
     """Создать клиент чтения для одного ограниченного запуска."""
     username = settings.username.get_secret_value()
@@ -217,7 +247,11 @@ def open_odata_client(
     if not username.strip() or not password:
         raise ODataIssue("configuration")
     guard = partial(
-        require_read_only, base=httpx.URL(base), weekly=weekly, register=register
+        require_read_only,
+        base=httpx.URL(base),
+        weekly=weekly,
+        register=register,
+        demand_history=demand_history,
     )
     return httpx.AsyncClient(
         auth=httpx.BasicAuth(username, password),

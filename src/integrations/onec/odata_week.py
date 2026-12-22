@@ -190,11 +190,21 @@ async def _counted_rows(client, base, resource, fields, filter_text, limit) -> l
 
 
 async def _read_kind(
-    client: httpx.AsyncClient, base: str, resource: str, start: date
+    client: httpx.AsyncClient,
+    base: str,
+    resource: str,
+    start: date,
+    *,
+    line_type: type[_StockLine] = _StockLine,
+    line_fields: tuple[str, ...] = LINE_FIELDS,
+    items: frozenset[UUID] = frozenset(),
 ) -> tuple[dict[UUID, _Header], dict[UUID, list[_StockLine]]]:
     headers = {}
     lines = defaultdict(list)
     line_count = 0
+    item_filter = " or ".join(
+        f"Номенклатура_Key eq guid'{key}'" for key in sorted(items)
+    )
     for offset in range(7):
         day = start + timedelta(days=offset)
         raw = await _counted_rows(
@@ -213,12 +223,15 @@ async def _read_kind(
             headers[header.reference] = header
         for batch in batched((r.reference for r in day_headers), DOCUMENT_BATCH):
             batch_refs = set(batch)
+            filter_text = " or ".join(f"Ref_Key eq guid'{ref}'" for ref in batch)
+            if item_filter:
+                filter_text = f"({filter_text}) and ({item_filter})"
             raw = await _counted_rows(
                 client,
                 base,
                 resource + "_Запасы",
-                LINE_FIELDS,
-                " or ".join(f"Ref_Key eq guid'{ref}'" for ref in batch),
+                line_fields,
+                filter_text,
                 MAX_BATCH_LINES,
             )
             line_count += len(raw)
@@ -226,9 +239,13 @@ async def _read_kind(
                 raise ODataIssue("week_line_limit")
             seen = set()
             for record in raw:
-                line = _StockLine.model_validate(record)
+                line = line_type.model_validate(record)
                 key = (line.reference, line.number)
-                if line.reference not in batch_refs or key in seen:
+                if (
+                    line.reference not in batch_refs
+                    or key in seen
+                    or (items and line.item_key not in items)
+                ):
                     raise ODataIssue("invalid_rows")
                 seen.add(key)
                 lines[line.reference].append(line)

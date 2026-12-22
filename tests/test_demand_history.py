@@ -1,9 +1,14 @@
+from datetime import date
 from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
 
-from src.analytics.demand_history import DemandHistoryInput, build_demand_history
+from src.analytics.demand_history import (
+    DemandHistoryInput,
+    build_demand_history,
+    build_demand_history_as_of,
+)
 
 
 def history_input():
@@ -81,6 +86,22 @@ def test_history_can_span_two_years_without_inventing_coverage():
     assert len(history.weeks) == 108
     assert history.weeks[0].net_units is None
     assert history.weeks[-4].net_units == Decimal(97)
+
+
+def test_as_of_excludes_unfinished_week_and_future_movements():
+    payload = history_input()
+    cutoff = date(2026, 1, 7)
+    history = build_demand_history_as_of(
+        DemandHistoryInput.model_validate(payload), cutoff
+    )
+    payload["movements"][2]["units"] = "999"
+
+    assert history.end_exclusive == date(2026, 1, 5)
+    assert [week.net_units for week in history.weeks] == [Decimal(97)]
+    assert (
+        build_demand_history_as_of(DemandHistoryInput.model_validate(payload), cutoff)
+        == history
+    )
 
 
 @pytest.mark.parametrize(

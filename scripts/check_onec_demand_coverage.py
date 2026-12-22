@@ -6,9 +6,11 @@ import json
 import re
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from pydantic import ValidationError
 
+from src.analytics.demand_history import DemandHistoryInput
 from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.odata import (
     RECEIPTS,
@@ -18,6 +20,7 @@ from src.integrations.onec.odata import (
     _read_json,
     open_odata_client,
 )
+from src.integrations.onec.odata_demand import compare_demand_week_with_register
 
 MAX_PROBE_WEEKS = 12
 
@@ -75,21 +78,45 @@ async def read_coverage(settings: ODataSettings, weeks: list[date]) -> list[dict
     return result
 
 
+async def verify_history(
+    settings: ODataSettings, history: DemandHistoryInput, weeks: list[date]
+) -> list[dict]:
+    if not 0 < len(set(weeks)) == len(weeks) <= MAX_PROBE_WEEKS:
+        raise ODataIssue("invalid_control_weeks")
+    return [
+        {
+            "week_start": week.isoformat(),
+            "matched": await compare_demand_week_with_register(settings, history, week),
+        }
+        for week in sorted(weeks)
+    ]
+
+
 def main() -> int:
     """Вывести только счётчики; заголовки и параметры доступа остаются локально."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--week-start", action="append", required=True, type=date.fromisoformat
     )
+    parser.add_argument(
+        "--history", type=Path, help="Сверить этот локальный снимок по регистру продаж"
+    )
     args = parser.parse_args()
     try:
-        samples = asyncio.run(read_coverage(ODataSettings(), args.week_start))
+        settings = ODataSettings()
+        if args.history is not None:
+            data = DemandHistoryInput.model_validate_json(args.history.read_bytes())
+            checks = asyncio.run(verify_history(settings, data, args.week_start))
+            print(json.dumps({"weeks": checks}, indent=2))
+            return int(not all(item["matched"] for item in checks))
+        samples = asyncio.run(read_coverage(settings, args.week_start))
     except ODataIssue as exc:
         print(f"Проверка 1С не удалась ({exc.code}).", file=sys.stderr)
         return 2
-    except (TimeoutError, ValidationError):
+    except (OSError, TimeoutError, ValidationError):
         print(
-            "Проверка 1С не завершена. Проверьте доступ и настройки.", file=sys.stderr
+            "Проверка 1С не завершена. Проверьте вход, доступ и настройки.",
+            file=sys.stderr,
         )
         return 2
     print(json.dumps({"weeks": samples}, indent=2))
