@@ -12,11 +12,13 @@ from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.memory.store import MemoryStore
 from src.reports.owners.service import OwnerReportService
+from src.reports.production_plan import ProductionPlanStore
 from src.skills.catalog import SkillCatalog
 from src.storage.sqlite import SQLiteDatabase
 from src.tools.builtin import build_tools
 from src.tools.demand_forecast import register_demand_forecast_tool
 from src.tools.owners import register_owner_tools
+from src.tools.production_plan import register_production_plan_tool
 from src.tools.registry import ToolRegistry
 
 
@@ -46,6 +48,14 @@ def create_runtime(
     if settings.demand_forecast_path is not None:
         register_demand_forecast_tool(
             tools, settings.resolve_path(settings.demand_forecast_path)
+        )
+    if settings.production_planning_enabled:
+        register_production_plan_tool(
+            tools,
+            ProductionPlanStore(
+                SQLiteDatabase(settings.resolve_path(settings.production_plan_db_path)),
+                owner,
+            ),
         )
     reports = None
     if settings.owner_reports_enabled and wb.mode == onec.mode == "mock":

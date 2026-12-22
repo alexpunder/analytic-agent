@@ -1125,6 +1125,39 @@ uv run python -m scripts.demand_forecast data/demand-input.json --as-of 2026-09-
 используется для проверенного ответа в чате. При включённом инструменте
 чат обращается к модели только по loopback.
 
+## План выпуска и закупок
+
+Страница «Выпуск и закупки» рассчитывает недельную потребность в готовой
+продукции, сырье и упаковке. Источники 1С читаются через HTTPS GET. Проект
+плана, версия источников, корректировки и подтверждение сохраняются в локальном
+SQLite. Для просмотра и подтверждения уже сохранённой версии OData и модель
+не нужны. Подтверждение сохраняет решение в приложении.
+
+1. В локальном `data/production-profile.json` задайте `organizations` и
+   `demand_items` списками UUID организаций и товаров из 1С. Необязательные
+   `warehouses` сужают общий пул остатков. `recipe_ids` задаёт выбор
+   спецификаций по ключу `UUID номенклатуры:UUID характеристики`. `lots`
+   задаёт `minimum`, `multiple` и `lead_days` по тому же ключу. `publication_scope`
+   можно закрепить через `odata_report_scope_key` для конкретной публикации.
+2. Укажите `AGENT_PRODUCTION_PROFILE_PATH` в `.env` и используйте настроенную
+   учётную запись OData чтения 1С. Страница или команда `create` строит прогноз
+   по четырём закрытым неделям и собирает рабочие входы. Для готового прогноза
+   этой недели укажите `--forecast`. Сезонный вариант требует готовый прогноз
+   с годовой историей, сформированный через `scripts.demand_forecast`.
+3. Проверьте проект, при необходимости скорректируйте спрос и подтвердите
+   выбранную версию. `AGENT_PRODUCTION_PLANNING_ENABLED=true` добавляет
+   `get_production_plan` в локальный чат и MCP.
+
+```powershell
+uv run python -m scripts.production_plan create --weeks 4
+uv run python -m scripts.production_plan show <ID>
+uv run python -m scripts.production_plan revise <ID> <SKU> <YYYY-MM-DD> 20 "Разовый заказ"
+uv run python -m scripts.production_plan approve <ID>
+```
+
+Методика остатков, выбора спецификаций и зачёта поставок описана в
+[заметке по рабочим входам 1С](research/ONEC_PRODUCTION_INPUTS.md#рабочий-профиль-mvp-05).
+
 ## Профиль метаданных 1С — ONEC-003
 
 ### Чат и MCP на синтетике

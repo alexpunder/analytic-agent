@@ -15,6 +15,7 @@ from src.analytics.wb_grounding import GroundedAnswer
 from src.reports.owners.base import Contract
 
 TOOL_NAME = "get_demand_forecast"
+PLAN_TOOL_NAME = "get_production_plan"
 POLICY = "demand-forecast-grounded-v1"
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 Snapshot = Annotated[DemandForecast | DemandBacktest, Field(discriminator="version")]
@@ -96,7 +97,8 @@ def forecast_parts(messages: Iterable[ModelMessage]) -> tuple[ToolReturnPart, ..
         part
         for message in messages
         for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.tool_name == TOOL_NAME
+        if isinstance(part, ToolReturnPart)
+        and part.tool_name in {TOOL_NAME, PLAN_TOOL_NAME}
     )
 
 
@@ -123,7 +125,7 @@ def build_forecast_answer(messages: Iterable[ModelMessage]) -> GroundedAnswer:
         except ValidationError:
             pass
     return GroundedAnswer(
-        text="Для ответа нужен доступный сохранённый снимок прогноза.",
+        text="Для ответа нужен доступный сохранённый прогноз или план.",
         status="abstained",
         fact_count=0,
         policy_version=POLICY,

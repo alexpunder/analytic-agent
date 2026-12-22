@@ -38,6 +38,7 @@ from src.analytics.wb_grounding import (
 )
 from src.integrations.onec.odata import LIVE_ODATA_TOOLS
 from src.memory.context import recent_turns
+from src.reports.demand_forecast import PLAN_TOOL_NAME as PRODUCTION_PLAN_TOOL
 from src.reports.demand_forecast import POLICY as FORECAST_POLICY
 from src.reports.demand_forecast import (
     TOOL_NAME as FORECAST_TOOL,
@@ -59,6 +60,7 @@ from src.reports.owners.grounding import (
     owner_answer,
     owner_parts,
 )
+from src.reports.production_plan import is_plan_request
 
 
 @dataclass
@@ -134,6 +136,7 @@ async def stream_reply(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
     forecast_available = FORECAST_TOOL in runtime.tools.names
+    plan_available = PRODUCTION_PLAN_TOOL in runtime.tools.names
     private_discussion = report_id is not None or any(
         part.tool_name == DISCUSSION_TOOL for part in owner_parts(history)
     )
@@ -141,6 +144,7 @@ async def stream_reply(
         private_discussion
         or private_onec
         or forecast_available
+        or plan_available
         or bool(forecast_parts(history))
     )
     if private_data and urlsplit(settings.api_url).hostname not in {
@@ -179,8 +183,8 @@ async def stream_reply(
         requested_onec = is_onec_request(prompt)
         prior_forecast = bool(forecast_parts(context))
         requested_forecast = (
-            forecast_available or prior_forecast
-        ) and is_forecast_request(prompt)
+            (forecast_available or prior_forecast) and is_forecast_request(prompt)
+        ) or (plan_available and is_plan_request(prompt))
         owner_scope = (
             report_id is not None
             or is_owner_request(prompt)
