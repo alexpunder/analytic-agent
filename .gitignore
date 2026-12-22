@@ -227,6 +227,10 @@ __marimo__/
 docs/
 vkrs/
 
+# Private source documents, with setup instructions kept in Git
+/inputs/*
+!/inputs/README.md
+
 # Local LLM weights
 /models/
 *.gguf

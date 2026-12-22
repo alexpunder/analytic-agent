@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 from openpyxl import Workbook
 
+from src.core.config import AppSettings
 from src.integrations.onec.odata_products import CostSale
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.live_costing import calculate_costs
@@ -14,12 +15,42 @@ from src.reports.owners.presentation import limitation_label
 from src.reports.owners.workbooks import (
     CostLink,
     CostProfile,
+    WeeklyWorkbookFiles,
     WorkbookFile,
     read_cost_book,
     read_labor_hours,
 )
 
 WEEK = WeekPeriod(start=date(2026, 11, 30), end=date(2026, 12, 6))
+
+
+def test_source_directory_takes_precedence_over_legacy_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.core.config.PROJECT_ROOT", tmp_path)
+    for key in ("TIMESHEET", "COST_BOOK", "COST_PROFILE"):
+        monkeypatch.delenv(f"AGENT_OWNER_{key}_PATH", raising=False)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "Производственный табель 2026.xlsx").write_bytes(b"legacy timesheet")
+    settings = AppSettings(_env_file=None)
+    assert (
+        WeeklyWorkbookFiles.from_settings(settings).timesheet.body
+        == b"legacy timesheet"
+    )
+
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (inputs / "Табель.xlsx").write_bytes(b"timesheet")
+    (inputs / "Себестоимость.xlsx").write_bytes(b"calculator")
+    (inputs / "owner-cost-profile.json").write_bytes(b"profile")
+    configured = WeeklyWorkbookFiles.from_settings(settings)
+    assert configured.timesheet.body == b"timesheet"
+    assert configured.calculator.body == b"calculator"
+    assert configured.sku_profile.body == b"profile"
+
+    (inputs / "Табель.xlsx").unlink()
+    monkeypatch.setenv("AGENT_OWNER_TIMESHEET_PATH", "inputs/Табель.xlsx")
+    explicit = AppSettings(_env_file=None)
+    assert WeeklyWorkbookFiles.from_settings(explicit).timesheet.body is None
 
 
 def _file(w):
