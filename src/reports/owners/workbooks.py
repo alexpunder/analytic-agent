@@ -50,11 +50,13 @@ class WorkbookFile:
     issue: str | None = None
 
     @classmethod
-    def read(cls, path: Path, limit: int = MAX_BOOK):
+    def read(cls, path: Path, limit: int = MAX_BOOK, *, fallback: Path | None = None):
         try:
             with path.open("rb") as file:
                 body = file.read(limit + 1)
-        except OSError:
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and fallback is not None:
+                return cls.read(fallback, limit)
             return cls(issue="Локальный исходный файл недоступен")
         if len(body) > limit:
             return cls(issue="Локальный файл превышает лимит чтения")
@@ -69,15 +71,30 @@ class WeeklyWorkbookFiles:
 
     @classmethod
     def from_settings(cls, settings: AppSettings):
+        """Прочитать настроенные книги и сохранить совместимость со старыми путями."""
+
+        def load(field: str, previous: str, limit: int = MAX_BOOK) -> WorkbookFile:
+            fallback = (
+                settings.resolve_path(Path(previous))
+                if field not in settings.model_fields_set
+                else None
+            )
+            return WorkbookFile.read(
+                settings.resolve_path(getattr(settings, field)),
+                limit,
+                fallback=fallback,
+            )
+
         return cls(
-            timesheet=WorkbookFile.read(
-                settings.resolve_path(settings.owner_timesheet_path)
+            timesheet=load(
+                "owner_timesheet_path", "docs/Производственный табель 2026.xlsx"
             ),
-            calculator=WorkbookFile.read(
-                settings.resolve_path(settings.owner_cost_book_path)
+            calculator=load(
+                "owner_cost_book_path",
+                "docs/Себестоимость_по_номенклатуре_ноябрь_2026_руки_50_₽.xlsx",
             ),
-            sku_profile=WorkbookFile.read(
-                settings.resolve_path(settings.owner_cost_profile_path), MAX_PROFILE
+            sku_profile=load(
+                "owner_cost_profile_path", "data/owner-cost-profile.json", MAX_PROFILE
             ),
         )
 
