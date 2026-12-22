@@ -22,6 +22,7 @@ class AppSettings(BaseSettings):
     history_turns: int = Field(default=4, ge=1, le=50)
     owner_reports_enabled: bool = False
     owner_reports_db_path: Path = PROJECT_ROOT / "data" / "owners.sqlite3"
+    demand_forecast_path: Path | None = None
 
     def resolve_path(self, path: Path) -> Path:
         return path if path.is_absolute() else PROJECT_ROOT / path

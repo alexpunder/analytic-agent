@@ -15,6 +15,7 @@ from src.reports.owners.service import OwnerReportService
 from src.skills.catalog import SkillCatalog
 from src.storage.sqlite import SQLiteDatabase
 from src.tools.builtin import build_tools
+from src.tools.demand_forecast import register_demand_forecast_tool
 from src.tools.owners import register_owner_tools
 from src.tools.registry import ToolRegistry
 
@@ -42,6 +43,10 @@ def create_runtime(
     tools = build_tools(
         memory, skills, wb, owner, onec, odata if odata is not None else ODataSettings()
     )
+    if settings.demand_forecast_path is not None:
+        register_demand_forecast_tool(
+            tools, settings.resolve_path(settings.demand_forecast_path)
+        )
     reports = None
     if settings.owner_reports_enabled and wb.mode == onec.mode == "mock":
         reports = OwnerReportService(
