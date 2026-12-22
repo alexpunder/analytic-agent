@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 import aiosqlite
@@ -25,6 +26,15 @@ CREATE TABLE IF NOT EXISTS owners_report_invocations (
     PRIMARY KEY (run_id, invocation)
 )
 """
+MAIL_DELIVERIES = """
+CREATE TABLE IF NOT EXISTS owners_report_mail (
+    run_id TEXT PRIMARY KEY REFERENCES owners_report_runs(id),
+    message BLOB NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'retry', 'rejected', 'uncertain')),
+    updated_at TEXT NOT NULL
+)
+"""
+MailStatus = Literal["sending", "sent", "retry", "rejected", "uncertain"]
 SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS owners_report_runs (
@@ -239,6 +249,59 @@ class OwnerReportStore:
             f"SELECT {RUN_FIELDS} FROM owners_report_runs WHERE scope=? AND id=?",
             (self.scope, run_id),
         )
+
+    async def claim_mail(
+        self, run_id: str, message: bytes | None = None
+    ) -> tuple[MailStatus, bytes | None] | None:
+        """Зарезервировать доставку своего готового снимка и вернуть сохранённое MIME.
+
+        None означает, что для первой попытки требуется подготовить письмо.
+        При активной или завершённой доставке возвращается только статус.
+        """
+        async with self._connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            run = await self._row(db, run_id)
+            if run is None or run["status"] != "ready":
+                raise ValueError("Готовый снимок недоступен")
+            await db.execute(MAIL_DELIVERIES)
+            row = await _one(
+                db,
+                "SELECT status, message FROM owners_report_mail WHERE run_id=?",
+                (run_id,),
+            )
+            now = datetime.now(UTC).isoformat()
+            if row:
+                status = row["status"]
+                if status != "retry":
+                    return status, None
+                message = row["message"]
+                await db.execute(
+                    """UPDATE owners_report_mail SET status='sending', updated_at=?
+                       WHERE run_id=?""",
+                    (now, run_id),
+                )
+            elif message is None:
+                return None
+            else:
+                await db.execute(
+                    "INSERT INTO owners_report_mail VALUES (?, ?, 'sending', ?)",
+                    (run_id, message, now),
+                )
+            await db.commit()
+        return "sending", message
+
+    async def finish_mail(
+        self, run_id: str, status: Literal["sent", "retry", "rejected", "uncertain"]
+    ) -> None:
+        """Записать результат своей зарезервированной попытки доставки."""
+        async with self._connect() as db:
+            await db.execute(
+                """UPDATE owners_report_mail SET status=?, updated_at=?
+                   WHERE run_id=? AND status='sending'
+                   AND EXISTS (SELECT 1 FROM owners_report_runs WHERE id=? AND scope=?)""",
+                (status, datetime.now(UTC).isoformat(), run_id, run_id, self.scope),
+            )
+            await db.commit()
 
     async def status(self, run_id: str) -> OwnerReportRun | None:
         """Прочитать состояние своего запуска; истёкший running виден как прерванный."""

@@ -875,14 +875,43 @@ uv run python -m scripts.run_weekly_report --execute
 настройки OData, `AGENT_OWNER_ID` и `AGENT_MEMORY_DB_PATH`, что и в приложении.
 Интервал тиков в одну минуту позволит исполнителю повторить сбор
 после временного сбоя внутри окна. Ограничение на явно разрешённую неделю
-действует и при фоновом запуске. Установка расписания в рабочем контуре
-и подключение внутреннего канала уведомлений остаются открытыми.
+действует и при фоновом запуске. Установка расписания и подключение
+корпоративного SMTP остаются открытыми.
 
 Состояния выпуска, сводки OData и детализация для сверки хранятся в
 `AGENT_MEMORY_DB_PATH`. Используйте SQLite Backup API для согласованной
 копии этой базы. При проверке восстановления откройте копию по отдельному
 пути и проверьте `PRAGMA integrity_check`, прежний ID снимка и доступ к нему
 под исходным владельцем. Храните копию в том же защищённом контуре.
+
+### Локальная проверка письма с отчётом
+
+[Mailpit](https://mailpit.axllent.org/docs/install/docker/) принимает
+тестовые письма через SMTP на `127.0.0.1:1025`. Письма и вложения видны
+в интерфейсе `http://127.0.0.1:8025`. Пересылка писем в compose-профиле
+не настроена. Для первого вывода PDF нужен установленный Chromium, Chrome
+или Edge.
+
+```powershell
+docker compose -f docker-compose.mailpit.yml up -d
+New-Item -ItemType Directory -Force data | Out-Null
+'{"week_start":"2026-11-30"}' | Set-Content -Encoding ascii data/mailpit-request.json
+$run = uv run --locked python -m scripts.owner_report --db data/mailpit-demo.sqlite3 create data/mailpit-request.json | ConvertFrom-Json
+uv run --locked python -m scripts.owner_report --db data/mailpit-demo.sqlite3 mailpit $run.id --browser 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+```
+
+Для другого браузера укажите путь к его исполняемому файлу. Команда
+`mailpit` читает сохранённый демонстрационный снимок по ID. В письме есть
+краткая сводка, а PDF содержит семь разделов со значениями и ограничениями
+из архива. Отправитель и получатель фиксированы в домене
+`analytic-agent.test`.
+
+Письмо с PDF и состояние доставки хранятся в той же базе, что и снимок.
+При `retry` повторите команду `mailpit` с тем же ID. Параметр
+`--browser` при повторе можно опустить. Статус `sent` означает, что
+локальный SMTP принял письмо. При `sending` после прерывания процесса
+или `uncertain` проверьте наличие письма в Mailpit по ID снимка.
+Эти состояния блокируют автоматическую повторную отправку.
 
 ## Подготовка недельной истории спроса
 

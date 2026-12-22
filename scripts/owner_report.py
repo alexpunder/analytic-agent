@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.owners.inputs import ManualInput
+from src.reports.owners.mail import deliver_demo_report
 from src.reports.owners.models import OwnerReportRequest
 from src.reports.owners.service import OwnerReportService
 
@@ -64,6 +66,10 @@ async def _run(args: argparse.Namespace) -> int:
         result = await service.refresh(args.id)
     elif args.command == "status":
         result = await service.status(args.id)
+    elif args.command == "mailpit":
+        status = await deliver_demo_report(service.store, args.id, args.browser)
+        print(json.dumps({"report_id": args.id, "delivery": status}))
+        return int(status != "sent")
     else:
         result = await service.get(args.id)
     if result is None:
@@ -93,6 +99,11 @@ def main() -> int:
     )
     manual.add_argument("id", help="ID исходного демонстрационного отчёта")
     manual.add_argument("input", type=Path, help="Файл owners-manual-v1 в JSON")
+    mailpit = commands.add_parser("mailpit", help="Отправить снимок как PDF в Mailpit")
+    mailpit.add_argument("id", help="ID готового демонстрационного отчёта")
+    mailpit.add_argument(
+        "--browser", type=Path, help="Путь к Chromium или Edge для первой отправки"
+    )
     for action, help_text in (
         ("get", "Открыть готовый снимок"),
         ("status", "Прочитать состояние запуска"),

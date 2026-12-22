@@ -3,6 +3,9 @@
 import asyncio
 import sqlite3
 from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,8 +19,10 @@ from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.owners import service as pipeline
 from src.reports.owners.inputs import ManualInput
+from src.reports.owners.mail import deliver_demo_report
 from src.reports.owners.marketplaces import MarketplaceAnalyticsProvider
 from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.pdf import render_report_html
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 
 REQUEST = OwnerReportRequest(week_start="2026-11-30")
@@ -57,6 +62,58 @@ def service_factory(tmp_path, monkeypatch):
         )
 
     return factory
+
+
+@pytest.mark.parametrize("final_status", ["sent", "uncertain"])
+def test_mailpit_keeps_mime_between_attempts_and_blocks_duplicates(
+    service_factory, monkeypatch, final_status
+):
+    async def exercise():
+        service = service_factory()
+        run = await service.create(REQUEST)
+        assert run.status == "ready"
+        renders = []
+        messages = []
+        outcomes = iter(("retry", final_status))
+        pdf = b"%PDF-1.7 synthetic"
+
+        def render(snapshot, browser):
+            renders.append(browser)
+            html = render_report_html(snapshot)
+            assert html.count("<section") == 7
+            assert "Демонстрационные данные" in html
+            assert "Сопоставимые магазины" in html
+            assert all(section.title in html for section in snapshot.sections)
+            return pdf
+
+        def submit(message):
+            messages.append(message)
+            return next(outcomes)
+
+        monkeypatch.setattr("src.reports.owners.mail.render_report_pdf", render)
+        monkeypatch.setattr("src.reports.owners.mail._submit", submit)
+        with pytest.raises(ValueError, match="Готовый снимок недоступен"):
+            await deliver_demo_report(
+                service_factory(owner="other").store, run.id, None
+            )
+        browser = Path("chrome")
+        assert await deliver_demo_report(service.store, run.id, browser) == "retry"
+        assert (
+            await deliver_demo_report(service_factory().store, run.id, None)
+            == final_status
+        )
+        assert await deliver_demo_report(service.store, run.id, None) == final_status
+        assert renders == [browser]
+        assert len(messages) == 2 and messages[0] == messages[1]
+        email = BytesParser(policy=policy.default).parsebytes(messages[0])
+        assert email["Message-ID"] == f"<{run.id}@analytic-agent.test>"
+        assert email["To"] == "owner@analytic-agent.test"
+        assert "Выручка выбранных каналов — —" not in email.get_body().get_content()
+        (attachment,) = tuple(email.iter_attachments())
+        assert attachment.get_content_type() == "application/pdf"
+        assert attachment.get_payload(decode=True) == pdf
+
+    asyncio.run(exercise())
 
 
 def test_import_manual_labor_is_scoped_idempotent_and_offline(
