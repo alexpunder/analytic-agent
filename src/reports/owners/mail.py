@@ -7,6 +7,7 @@ from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime
 from urllib.parse import urlencode
+from uuid import NAMESPACE_URL, uuid5
 
 from src.reports.owners.constants import SectionId
 from src.reports.owners.html import (
@@ -15,17 +16,31 @@ from src.reports.owners.html import (
     period_label,
     render_report_html,
 )
-from src.reports.owners.models import OwnerReport
+from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
 from src.reports.owners.presentation import DATA_STATES, REPORT_QUERY_KEY
-from src.reports.owners.store import MailStatus, OwnerReportStore
+from src.reports.owners.store import MailOutcome, MailStatus, OwnerReportStore
 
 SENDER = "reports@analytic-agent.test"
 RECIPIENT = "owner@analytic-agent.test"
 
 
+def _report_url(report_id: str) -> str:
+    return f"http://127.0.0.1:8501/?{urlencode({REPORT_QUERY_KEY: report_id})}"
+
+
+def _header(subject: str, message_id: str) -> EmailMessage:
+    msg = EmailMessage(policy=policy.SMTP)
+    msg["From"] = SENDER
+    msg["To"] = RECIPIENT
+    msg["Subject"] = subject
+    msg["Date"] = format_datetime(datetime.now(UTC))
+    msg["Message-ID"] = f"<{message_id}@analytic-agent.test>"
+    return msg
+
+
 def _message(report: OwnerReport) -> bytes:
     period = report.context.periods.current
-    report_url = f"http://127.0.0.1:8501/?{urlencode({REPORT_QUERY_KEY: report.id})}"
+    report_url = _report_url(report.id)
     revenue = next(
         (
             series.current
@@ -37,12 +52,7 @@ def _message(report: OwnerReport) -> bytes:
         ),
         None,
     )
-    msg = EmailMessage(policy=policy.SMTP)
-    msg["From"] = SENDER
-    msg["To"] = RECIPIENT
-    msg["Subject"] = f"[Демо] Отчёт руководителя за {period_label(period)}"
-    msg["Date"] = format_datetime(datetime.now(UTC))
-    msg["Message-ID"] = f"<{report.id}@analytic-agent.test>"
+    msg = _header(f"[Демо] Отчёт руководителя за {period_label(period)}", report.id)
     msg.set_content(
         f"{DEMO_NOTICE}\n"
         f"{DATA_STATES[report.data_status]}.\n"
@@ -55,7 +65,7 @@ def _message(report: OwnerReport) -> bytes:
     return msg.as_bytes()
 
 
-def _submit(message: bytes) -> MailStatus:
+def _submit(message: bytes) -> MailOutcome:
     try:
         smtp = smtplib.SMTP("127.0.0.1", 1025, timeout=10)
     except smtplib.SMTPResponseException as exc:
@@ -98,4 +108,38 @@ async def deliver_demo_report(store: OwnerReportStore, report_id: str) -> MailSt
         return status
     status = await asyncio.to_thread(_submit, message)
     await store.finish_mail(report_id, status)
+    return status
+
+
+async def deliver_demo_delay(
+    store: OwnerReportStore,
+    period: WeekPeriod,
+    reason: str | None = None,
+    previous: ReportRunRef | None = None,
+) -> MailStatus | None:
+    """Доставить одно уведомление о задержке для своей недели и области.
+
+    Без причины повторяется только уже сформированное письмо.
+    """
+    message = None
+    if reason is not None:
+        key = uuid5(NAMESPACE_URL, f"analytic-agent:delay:{store.scope}:{period.start}")
+        msg = _header(f"[Демо] Задержка отчёта за {period_label(period)}", str(key))
+        latest = (
+            f"Последний готовый снимок за {period_label(previous.period)}, "
+            f"версия {previous.revision}.\n"
+            f"Открыть отчёт в приложении — {_report_url(previous.id)}\n"
+            if previous is not None
+            else "В архиве пока нет готового снимка.\n"
+        )
+        msg.set_content(f"{DEMO_NOTICE}\nПричина задержки — {reason}\n{latest}")
+        message = msg.as_bytes()
+    claim = await store.claim_delay_mail(period.start, message)
+    if claim is None:
+        return None
+    status, reserved = claim
+    if reserved is None:
+        return status
+    status = await asyncio.to_thread(_submit, reserved)
+    await store.finish_delay_mail(period.start, status)
     return status

@@ -97,6 +97,10 @@ class OwnerReportService:
         """
         return await self._execute(self._context(request), parent=None)
 
+    async def primary_run(self, request: OwnerReportRequest) -> OwnerReportRun | None:
+        """Прочитать состояние первоначальной ревизии для того же запроса и профиля."""
+        return await self.store.primary_run(self._context(request))
+
     async def start(
         self, invocation: OwnerReportInvocation, *, wait_seconds: float = 0
     ) -> OwnerReportRun:

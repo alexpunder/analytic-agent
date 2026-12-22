@@ -8,7 +8,12 @@ from pydantic import Field
 from src.agent.runtime import AgentRuntime
 from src.reports.formatting import exact_label
 from src.reports.onec_odata import ODataWeekReport, ODataWeekReports
-from src.reports.owners.constants import METRIC_SPECS, SectionId
+from src.reports.owners.constants import (
+    METRIC_SPECS,
+    SECTION_TITLES,
+    ChannelId,
+    SectionId,
+)
 from src.reports.owners.html import metric_value
 from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
@@ -20,7 +25,11 @@ DISCUSSION_INSTRUCTIONS = """
 Отвечай по-русски на вопросы о выбранной версии отчёта. В каждом новом ходе
 вызови get_report_facts. Отчёт уже выбран приложением. Для конкретного вопроса
 уточни раздел, показатель или разрез через параметры этого инструмента.
-Если нужен другой разрез, сделай дополнительный вызов. В конце верни только
+Период и версия закреплены в отчёте. Фразы «за этот период» или «в этой версии»
+не являются разрезами. Параметр dimension указывай только для названия
+конкретного канала, товара или магазина. Если нужен общий показатель и
+вызов с dimension вернул пустой результат, повтори поиск без dimension.
+В конце верни только
 JSON {"fact_ids":[...]} с максимум тремя ID из последнего результата.
 Если отчёт не содержит ответа, используй пустой список. Показатели, изменения
 и ограничения берутся из отчёта, причины отклонений не нужно додумывать.
@@ -204,17 +213,25 @@ def discussion_tools(runtime: AgentRuntime, report_id: str) -> ToolRegistry:
             metric: Ключ показателя или часть русской подписи, например
                 revenue, average_check, «выручка» или «средний чек».
             dimension: Часть видимого названия канала, товара или магазина.
+                Для вопросов об общем показателе и периоде оставь поле пустым.
                 Для рабочей розницы доступны только общие показатели без разреза.
 
         Returns:
             ID, период, режим и до 12 фактов. Пустая выборка возвращает пояснение.
             Читает только закреплённый снимок, без запросов к источникам и пересчёта.
         """
-        filters = (
-            section,
-            (metric or "").strip().casefold(),
-            (dimension or "").strip().casefold(),
-        )
+        dimension_key = (dimension or "").strip().casefold()
+        if section is not None and dimension_key in {
+            section.value,
+            SECTION_TITLES[section].casefold(),
+        }:
+            dimension_key = ""
+        if (
+            section == SectionId.RETAIL
+            and dimension_key == CHANNELS[ChannelId.RETAIL].casefold()
+        ):
+            dimension_key = ""
+        filters = (section, (metric or "").strip().casefold(), dimension_key)
         retail = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
         if week := await retail.get(report_id):
             return _retail_facts(week, *filters)

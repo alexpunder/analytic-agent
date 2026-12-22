@@ -9,46 +9,20 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from src.integrations.onec.channels import ChannelService
-from src.integrations.onec.config import OneCSettings
-from src.integrations.onec.retail import RetailService
-from src.integrations.wildberries.config import WBSettings
-from src.integrations.wildberries.service import WBService
-from src.integrations.wildberries.summary import WBWeeklySummaryService
+from src.reports.owners.demo_service import demo_report_service
 from src.reports.owners.inputs import ManualInput
 from src.reports.owners.mail import deliver_demo_report
 from src.reports.owners.models import OwnerReportRequest
-from src.reports.owners.service import OwnerReportService
 
 MAX_MANUAL_BYTES = 2 * 1024 * 1024
 
 
 async def _run(args: argparse.Namespace) -> int:
-    path = args.db.resolve()
-    wb = WBSettings(
-        _env_file=None,
-        enabled=True,
-        mode="mock",
-        api_token="",
-        account_id=args.wb_account,
-        db_path=path,
-        mock_scenario="normal",
-    )
-    onec = OneCSettings(
-        _env_file=None,
-        enabled=True,
-        mode="mock",
-        access_token="",
-        database_id=args.onec_database,
-        db_path=path,
-        mock_scenario="normal",
-        base_url="http://127.0.0.1:6003",
-    )
-    service = OwnerReportService(
-        path,
-        wb=WBWeeklySummaryService(WBService(wb, args.owner)),
-        retail=RetailService(onec, args.owner),
-        channels=ChannelService(onec, args.owner),
+    service = demo_report_service(
+        args.db.resolve(),
+        owner=args.owner,
+        wb_account=args.wb_account,
+        onec_database=args.onec_database,
         marketplace_profile=args.marketplace_profile,
     )
     if args.command == "create":

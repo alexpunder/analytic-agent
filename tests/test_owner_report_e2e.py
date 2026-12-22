@@ -149,10 +149,13 @@ def test_report_link_starts_pinned_chat_and_restores_context(
     async def model(messages, info):
         assert {tool.name for tool in info.function_tools} == {"get_report_facts"}
         if not (parts := owner_parts(messages[-1:])):
+            filters = {"section": "retail", "metric": "average_check"}
+            if owner_parts(messages[:-1]):
+                filters["dimension"] = "retail"
             yield {
                 0: DeltaToolCall(
                     name="get_report_facts",
-                    json_args='{"section":"retail","metric":"average_check"}',
+                    json_args=json.dumps(filters),
                     tool_call_id="pinned-owner",
                 )
             }

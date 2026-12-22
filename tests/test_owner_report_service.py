@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from datetime import datetime
 from decimal import Decimal
 from email import policy
 from email.parser import BytesParser
@@ -21,6 +22,8 @@ from src.reports.owners.inputs import ManualInput
 from src.reports.owners.mail import deliver_demo_report
 from src.reports.owners.marketplaces import MarketplaceAnalyticsProvider
 from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.release import run_demo_release
+from src.reports.owners.schedule import WeeklyReportSchedule, plan_weekly_report
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 
 REQUEST = OwnerReportRequest(week_start="2026-11-30")
@@ -97,6 +100,92 @@ def test_mailpit_keeps_mime_between_attempts_and_blocks_duplicates(
         assert html.count("<section") == 7
         assert "Демонстрационные данные" in html and f'href="{url}"' in html
         assert not tuple(email.iter_attachments())
+
+    asyncio.run(exercise())
+
+
+def test_scheduled_demo_sends_one_delay_and_then_one_archived_report(
+    service_factory, monkeypatch
+):
+    async def exercise():
+        service = service_factory()
+        preliminary = await service.create(
+            REQUEST.model_copy(update={"include_yoy": False})
+        )
+        assert preliminary.status == "ready"
+        messages = []
+        replies = iter(("retry", "sent", "sent"))
+
+        def send(message):
+            messages.append(message)
+            return next(replies)
+
+        monkeypatch.setattr("src.reports.owners.mail._submit", send)
+        calendar = WeeklyReportSchedule()
+        before, due, late = (
+            plan_weekly_report(
+                datetime.fromisoformat(f"2026-12-07T{clock}:00+03:00"), calendar
+            )
+            for clock in ("10:27", "10:28", "12:00")
+        )
+        assert (
+            await run_demo_release(service, before, pending_costs=False)
+        ).status == "waiting"
+        assert (
+            await run_demo_release(service, due, pending_costs=True)
+        ).status == "awaiting_inputs"
+        assert not messages
+        delay = await run_demo_release(service, late, pending_costs=True)
+        assert delay.status == "awaiting_inputs" and delay.delay_delivery == "retry"
+        released = await run_demo_release(service_factory(), late, pending_costs=False)
+        assert released.status == "ready" and released.report_delivery == "sent"
+        assert released.delay_delivery == "sent"
+        assert released.report_id == (await service.create(REQUEST)).id
+        assert released.report_id != preliminary.id
+        assert await run_demo_release(service, late, pending_costs=False) == released
+        assert len(messages) == 3 and messages[0] == messages[1]
+        delay_mail, report_mail = [
+            BytesParser(policy=policy.default).parsebytes(mail) for mail in messages[1:]
+        ]
+        assert "Задержка" in delay_mail["Subject"]
+        notice = delay_mail.get_body().get_content()
+        assert "себестоимости" in notice and f"?owner_report={preliminary.id}" in notice
+        assert (
+            f"?owner_report={released.report_id}"
+            in report_mail.get_body(("html",)).get_content()
+        )
+
+    asyncio.run(exercise())
+
+
+def test_smtp_failure_does_not_mark_a_ready_snapshot_late(service_factory, monkeypatch):
+    async def exercise():
+        service = service_factory()
+        calendar = WeeklyReportSchedule()
+        due = plan_weekly_report(
+            datetime.fromisoformat("2026-12-07T10:28:00+03:00"), calendar
+        )
+        late = plan_weekly_report(
+            datetime.fromisoformat("2026-12-07T12:01:00+03:00"), calendar
+        )
+        messages = []
+
+        def send(message):
+            messages.append(message)
+            return "retry" if len(messages) == 1 else "sent"
+
+        monkeypatch.setattr("src.reports.owners.mail._submit", send)
+        first = await run_demo_release(service, due, pending_costs=False)
+        assert first.status == "ready" and first.report_delivery == "retry"
+
+        async def repeated_build(*args):
+            pytest.fail("Повтор SMTP не должен собирать готовый отчёт")
+
+        restarted = service_factory()
+        monkeypatch.setattr(restarted, "create", repeated_build)
+        second = await run_demo_release(restarted, late, pending_costs=False)
+        assert second.report_id == first.report_id and second.report_delivery == "sent"
+        assert second.delay_delivery is None and messages == [messages[0], messages[0]]
 
     asyncio.run(exercise())
 

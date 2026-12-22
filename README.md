@@ -922,6 +922,53 @@ HTML-письмо показывает семь разделов со значе
 или `uncertain` проверьте наличие письма в Mailpit по ID снимка.
 Эти состояния блокируют автоматическую повторную отправку.
 
+### Сквозной плановый выпуск на синтетических данных
+
+Фоновая команда `python -m scripts.run_demo_release --config <профиль.json>`
+берёт расписание из JSON, собирает тот же недельный снимок, что и ручная
+команда, и передаёт готовое письмо в локальный Mailpit. Относительный
+`db_path` считается от каталога файла профиля. Параметры `owner`,
+`wb_account` и `onec_database` задают область снимков. По умолчанию это
+`local`, `owners-demo-wb` и `owners-demo-onec`. Команда работает с локальными
+синтетическими источниками и тестовыми адресами `analytic-agent.test`.
+
+Для воспроизведения укажите `--as-of` в интервале от 07.12.2026 до
+13.12.2026 по Москве. Эти даты соответствуют единственной закрытой неделе
+встроенного набора. Примеры при запущенном Mailpit:
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+'{"db_path":"release-demo.sqlite3","pending_costs":true}' | Set-Content -Encoding ascii data/release-demo.json
+uv run --locked python -m scripts.run_demo_release --config data/release-demo.json --as-of '2026-12-07T12:00:00+03:00'
+'{"db_path":"release-demo.sqlite3","pending_costs":false}' | Set-Content -Encoding ascii data/release-demo.json
+uv run --locked python -m scripts.run_demo_release --config data/release-demo.json --as-of '2026-12-07T12:05:00+03:00'
+```
+
+`pending_costs` моделирует задержку синтетического источника себестоимости.
+До срока готовности команда ждёт входные данные. После срока она отправляет
+одно уведомление на неделю со ссылкой на последний готовый снимок, если он
+есть в этой области. Для демонстрации ссылки можно заранее собрать ручной
+снимок той же недели с `include_yoy=false`. После снятия задержки отдельное
+письмо ведёт к готовому отчёту. Повтор при `retry` отправляет сохранённое
+MIME. Готовность снимка и статусы обеих доставок видны отдельно в JSON.
+
+Фоновый exe для Windows собирается с отдельной [группой cx_Freeze](https://cx-freeze.readthedocs.io/en/stable/setup_script.html).
+Копировать нужно весь выходной каталог с библиотеками и ресурсами.
+Файл профиля и SQLite остаются за его пределами.
+
+```powershell
+uv run --locked --group freeze python deploy/windows/freeze_release.py
+$job = @{ TaskName='AnalyticAgent-Demo-Weekly'; ExecutablePath='./dist/analytic-weekly/analytic-weekly.exe'; ConfigPath='./data/release-demo.json'; RunAt=(Get-Date).AddMinutes(1); AsOf=[datetimeoffset]'2026-12-07T12:05:00+03:00'; RepeatForMinutes=2 }
+./deploy/windows/register_demo_release.ps1 @job
+```
+
+Это временная задача для проверки текущим пользователем Windows. Можно
+проверить её результат через `Get-ScheduledTaskInfo -TaskName
+AnalyticAgent-Demo-Weekly`. После проверки удалите тестовую запись через
+`Unregister-ScheduledTask -TaskName AnalyticAgent-Demo-Weekly`.
+Рабочий состав отчёта, повторяющееся расписание в контуре компании,
+корпоративный SMTP и список получателей проверяются отдельно.
+
 ## Подготовка недельной истории спроса
 
 Доступность заголовков в рабочей 1С можно проверить по нескольким закрытым
