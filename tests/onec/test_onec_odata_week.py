@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+import sqlite3
+from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -45,7 +47,7 @@ from src.reports.onec_odata_reconciliation import (
     ODataStoreControl,
     reconcile_odata_stores,
 )
-from src.reports.onec_odata_schedule import run_weekly_report
+from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_report
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
 from src.storage.sqlite import SQLiteDatabase
 
@@ -359,9 +361,61 @@ async def test_release_migrates_existing_record_and_keeps_its_snapshot_id(
         )
 
     monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
+    observed = await read_weekly_release(reports, settings, _release_slot(10, 30))
+    assert observed.status == "failed" and observed.attempts == 1
+    async with reports.database.connect() as connection:
+        async with connection.execute(
+            "PRAGMA table_info(onec_odata_weekly_releases)"
+        ) as cursor:
+            assert "attempts" not in {row["name"] for row in await cursor.fetchall()}
+
     resumed = await run_weekly_report(reports, settings, _release_slot(10, 30))
     assert resumed.status == "ready" and resumed.attempts == 2
     assert str(resumed.latest_ready_report_id) == str(resumed.report_id) == KEY
+
+
+async def test_release_and_archive_survive_online_sqlite_backup(
+    settings, tmp_path, monkeypatch
+):
+    settings.pilot_week_start = MONDAY
+
+    async def read(config, day):
+        return await read_odata_week_snapshot(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
+    source_path = tmp_path / "source.sqlite3"
+    restored_path = tmp_path / "restored.sqlite3"
+    reports = ODataWeekReports(SQLiteDatabase(source_path), "owner")
+    slot = _release_slot(10, 28)
+    async with reports.database.connect():
+        original = await run_weekly_report(reports, settings, slot)
+        assert original.status == "ready" and original.report_id is not None
+        assert Path(f"{source_path}-wal").stat().st_size > 0
+        with (
+            closing(sqlite3.connect(source_path)) as source,
+            closing(sqlite3.connect(restored_path)) as destination,
+        ):
+            source.backup(destination)
+            assert destination.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+    async def forbidden(*args):
+        pytest.fail("Запуск после восстановления не должен повторять чтение 1С")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
+    restored = ODataWeekReports(SQLiteDatabase(restored_path), "owner")
+    assert await read_weekly_release(restored, settings, slot) == original
+    assert await run_weekly_report(restored, settings, slot) == original
+    assert await restored.get(str(original.report_id)) == await reports.get(
+        str(original.report_id)
+    )
+    assert await restored.get_store_evidence(str(original.report_id))
+    other_owner = ODataWeekReports(restored.database, "other")
+    assert await other_owner.get(str(original.report_id)) is None
+    assert (
+        await read_weekly_release(other_owner, settings, slot)
+    ).latest_ready_report_id is None
 
 
 def _endpoint(
@@ -696,6 +750,75 @@ async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monke
     assert [item.value for item in restored.metric] == [
         item.value for item in reopened.metric
     ]
+
+
+async def test_release_status_opens_ready_archive_after_failure(settings, monkeypatch):
+    settings.pilot_week_start = MONDAY
+
+    async def read(config, day):
+        return await read_odata_week_snapshot(
+            config, day, transport=httpx.MockTransport(_endpoint)
+        )
+
+    runtime = create_runtime()
+    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
+    archived = await reports.collect(settings, MONDAY)
+    assert archived.report is not None
+
+    async def read_partial(config, day):
+        return await read_odata_week_snapshot(
+            config,
+            day,
+            transport=httpx.MockTransport(
+                lambda request: _endpoint(request, rub=False)
+            ),
+        )
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read_partial)
+    partial = await reports.collect(settings, MONDAY)
+    assert partial.report is not None and partial.report.audit.candidate is None
+
+    async def fail_read(*args):
+        raise ODataIssue("transport")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", fail_read)
+    failed = await run_weekly_report(reports, settings, _release_slot(10, 28))
+    assert failed.status == "failed"
+
+    async def forbidden(*args):
+        pytest.fail("Просмотр статуса должен читать только локальный архив")
+
+    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
+    monkeypatch.setattr("src.ui.onec_reports.ODataSettings", lambda: settings)
+    monkeypatch.setattr(
+        "src.ui.onec_reports.plan_weekly_report", lambda *args: _release_slot(10, 30)
+    )
+    app_path = Path(__file__).resolve().parents[2] / "src/main.py"
+    app = AppTest.from_file(app_path, default_timeout=20).run()
+    app.sidebar.radio[0].set_value("Отчёты 1С").run()
+    app.radio(key="onec_report_source").set_value("Рабочая УНФ · пилот OData").run()
+    assert not app.exception
+    assert any(item.value == "Плановый выпуск" for item in app.subheader)
+    assert any("Связь с 1С прервалась." in item.value for item in app.warning)
+    assert any("попыток 1" in item.value for item in app.caption)
+    app.selectbox(key="onec_odata_report_selection").set_value(
+        partial.report.report_id
+    ).run()
+    next(
+        button
+        for button in app.button
+        if button.label == "Открыть последнюю готовую сводку"
+    ).click().run()
+    assert not app.exception
+    assert (
+        app.selectbox(key="onec_odata_report_selection").value
+        == archived.report.report_id
+    )
+    assert "19.91 ₽" in "\n".join(item.value for item in app.markdown)
+    assert (
+        await read_weekly_release(reports, settings, _release_slot(10, 30))
+    ).attempts == 1
 
 
 async def test_week_comparison_uses_saved_prior_version_and_source_scope(
