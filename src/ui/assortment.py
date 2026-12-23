@@ -10,7 +10,13 @@ from src.integrations.marketplaces.rask_api import MARKET_IDS
 from src.integrations.marketplaces.rask_data import RaskError
 from src.integrations.onec.odata import ODataSettings
 from src.integrations.onec.odata_products import barcode_matches
-from src.reports.assortment import abc, collect_catalog, latest
+from src.reports.assortment import (
+    abc,
+    collect_catalog,
+    historical_article,
+    latest,
+    seller_scope,
+)
 from src.reports.onec_odata import odata_report_scope_key
 from src.reports.owners.html import period_label
 from src.reports.owners.hybrid import hybrid_archive
@@ -18,6 +24,7 @@ from src.reports.owners.pdf_exports import weasyprint_executable
 from src.reports.owners.presentation import CHANNELS
 from src.reports.product_links import confirm, link_for, scope, suggestions
 from src.reports.product_pdf import number, product_pdf
+from src.ui.charts import render_timeline
 
 PAGE = "Товары"
 
@@ -96,6 +103,39 @@ def render_catalog(settings):
             )
         finally:
             progress.empty()
+    markets = list(seller_scope(report))
+    historical = markets and st.checkbox(
+        "Найти артикул РАСК в истории по неделям", key=f"history-{report_id}"
+    )
+    if historical:
+        st.caption(
+            "Используйте этот поиск, когда в общем списке нет старых продаж. Карточка сохраняется отдельно от ассортимента."
+        )
+        channel = st.selectbox("Площадка", markets, format_func=CHANNELS.get)
+        key = f"history-{report_id}-{channel}"
+        article_card = asyncio.run(latest(store, report_id, "article", channel))
+        try:
+            if st.button("Загрузить справочник артикулов"):
+                st.session_state[key] = asyncio.run(
+                    historical_article(store, report, channel)
+                )
+            if key in st.session_state:
+                choice = st.selectbox(
+                    "Артикул из справочника", st.session_state[key], index=None
+                )
+                if choice and st.button("Получить историю артикула"):
+                    article_card = asyncio.run(
+                        historical_article(store, report, channel, choice)
+                    )
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            st.warning(
+                str(exc) if isinstance(exc, RaskError) else "История недоступна."
+            )
+            return
+        if not article_card:
+            return
+        catalog = article_card
+        st.caption(f"Сохранённая карточка · {catalog.rows[0].article}")
     if not catalog:
         st.caption(
             "Строки 1С берутся из сводки. Детализация РАСК загружается по кнопке."
@@ -122,7 +162,7 @@ def render_catalog(settings):
         and (not groups or r.group in groups)
         and query in (r.label + " " + r.article).casefold()
     ]
-    classes = abc(rows)
+    classes = abc(rows) if not historical else {r.uid: "—" for r in rows}
     days = (
         report.context.periods.current.end - report.context.periods.current.start
     ).days + 1
@@ -131,7 +171,8 @@ def render_catalog(settings):
         rows = [
             r
             for r in rows
-            if r.stock
+            if r.channel not in catalog.incomplete
+            and r.stock
             and r.stock > 0
             and r.units is not None
             and (r.units <= 0 or r.stock * days > 90 * r.units)
@@ -165,18 +206,31 @@ def render_catalog(settings):
     ):
         col.metric(name, number(value))
     st.caption(f"{CHANNELS[row.channel]} · {row.group} · {row.article or row.key}")
-    if row.daily:
-        import pandas as pd
-
-        st.caption("Динамика выручки по доступным датам, ₽")
-        st.line_chart(
-            pd.DataFrame(
-                {"Выручка": {k: float(v) for k, v in sorted(row.daily.items())}}
-            )
+    if row.intervals:
+        st.dataframe(
+            [
+                {
+                    "Период": f"{a:%d.%m.%Y} – {b:%d.%m.%Y}",
+                    "Выручка, ₽": number(rev),
+                    "Продажи, шт.": number(qty),
+                }
+                for a, (b, rev, qty) in sorted(row.intervals.items())
+            ],
+            hide_index=True,
         )
+    if row.daily:
+        st.caption("Динамика выручки по доступным датам, ₽")
+        render_timeline({"Выручка": row.daily}, key=f"item-{row.uid}", unit="₽")
     if row.channel not in MARKET_IDS or row.article:
         with st.expander("Сопоставление с 1С"):
-            render_link(store, report, catalog, row)
+            render_link(
+                store,
+                report,
+                (asyncio.run(latest(store, report_id)) or catalog)
+                if historical
+                else catalog,
+                row,
+            )
     forecast = render_forecast(store, report, catalog, row)
     if (
         settings.production_planning_enabled
@@ -193,6 +247,7 @@ def render_catalog(settings):
                 catalog,
                 [row],
                 forecast if forecast and forecast.level == "product" else None,
+                classes=classes,
             ),
             file_name="product.pdf",
             mime="application/pdf",
@@ -200,7 +255,7 @@ def render_catalog(settings):
         )
         st.download_button(
             "Выборка PDF",
-            data=lambda: product_pdf(report, catalog, rows),
+            data=lambda: product_pdf(report, catalog, rows, classes=classes),
             file_name="products.pdf",
             mime="application/pdf",
             on_click="ignore",
@@ -282,7 +337,6 @@ def render_link(store, report, catalog, row):
 
 
 def render_forecast(store, report, catalog, row):
-    import pandas as pd
 
     from src.analytics.sales_projection import HORIZONS, NAMES
     from src.reports.product_forecast import (
@@ -340,18 +394,16 @@ def render_forecast(store, report, catalog, row):
         if actual == {}:
             st.info("Нет подтверждённых фактических продаж за прогнозные недели.")
         if projection.history:
-            data = pd.DataFrame(
+            render_timeline(
                 {
-                    label: {d: float(v) for d, v in values.items()}
-                    for label, values in (
-                        ("Продажи", projection.history),
-                        ("Прогноз", projection.predictions),
-                        ("Факт", actual or {}),
-                    )
-                    if values
-                }
+                    "Продажи": projection.history,
+                    "Прогноз": projection.predictions,
+                    "Факт": actual or {},
+                },
+                key=f"projection-{projection.id}",
+                unit="шт.",
+                step=7,
             )
-            st.line_chart(data.sort_index())
         if projection.predictions:
             st.dataframe(
                 [

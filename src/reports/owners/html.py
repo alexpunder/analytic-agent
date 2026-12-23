@@ -134,7 +134,7 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             channels = (
                 ("В итоге", payload.total_channels),
                 (
-                    "В сравнении с предыдущим месяцем"
+                    "В сравнении с предыдущим периодом"
                     if monthly
                     else "В сравнении с предыдущей неделей",
                     payload.previous_channels,
@@ -152,7 +152,7 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             stores = {row.entity.id: row.entity.label for row in payload.stores}
             groups = (
                 (
-                    "Сопоставимые магазины к предыдущему месяцу"
+                    "Сопоставимые магазины к предыдущему периоду"
                     if monthly
                     else "Сопоставимые магазины к предыдущей неделе",
                     payload.comparable_previous_ids,

@@ -145,7 +145,7 @@ async def create_projection(
         )
     method, predictions, scores = select_forecast(history, cutoff, horizon)
     if row.channel in catalog.incomplete:
-        issues.append("Товарная детализация расходится со сводкой.")
+        issues.append(row.coverage or "Товарная детализация расходится со сводкой.")
     if len(history) < 104:
         issues.append(f"Нет подтверждения {104 - len(history)} недель из 104.")
     if len(scores) and scores[0].folds < 2:

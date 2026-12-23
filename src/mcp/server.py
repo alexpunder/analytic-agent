@@ -7,7 +7,16 @@ from src.agent.runtime import AgentRuntime, create_runtime
 
 
 def create_server(runtime: AgentRuntime | None = None) -> FastMCP:
-    runtime = runtime or create_runtime()
+    if runtime is None:
+        runtime = create_runtime()
+        from src.integrations.marketplaces.config import MarketplaceSettings
+
+        if MarketplaceSettings().rask_mode == "live":
+            from dataclasses import replace
+
+            from src.tools.working_owners import working_chat_tools
+
+            runtime = replace(runtime, tools=working_chat_tools(runtime))
     server = FastMCP("Analytic Agent")
     for definition in runtime.tools.definitions:
         annotations = {"readOnlyHint": definition.read_only}

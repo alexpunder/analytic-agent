@@ -16,10 +16,14 @@ def number(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",").removesuffix(",00")
 
 
-def product_html(report, catalog, rows, forecast=None):
+def product_html(report, catalog, rows, forecast=None, *, classes=None):
     if report.id != catalog.report_id or not rows:
         raise ValueError("Выберите непустой набор товаров из того же отчёта")
-    classes = abc(rows)
+    classes = (
+        classes
+        if classes is not None
+        else abc(catalog.rows if len(rows) == 1 else rows)
+    )
     title = rows[0].label if len(rows) == 1 else "Товарный отчёт"
     scope = period_label(report.context.periods.current)
     body = [f"<h1>{escape(title)}</h1><p>{escape(scope)}</p>"]
@@ -77,7 +81,7 @@ def product_html(report, catalog, rows, forecast=None):
                     number(r.price),
                     number(r.cost),
                     number(r.margin_percent),
-                    classes[r.uid],
+                    "—" if r.coverage else classes[r.uid],
                 )
                 for r in rows
             ],
@@ -111,6 +115,17 @@ def product_html(report, catalog, rows, forecast=None):
                 ],
             )
         )
+        if row.intervals:
+            body.append("<h2>История реализации по неделям</h2>")
+            body.append(
+                table(
+                    ["Период", "Выручка, ₽", "Продажи нетто, шт."],
+                    [
+                        (f"{a:%d.%m.%Y} – {b:%d.%m.%Y}", number(rev), number(qty))
+                        for a, (b, rev, qty) in sorted(row.intervals.items())
+                    ],
+                )
+            )
         if row.daily:
             body.append("<h2>Динамика за доступные даты</h2>")
             body.append(
@@ -156,7 +171,8 @@ def product_html(report, catalog, rows, forecast=None):
     )
 
 
-def product_pdf(report, catalog, rows, forecast=None):
+def product_pdf(report, catalog, rows, forecast=None, *, classes=None):
     return render_html_pdf(
-        product_html(report, catalog, rows, forecast), weasyprint_executable()
+        product_html(report, catalog, rows, forecast, classes=classes),
+        weasyprint_executable(),
     )

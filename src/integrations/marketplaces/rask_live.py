@@ -204,6 +204,15 @@ class LiveRask:
             raise RaskError("Ключ не открывает поддерживаемые кабинеты")
         return found
 
+    async def articles(self, market, seller):
+        data = await self.read(ART + "/filters", {SELLER_FILTERS[market]: seller})
+        values = data.get("artikulsPostavschika")
+        if not isinstance(values, list) or any(
+            not isinstance(x, str) or len(x) > 250 for x in values
+        ):
+            raise RaskError("Некорректный справочник артикулов РАСК")
+        return tuple(sorted({x for x in values if x.strip()}, key=str.casefold))
+
     async def weekly(self, market, seller, start, end, *, article=None, category=None):
         """Вернуть точные отрезки, в том числе на стыках месяцев и лет."""
         params = [(SELLER_FILTERS[market], seller), ("currency", "RUB")]
@@ -238,6 +247,8 @@ class LiveRask:
                         raise RaskError("Посторонняя дата в отчёте РАСК")
                     first, last = interval(row)
                     if first >= start and last <= end:
+                        if first in result:
+                            raise RaskError("Повтор отрезка недели РАСК")
                         result[first] = (
                             last,
                             decode_record(row.model_extra, WEEKLY_FIELDS),

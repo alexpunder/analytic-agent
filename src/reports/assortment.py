@@ -33,6 +33,8 @@ class Product(Contract):
     stock: Exact | None = None
     daily: dict[date, Exact] = Field(default_factory=dict)
     daily_units: dict[date, Exact] = Field(default_factory=dict)
+    intervals: dict[date, tuple[date, Exact, Exact]] = Field(default_factory=dict)
+    coverage: str = ""
 
     @property
     def margin(self):
@@ -272,3 +274,56 @@ async def collect_catalog(store, report_id, *, progress=None):
     )
     await save_version(store, report_id, "catalog", "", catalog)
     return catalog
+
+
+async def historical_article(store, report, market, article=None):
+    """Справочник или отдельная версия карточки, независимо от глубины отчёта по артикулам."""
+    from src.integrations.marketplaces.rask_live import combine
+
+    settings = MarketplaceSettings()
+    seller = seller_scope(report).get(market)
+    if not seller or settings.rask_mode != "live":
+        raise RaskError("Нет кабинета РАСК для этого снимка")
+    async with LiveRask(settings.rask_api_key) as api:
+        if (await api.sellers()).get(market) != seller:
+            raise RaskError("Изменился кабинет РАСК")
+        options = await api.articles(market, seller)
+        if article is None:
+            return options
+        if article not in options:
+            raise RaskError("Неизвестный артикул в этом кабинете")
+        p = report.context.periods.current
+        parts = await api.weekly(market, seller, p.start, p.end, article=article)
+    if not parts:
+        raise RaskError("Нет подтверждённых недель по артикулу в выбранном периоде")
+    total = combine(parts, p.start, p.end)
+    covered = sum((stop - first).days + 1 for first, (stop, _) in parts.items())
+    note = f"РАСК по неделям · охвачено {covered} из {(p.end - p.start).days + 1} дней."
+    if total is None:
+        note += " Итоги только по доступным отрезкам. Пропуски не равны нулю."
+        total = sum_values([parts[d][1] for d in sorted(parts)])
+    item = Product(
+        channel=market,
+        key=article,
+        article=article,
+        label=article,
+        revenue=total.revenue,
+        units=total.realized_units,
+        cost=total.cost,
+        orders=total.orders_units,
+        returned=total.returned_units,
+        profit=total.profit,
+        stock=total.stock if max(d for d, _ in parts.values()) == p.end else None,
+        intervals={a: (b, v.revenue, v.realized_units) for a, (b, v) in parts.items()},
+        coverage=note,
+    )
+    card = Catalog(
+        id=str(uuid4()),
+        report_id=report.id,
+        captured=datetime.now(UTC),
+        rows=(item,),
+        warnings=(note,),
+        incomplete=(market,) if covered != (p.end - p.start).days + 1 else (),
+    )
+    await save_version(store, report.id, "article", market, card)
+    return card

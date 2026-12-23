@@ -549,14 +549,14 @@ class HybridWeekService:
                     )
                     series[label] = series.get(label, Decimal(0)) + v
             report = report.model_copy(update={"revenue_trend": trend})
-            await self.store.save_products(
-                report.id,
-                tuple(
+            await self.store.finish(
+                claim.run,
+                report,
+                products=tuple(
                     s.model_copy(update={"cost": costs.get((s.channel, s.item))})
                     for s in products[2]
                 ),
             )
-            await self.store.finish(claim.run, report)
         except asyncio.CancelledError:
             await self.store.fail(claim.run, "cancelled")
             raise

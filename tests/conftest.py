@@ -22,6 +22,7 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setenv("ONEC_ODATA_REPORT_FROM", "")
     monkeypatch.setenv("ONEC_ODATA_REPORT_THROUGH", "")
     monkeypatch.setenv("RASK_MODE", "disabled")
+    monkeypatch.setenv("RASK_API_KEY", "")
     monkeypatch.setenv("ONEC_MODE", "mock")
     monkeypatch.setenv("ONEC_ACCESS_TOKEN", "")
     monkeypatch.setenv("ONEC_LIVE_PROFILE_CONFIRMED", "false")

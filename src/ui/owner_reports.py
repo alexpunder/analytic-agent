@@ -8,7 +8,10 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from src.agent.runtime import AgentRuntime
-from src.integrations.onec.odata import ODataSettings
+from src.agent.yandex import YandexSettings
+from src.integrations.marketplaces.config import MarketplaceSettings
+from src.integrations.marketplaces.rask_live import LiveRask, RaskError
+from src.integrations.onec.odata import ODataSettings, read_odata_receipt_probe
 from src.reports.onec_odata import ODataReportStore, ODataWeekReport, ODataWeekReports
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, SectionId
 from src.reports.owners.hybrid import (
@@ -46,9 +49,16 @@ from src.reports.owners.presentation import (
     missing_reason,
 )
 from src.reports.owners.rask_source import rask_source_label
+from src.reports.owners.smtp import SmtpSettings, deliver_working_report
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 from src.reports.wb import ChartPoint, ReportChart
-from src.ui.charts import exact_label, render_chart, render_metric, unit_label
+from src.ui.charts import (
+    exact_label,
+    render_chart,
+    render_metric,
+    render_timeline,
+    unit_label,
+)
 from src.ui.demand_forecast import open_report_forecast
 
 PAGE = "Отчёты руководителя"
@@ -99,8 +109,8 @@ def _table(
                 if sources is not None
                 else {}
             ),
-            "Предыдущая": _point(row.previous),
-            "Изменение к предыдущей": change_label(row.previous_change),
+            "Предыдущий период": _point(row.previous),
+            "Изменение к предыдущему периоду": change_label(row.previous_change),
             "Год назад": _point(row.year_ago),
             "Изменение к прошлому году": change_label(row.year_ago_change),
             "Причина пропуска": missing_reason(row.current),
@@ -384,20 +394,21 @@ def render_owner_snapshot(report: OwnerReport) -> None:
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
     if report.revenue_trend:
-        import pandas as pd
-
-        frame = pd.DataFrame(
-            {
-                CHANNELS[k]: {d: float(v) for d, v in sorted(values.items())}
-                for k, values in report.revenue_trend.items()
-                if len(values) > 1
-            }
-        )
-        if not frame.empty:
+        series = {
+            CHANNELS[k]: values
+            for k, values in report.revenue_trend.items()
+            if len(values) > 1
+        }
+        if series:
+            monthly = isinstance(period, MonthPeriod) and period.kind != "month"
             st.caption(
-                "Выручка по каналам, ₽ · дневные данные РАСК из отчёта «Общий» могут отличаться от итогов"
+                "Выручка по месяцам, ₽ · 1С по товарным строкам, РАСК по отчётным периодам"
+                if monthly
+                else "Выручка по дням, ₽ · 1С по товарным строкам. Данные РАСК из отчёта «Общий» могут отличаться от итогов"
             )
-            st.line_chart(frame.sort_index())
+            render_timeline(
+                series, key=f"sales-{report.id}", unit="₽", step=0 if monthly else 1
+            )
     if report.context.mode == "hybrid":
         renderers = available_pdf_renderers()
         for renderer in renderers:
@@ -690,6 +701,98 @@ def _hybrid_service(
     )
 
 
+def _connections(settings):
+    with st.expander("Проверить источники и настройки"):
+        st.caption(
+            "Параметры находятся в .env в папке приложения. Проверка не расходует токены и не отправляет писем."
+        )
+        if not st.button("Проверить подключения"):
+            return
+        try:
+            markets = MarketplaceSettings()
+            if markets.rask_mode == "live":
+
+                async def check():
+                    async with LiveRask(markets.rask_api_key) as api:
+                        return await api.sellers()
+
+                sellers = asyncio.run(check())
+                st.success("РАСК · " + ", ".join(CHANNELS[c] for c in sellers))
+            else:
+                st.info(
+                    f"РАСК · {markets.rask_mode}. Для API задайте RASK_MODE=live и RASK_API_KEY."
+                )
+        except RaskError as exc:
+            st.warning(str(exc))
+        except ValueError:
+            st.warning("Проверьте параметры RASK_MODE и RASK_API_KEY.")
+        try:
+            if not settings.enabled:
+                st.warning("1С выключена в ONEC_ODATA_ENABLED.")
+            elif settings.pilot_day:
+                probe = asyncio.run(
+                    read_odata_receipt_probe(settings, settings.pilot_day)
+                )
+                if probe.status == "complete":
+                    st.success(f"1С · проверено чтение чеков за {probe.day:%d.%m.%Y}.")
+                else:
+                    st.warning(
+                        f"1С · неполный ответ за {probe.day:%d.%m.%Y}. Проверьте дату и права чтения."
+                    )
+            else:
+                settings.endpoint()
+                st.info(
+                    "1С настроена. Для проверки чтения задайте дату ONEC_ODATA_PILOT_DAY."
+                )
+        except (ValueError, OSError):
+            st.warning("1С · проверьте адрес OData, учётную запись и дату проверки.")
+        try:
+            YandexSettings().credentials()
+            st.caption("Qwen4 · ключ и каталог заданы.")
+        except ValueError:
+            st.warning(
+                "Для чата задайте YANDEX_AISTUDIO_API_KEY и YANDEX_AISTUDIO_FOLDER_ID."
+            )
+        try:
+            SmtpSettings()
+            st.caption("SMTP · параметры заполнены.")
+        except ValueError:
+            st.caption(
+                "Отправка PDF выключена. Заполните SMTP_HOSTNAME, SMTP_LOGIN, SMTP_API_KEY и SMTP_FROM."
+            )
+
+
+def _mail_pdf(archive, report_id):
+    with st.expander("Отправить сводку в PDF"):
+        with st.form(f"working_email_{report_id}"):
+            recipient = st.text_input("Получатель", max_chars=254)
+            send = st.form_submit_button("Отправить PDF по почте")
+        if not send:
+            return
+        try:
+            result = asyncio.run(
+                deliver_working_report(archive, report_id, SmtpSettings(), recipient)
+            )
+        except (ValueError, sqlite3.Error, OSError, RuntimeError):
+            st.warning(
+                "Проверьте настройки SMTP, адрес и доступность PDF. Для смены адресата после отправки нужна новая версия."
+            )
+            return
+        if result.status == "sent":
+            st.success(
+                "Письмо принято почтовым сервером. Повторная отправка этой версии исключена."
+            )
+        else:
+            st.warning(
+                {
+                    "sending": "Письмо уже отправляется.",
+                    "rejected": "Почтовый сервер отклонил письмо.",
+                    "retry": "Соединение прервалось до отправки. Повторите попытку.",
+                    "uncertain": "Статус доставки неизвестен. Проверьте почту до повторной отправки.",
+                }[result.status]
+            )
+
+
 def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> None:
     recent = asyncio.run(archive.recent_ready())
     if recent:
@@ -707,6 +810,7 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
     today = datetime.now(ZoneInfo(TIMEZONE)).date()
     latest = today - timedelta(days=today.weekday() + 7)
     settings = ODataSettings()
+    _connections(settings)
     choice = st.radio(
         "Период отчёта", ("Неделя", "Месяц", "Полугодие", "Год"), horizontal=True
     )
@@ -730,7 +834,7 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
             start = st.date_input(
                 "Начало закрытой недели",
                 value=latest
-                if settings.report_through
+                if settings.report_through or settings.report_from
                 else settings.pilot_week_start or latest,
             )
         yoy = kind != "year" and st.checkbox("Включить годовое сравнение", value=False)
@@ -758,6 +862,8 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
                         else OwnerReportRequest(week_start=start, include_yoy=yoy)
                     )
                 )
+        except RaskError as exc:
+            st.warning(str(exc))
         except (ValueError, sqlite3.Error, OSError):
             st.warning("Проверьте даты отчёта и настройки подключённых источников.")
         else:
@@ -824,6 +930,7 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
             else:
                 st.query_params[QUERY_KEY] = updated.id
                 st.rerun()
+        _mail_pdf(archive, report_id)
         render_owner_snapshot(report)
         return
     try:

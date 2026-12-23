@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+import json
+import sqlite3
 from datetime import UTC, datetime, time
 
 from pydantic import ValidationError
@@ -12,6 +14,33 @@ from src.reports.onec_odata import ODataWeekReports
 from src.reports.onec_odata_schedule import run_weekly_report
 from src.reports.owners.schedule import WeeklyReportSchedule, plan_weekly_report
 from src.storage.sqlite import SQLiteDatabase
+
+
+async def working_release(app, slot, recipient):
+    """Формировать полный выпуск в том же окне и архиве, что и вручную."""
+    from src.reports.owners.hybrid import hybrid_archive, working_report_service
+    from src.reports.owners.models import OwnerReportRequest
+    from src.reports.owners.smtp import (
+        SmtpSettings,
+        deliver_working_report,
+        smtp_address,
+    )
+
+    if slot.phase != "due":
+        return {"status": slot.phase}
+    if recipient is not None:
+        recipient = smtp_address(recipient)
+        smtp = SmtpSettings()
+    archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
+    run = await working_report_service(app, archive).create(
+        OwnerReportRequest(week_start=slot.period.start, include_yoy=True)
+    )
+    result = {"id": run.id, "status": run.status, "data_status": run.data_status}
+    if recipient and run.status == "ready":
+        result["delivery"] = (
+            await deliver_working_report(archive, run.id, smtp, recipient)
+        ).status
+    return result
 
 
 def main() -> int:
@@ -29,7 +58,17 @@ def main() -> int:
     parser.add_argument(
         "--ready-by", type=time.fromisoformat, default=defaults.ready_by
     )
+    parser.add_argument(
+        "--working",
+        action="store_true",
+        help="Собрать рабочую сводку 1С и маркетплейсов",
+    )
+    parser.add_argument(
+        "--send-to", metavar="EMAIL", help="Отправить PDF рабочей сводки"
+    )
     args = parser.parse_args()
+    if args.send_to is not None and not args.working:
+        parser.error("--send-to требует --working")
     try:
         slot = plan_weekly_report(
             datetime.now(UTC),
@@ -39,6 +78,16 @@ def main() -> int:
         settings = ODataSettings()
     except ValidationError:
         parser.error("Проверьте параметры расписания, приложения и OData")
+    if args.working:
+        try:
+            release = asyncio.run(working_release(app, slot, args.send_to))
+        except (ValueError, OSError, RuntimeError, sqlite3.Error):
+            parser.exit(2, "Проверьте параметры источников, архива и SMTP.\n")
+        print(json.dumps(release, ensure_ascii=False))
+        return int(
+            release["status"] not in ("waiting", "ready", "late")
+            or release.get("delivery", "sent") != "sent"
+        )
     reports = ODataWeekReports(
         SQLiteDatabase(app.resolve_path(app.memory_db_path)), app.owner_id
     )

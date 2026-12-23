@@ -40,6 +40,8 @@ def build_agent(
                 "После получения результата верни только JSON "
                 '{"fact_ids":[...]} с максимум тремя ID инструментальных фактов.'
             )
+        if "analyze_products" in runtime.tools.names:
+            instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel."
     return Agent(
         model,
         instructions=instructions,

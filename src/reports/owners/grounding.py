@@ -34,7 +34,10 @@ def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
         for message in messages
         for part in message.parts
         if isinstance(part, ToolReturnPart)
-        and (part.tool_name in OWNER_TOOLS or part.tool_name == DISCUSSION_TOOL)
+        and (
+            part.tool_name in OWNER_TOOLS
+            or part.tool_name in {DISCUSSION_TOOL, "analyze_products"}
+        )
     ]
 
 

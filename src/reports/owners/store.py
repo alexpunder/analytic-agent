@@ -180,24 +180,22 @@ class OwnerReportStore:
             exists = await _one(db, HAS_SCHEMA, ())
             yield db if exists else None
 
-    async def save_products(self, report_id, rows):
+    async def _save_products(self, db, report_id, rows):
         from pydantic import TypeAdapter
 
         from src.integrations.onec.odata_products import CostSale
 
-        async with self._connect() as db:
-            await db.execute(
-                "CREATE TABLE IF NOT EXISTS owner_product_rows(scope TEXT,report_id TEXT,payload BLOB,PRIMARY KEY(scope,report_id))"
-            )
-            await db.execute(
-                "INSERT OR REPLACE INTO owner_product_rows VALUES(?,?,?)",
-                (
-                    self.scope,
-                    report_id,
-                    TypeAdapter(tuple[CostSale, ...]).dump_json(rows),
-                ),
-            )
-            await db.commit()
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS owner_product_rows(scope TEXT,report_id TEXT,payload BLOB,PRIMARY KEY(scope,report_id))"
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO owner_product_rows VALUES(?,?,?)",
+            (
+                self.scope,
+                report_id,
+                TypeAdapter(tuple[CostSale, ...]).dump_json(rows),
+            ),
+        )
 
     async def products(self, report_id):
         from pydantic import TypeAdapter
@@ -503,7 +501,9 @@ class OwnerReportStore:
                 raise RuntimeError("Контрольная точка недоступна")
             await db.commit()
 
-    async def finish(self, run: OwnerReportRun, report: OwnerReport) -> None:
+    async def finish(
+        self, run: OwnerReportRun, report: OwnerReport, *, products=None
+    ) -> None:
         """Атомарно опубликовать семь разделов и сведения об источниках снимка."""
         if (report.id, report.revision, report.parent_id, report.status) != (
             run.id,
@@ -527,6 +527,8 @@ class OwnerReportStore:
                    AND julianday(deadline)>julianday('now')""",
             ):
                 raise RuntimeError("Запуск недоступен для завершения")
+            if products is not None:
+                await self._save_products(db, run.id, products)
             await db.executemany(
                 "INSERT INTO owners_report_sections VALUES (?, ?, ?)", sections
             )

@@ -291,7 +291,10 @@ async def read_live_sources(context, settings, trend):
                     note = f"РАСК API · {basis}. Реализация до СПП. Затраты и прибыль в базе РАСК."
                     if period == periods.current:
                         trend[market] = {d: v.revenue for d, v in points}
-                        if len(points) == 1:
+                        if len(points) == 1 and (
+                            not isinstance(period, MonthPeriod)
+                            or period.kind == "month"
+                        ):
                             try:
                                 day_total, days = await api.general(
                                     market, seller, period.start, period.end

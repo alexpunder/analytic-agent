@@ -68,8 +68,8 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
             period: last_closed для последней закрытой недели по Москве.
             month_start: Начало календарного периода. Для полугодия 1 января или 1 июля, для года 1 января.
             calendar_kind: month, half_year или year. Для недели оставь month.
-            through: Последний включаемый день месячного отчёта. По умолчанию
-                последний доступный день месяца.
+            through: Последний включаемый день календарного отчёта. По умолчанию
+                последний доступный день периода.
             include_yoy: Включить сравнение с прошлым годом по явному запросу.
 
         Returns:
@@ -80,7 +80,9 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         ) != 1 or (
             (through is not None or calendar_kind != "month") and month_start is None
         ):
-            return OwnerReportView(notice="Укажите одну неделю или первый день месяца.")
+            return OwnerReportView(
+                notice="Укажите одну неделю или начало календарного периода."
+            )
         try:
             service = working_report_service(
                 app, archive, database=runtime.memory.database
@@ -169,3 +171,6 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
 
     registry.register(create_owner_report, sequential=True, creates_local_snapshot=True)
     registry.register(get_owner_report)
+    from src.tools.products import register_products
+
+    register_products(registry, archive)

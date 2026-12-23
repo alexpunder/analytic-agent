@@ -292,7 +292,7 @@ async def stream_reply(
                     result = await agent.run(
                         prompt,
                         message_history=context,
-                        timeout=settings.timeout_seconds,
+                        timeout=max(settings.timeout_seconds, 3600),
                         model_settings=request_settings,
                         usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
                     )
@@ -404,7 +404,7 @@ async def stream_reply(
                     if answer is None
                     else "wb-onec-grounded-v1",
                 )
-            if forecast_scope:
+            if forecast_scope and not owner_scope:
                 forecast_answer = build_forecast_answer(new_messages)
                 answer = GroundedAnswer(
                     text=(answer.text + "\n\n" if answer else "")
