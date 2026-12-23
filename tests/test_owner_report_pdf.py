@@ -3,7 +3,7 @@
 from src.reports.owners.calculations import compare
 from src.reports.owners.constants import ChannelId, Unit
 from src.reports.owners.models import ChannelRow, MetricSeries, ReportMetric, WeekPeriod
-from src.reports.owners.pdf import GAIN, LOSS, _economy_tables, _fonts
+from src.reports.owners.pdf import GAIN, LOSS, _economy_tables, _fonts, _margin_rate
 
 
 def test_economics_table_groups_channels_and_highlights_signed_changes():
@@ -63,3 +63,18 @@ def test_economics_table_groups_channels_and_highlights_signed_changes():
     assert (rising.getPlainText(), rising.style.textColor) == ("+20%", GAIN)
     assert (falling.getPlainText(), falling.style.textColor) == ("−20%", LOSS)
     assert previous._cellvalues[0][1].getPlainText() == "Выручка нед. 50"
+
+
+def test_margin_rate_marks_covered_revenue_denominator():
+    current = ReportMetric(
+        id="partial-rate",
+        definition_id="margin_percent_covered_rows",
+        value="83.99",
+        unit=Unit.PERCENT,
+        channel=ChannelId.RETAIL,
+        period=WeekPeriod(start="2026-12-14", end="2026-12-20"),
+        methodology_version="fixture",
+        source_refs=("fixture",),
+        data_status="complete",
+    )
+    assert _margin_rate((MetricSeries(current=current),)) == "84\u00a0%*"

@@ -14,7 +14,6 @@ CHANNELS = {
     ChannelId.WB: "Wildberries",
     ChannelId.OZON: "Ozon",
     ChannelId.YANDEX: "Яндекс Маркет",
-    ChannelId.LAMODA: "Ламода",
 }
 DATA_STATES = {
     "complete": "Данные доступны",

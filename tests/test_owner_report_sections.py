@@ -14,13 +14,42 @@ from src.integrations.onec.retail import RetailService
 from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
+from src.reports.owners.archive_view import active_report_view
 from src.reports.owners.blueprint import create_empty_report
+from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.mock import load_demo_inputs
-from src.reports.owners.models import OwnerReport, OwnerReportRequest
+from src.reports.owners.models import ChannelRow, OwnerReport, OwnerReportRequest
 from src.reports.owners.sections import build_owner_report
 
 NOW = datetime(2026, 12, 17, 12, tzinfo=UTC)
+
+
+def test_archived_marketplace_placeholder_is_hidden_without_a_binding(inputs_factory):
+    report = build_owner_report(inputs_factory(), created_at=NOW)
+    market = section(report, "marketplaces")
+    market = market.model_copy(
+        update={
+            "payload": market.payload.model_copy(
+                update={
+                    "rows": (
+                        *market.payload.rows,
+                        ChannelRow(channel=ChannelId.LAMODA),
+                    ),
+                }
+            ),
+        }
+    )
+    legacy = report.model_copy(
+        update={
+            "sections": tuple(
+                market if item.id == SectionId.MARKETPLACES else item
+                for item in report.sections
+            ),
+        }
+    )
+    projected = active_report_view(legacy)
+    assert OwnerReport.model_validate(projected.model_dump()) == report
 
 
 @pytest.fixture
@@ -212,7 +241,7 @@ def test_native_profile_remains_partial_without_financial_inference(inputs_facto
         is None
     )
     for row in section(report, "marketplaces").payload.rows:
-        if row.channel in ("ozon", "yandex", "lamoda"):
+        if row.channel in ("ozon", "yandex"):
             assert all(s.current.value is None for s in row.series)
 
 

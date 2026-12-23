@@ -18,7 +18,6 @@ CHANNELS = (
     "wb",
     "ozon",
     "yandex",
-    "lamoda",
 )
 
 
@@ -31,7 +30,6 @@ class RevenueBlock(Contract):
         "wb",
         "ozon",
         "yandex",
-        "lamoda",
     ]
     source_id: ID
     period: AnalysisPeriod

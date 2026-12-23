@@ -13,6 +13,7 @@ from src.reports.owners.constants import (
     MARKETPLACE_METRICS,
     METRIC_SPECS,
     MONETARY_UNITS,
+    MVP_CHANNELS,
     PRODUCTION_METRICS,
     RASK_METRICS,
     RETAIL_METRICS,
@@ -44,7 +45,7 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v9"
+HYBRID_VERSION = "owners-weekly-sources-v10"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."
@@ -64,7 +65,11 @@ NO_COMMERCIAL_PROFILE = (
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
 )
 NO_PRODUCTION_PROFILE = "Часы и труд берутся из производственного табеля."
-NO_FINANCE = "Маржа рассчитана при полном покрытии рабочей выручки. У площадок заказы, реализация и начисления учитываются отдельно."
+NO_FINANCE = (
+    "Маржа по всему каналу показана при полном покрытии. Частичная оценка использует "
+    "только строки с известной себестоимостью. У площадок заказы, реализация "
+    "и начисления учитываются отдельно."
+)
 HYBRID_PRODUCTION_METRICS = (
     *PRODUCTION_METRICS,
     "recorded_output_units",
@@ -111,11 +116,7 @@ def build_hybrid_report(
     stock_items = {}
     expenses = []
     current_period = context.periods.current
-    scope = (
-        (*REVENUE_SCOPE, ChannelId.LAMODA)
-        if isinstance(current_period, MonthPeriod)
-        else REVENUE_SCOPE
-    )
+    scope = REVENUE_SCOPE
     report_periods = (
         current_period,
         context.periods.previous,
@@ -245,6 +246,7 @@ def build_hybrid_report(
             if metric not in {
                 "cost_covered_rows",
                 "gross_margin_covered_rows",
+                "margin_percent_covered_rows",
                 "recorded_output_units",
             }:
                 values[f"{role}_change"] = compare(current, historical)
@@ -319,14 +321,6 @@ def build_hybrid_report(
         if source.binding_key == "owner-calculator"
         and source.methodology_version == COST_PILOT_VERSION
         and source.limitations
-    )
-    lamoda_notes = tuple(
-        note
-        for source in sources
-        if source.binding_key == "onec-lamoda-month"
-        and source.period == current_period
-        and source.data_status == "unavailable"
-        for note in source.limitations
     )
     rask_channels = {
         binding.domain
@@ -453,12 +447,13 @@ def build_hybrid_report(
                 cost_audit=cost_audit,
                 rows=channels(
                     SectionId.CHANNEL_ECONOMICS,
-                    tuple(ChannelId),
+                    MVP_CHANNELS,
                     (
                         *ECONOMIC_METRICS,
                         "cost_covered_rows",
                         "cost_revenue_coverage",
                         "gross_margin_covered_rows",
+                        "margin_percent_covered_rows",
                     ),
                 ),
             ),
@@ -508,7 +503,6 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
-            *lamoda_notes,
         ),
         section(
             SectionId.COMMERCIAL_CHANNELS,

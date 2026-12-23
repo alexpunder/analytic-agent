@@ -82,6 +82,7 @@ class ChannelId(StrEnum):
     WB = "wb"
     OZON = "ozon"
     YANDEX = "yandex"
+    # Устаревший идентификатор нужен для чтения ранее выпущенных снимков.
     LAMODA = "lamoda"
 
 
@@ -131,9 +132,8 @@ SECTION_TITLES = MappingProxyType(
         )
     )
 )
-MARKETPLACE_CHANNELS = frozenset(
-    {ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX, ChannelId.LAMODA}
-)
+MVP_CHANNELS = tuple(channel for channel in ChannelId if channel != ChannelId.LAMODA)
+MARKETPLACE_CHANNELS = frozenset({ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX})
 COMMERCIAL_CHANNELS = frozenset(
     {ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE}
 )
@@ -157,6 +157,10 @@ METRIC_SPECS = MappingProxyType(
         "operating_profit": ("Операционная прибыль", Unit.MONEY),
         "cost_covered_rows": ("Себестоимость по оценённым строкам", Unit.MONEY),
         "gross_margin_covered_rows": ("Валовая маржа по оценённым строкам", Unit.MONEY),
+        "margin_percent_covered_rows": (
+            "Маржинальность по оценённым строкам",
+            Unit.PERCENT,
+        ),
         "cost_revenue_coverage": (
             "Покрытие положительной выручки оценкой",
             Unit.PERCENT,

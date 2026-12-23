@@ -174,6 +174,7 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     assert result[ChannelId.GOLDEN_APPLE].net_cost == Decimal(78)
     assert result[ChannelId.GOLDEN_APPLE].gross_margin == Decimal(132)
     assert result[ChannelId.RETAIL].net_cost == Decimal(-72)
+    assert result[ChannelId.RETAIL].covered_margin_percent is None
     scaled = profile.model_copy(
         update={"links": (profile.links[0].model_copy(update={"factor": Decimal(2)}),)}
     )
@@ -214,6 +215,8 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     )[ChannelId.GOLDEN_APPLE]
     assert partial.net_cost is None and partial.gross_margin is None
     assert partial.direct_cost == Decimal(6) and partial.audit.gaps[0].sku == str(id_)
+    assert partial.covered_margin == Decimal(4)
+    assert partial.covered_margin_percent == Decimal(40)
     assert "подтверждённая карточка" in limitation_label(
         partial.reason, fallback="См. ограничения раздела"
     )
@@ -221,6 +224,7 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         sales[:2], {ChannelId.GOLDEN_APPLE: Decimal(211)}, book, profile, WEEK
     )[ChannelId.GOLDEN_APPLE]
     assert mismatch.net_cost is None and mismatch.gross_margin is None
+    assert mismatch.covered_margin_percent is None
     assert "расходится с выручкой" in limitation_label(mismatch.reason)
 
 

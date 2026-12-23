@@ -16,6 +16,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+    Flowable,
     PageBreak,
     Paragraph,
     SimpleDocTemplate,
@@ -100,6 +101,102 @@ def _paragraph(text, *, size=9, bold=False, color=INK, align=TA_LEFT):
         alignment=align,
     )
     return Paragraph(escape(str(text)), style)
+
+
+class _RoundedBox(Flowable):
+    def __init__(self, blocks, *, fill=CARD, border=LINE, padding=9, gap=3, minimum=0):
+        super().__init__()
+        self.blocks = blocks
+        self.fill = fill
+        self.border = border
+        self.padding = padding
+        self.gap = gap
+        self.minimum = minimum
+
+    def wrap(self, availWidth, availHeight):
+        self.width = availWidth
+        inner = availWidth - 2 * self.padding
+        self.heights = [block.wrap(inner, availHeight)[1] for block in self.blocks]
+        content = sum(self.heights) + self.gap * max(0, len(self.heights) - 1)
+        self.height = max(self.minimum, content + 2 * self.padding)
+        return self.width, self.height
+
+    def draw(self):
+        self.canv.setFillColor(self.fill)
+        self.canv.setStrokeColor(self.border)
+        self.canv.setLineWidth(0.55)
+        self.canv.roundRect(0, 0, self.width, self.height, 9, fill=1, stroke=1)
+        y = self.height - self.padding
+        for block, height in zip(self.blocks, self.heights, strict=True):
+            y -= height
+            block.drawOn(self.canv, self.padding, y)
+            y -= self.gap
+
+
+def _callout(*lines, size=8.5):
+    return _RoundedBox([_paragraph(line, size=size) for line in lines if line])
+
+
+def _card_grid(cards, previous_label, year_label):
+    gap = 8
+    width = (WIDTH - gap * 3) / 4
+    grid = []
+    for offset in range(0, len(cards), 4):
+        cells = []
+        for column, (value, label, earlier, last_year) in enumerate(
+            cards[offset : offset + 4]
+        ):
+            if column:
+                cells.append("")
+            dark = offset == 0 and column == 0
+            tint = colors.HexColor("#DCE8ED") if dark else MUTED
+            cells.append(
+                _RoundedBox(
+                    [
+                        _paragraph(label, size=8, color=tint),
+                        _paragraph(
+                            _cell((value,), value.current.definition_id)
+                            if value
+                            else "—",
+                            size=13,
+                            bold=True,
+                            color=colors.white if dark else BLUE,
+                        ),
+                        _trend(
+                            earlier,
+                            align=TA_LEFT,
+                            prefix=f"К {previous_label}: ",
+                            dark=dark,
+                        ),
+                        _trend(
+                            last_year,
+                            "year_ago",
+                            align=TA_LEFT,
+                            prefix=f"К {year_label}: ",
+                            dark=dark,
+                        ),
+                    ],
+                    fill=BLUE if dark else CARD,
+                    border=BLUE if dark else LINE,
+                    minimum=77,
+                )
+            )
+        grid.append(cells + [""] * (7 - len(cells)))
+    table = Table(
+        grid, colWidths=(width, gap, width, gap, width, gap, width), hAlign="LEFT"
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), gap),
+            ]
+        )
+    )
+    return table
 
 
 def _table(headers, rows, weights, *, text_columns=(0,), group_starts=(), total=False):
@@ -192,10 +289,24 @@ def _delta(series, role="previous"):
     change = getattr(series, f"{role}_change") if series else None
     if change is None or change.absolute is None:
         return "—"
-    absolute = exact_label(rounded(Decimal(change.absolute)))
+    signed = Decimal(change.absolute)
+    sign = "+" if signed > 0 else "−" if signed < 0 else ""
+    point = series.current
+    unit = unit_label(point.unit, point.currency)
+    absolute = f"{sign}{exact_label(rounded(abs(signed)))} {unit}".rstrip()
     if change.percent is None:
         return absolute
-    return f"{absolute} ({exact_label(rounded(change.percent))} %)"
+    signed = change.percent
+    sign = "+" if signed > 0 else "−" if signed < 0 else ""
+    return f"{absolute} ({sign}{exact_label(rounded(abs(signed)))} %)"
+
+
+def _period_sentence(label, series):
+    if series is None:
+        return None
+    trend = _delta(series)
+    suffix = f", изменение к предыдущему периоду {trend}" if trend != "—" else ""
+    return f"{label} — {_value(series)}{suffix}".rstrip(".") + "."
 
 
 def _cell(series, *definitions, role="current", places=None, suffix=""):
@@ -216,13 +327,23 @@ def _cell(series, *definitions, role="current", places=None, suffix=""):
     return "—"
 
 
-def _trend(series, role="previous", *, align=TA_RIGHT, prefix=""):
+def _trend(series, role="previous", *, align=TA_RIGHT, prefix="", dark=False):
+    colors_by_sign = (
+        (
+            colors.HexColor("#A9E9BA"),
+            colors.HexColor("#FFC6B5"),
+            colors.HexColor("#DCE8ED"),
+        )
+        if dark
+        else (GAIN, LOSS, MUTED)
+    )
+    gain, loss, neutral = colors_by_sign
     change = getattr(series, f"{role}_change") if series else None
     if change is None or change.percent is None:
-        return _paragraph(f"{prefix}—", size=8.5, color=MUTED, align=align)
+        return _paragraph(f"{prefix}—", size=8.5, color=neutral, align=align)
     percent = rounded(change.percent, 0 if abs(change.percent) >= 1 else 1)
     sign, tint = (
-        ("+", GAIN) if percent > 0 else ("−", LOSS) if percent < 0 else ("", MUTED)
+        ("+", gain) if percent > 0 else ("−", loss) if percent < 0 else ("", neutral)
     )
     return _paragraph(
         f"{prefix}{sign}{exact_label(abs(percent))}%",
@@ -446,16 +567,23 @@ def _finance_chart(rows):
     for row in rows:
         series = row.series
         revenue = _amount(_find(series, "revenue"))
-        if revenue is not None:
-            data.append(
-                (
-                    _channel(row.channel),
-                    revenue,
-                    _amount(_find(series, "gross_margin", "rask_gross_margin")),
-                    _amount(_find(series, "rask_operating_profit", "operating_profit")),
-                    _cell(series, "margin_percent", "rask_margin_percent", places=0),
-                )
+        if revenue is None:
+            continue
+        margin = _amount(_find(series, "gross_margin", "rask_gross_margin"))
+        tint = BLUE
+        if margin is None:
+            margin = _amount(_find(series, "gross_margin_covered_rows"))
+            tint = PAST
+        data.append(
+            (
+                _channel(row.channel),
+                revenue,
+                margin,
+                _amount(_find(series, "rask_operating_profit", "operating_profit")),
+                _margin_rate(series),
+                tint,
             )
+        )
     if not data:
         return Spacer(1, 0)
     chart = Drawing(WIDTH, 137)
@@ -480,20 +608,22 @@ def _finance_chart(rows):
                 textAnchor="end",
             )
         )
-    for label, tint, x in (
-        ("Выручка", YEAR, 180),
-        ("Валовая маржа", BLUE, 270),
-        ("Опер. прибыль МП", LOSS, 384),
-    ):
+    legend = [("Выручка", YEAR), ("Валовая маржа", BLUE)]
+    if any(margin is not None and tint == PAST for _, _, margin, _, _, tint in data):
+        legend.append(("Маржа по оценённым строкам", PAST))
+    legend.append(("Опер. прибыль МП", LOSS))
+    x = left
+    for label, tint in legend:
         chart.add(Rect(x, 125, 8, 6, fillColor=tint, strokeColor=None))
         chart.add(
             String(x + 12, 125, label, fontName=FONT, fontSize=7.6, fillColor=MUTED)
         )
+        x += 24 + pdfmetrics.stringWidth(label, FONT, 7.6)
     spacing = (WIDTH - left) / len(data)
     bar = min(38, spacing * 0.61)
-    for i, (name, revenue, margin, profit, rate) in enumerate(data):
+    for i, (name, revenue, margin, profit, rate, margin_tint) in enumerate(data):
         x = left + spacing * (i + 0.5)
-        for value, tint in ((revenue, YEAR), (margin, BLUE)):
+        for value, tint in ((revenue, YEAR), (margin, margin_tint)):
             if value is not None:
                 height = value * scale
                 chart.add(
@@ -686,6 +816,13 @@ def _shown(value: str) -> bool:
     return value != "—"
 
 
+def _margin_rate(series, role="current"):
+    full = _cell(series, "margin_percent", "rask_margin_percent", role=role, places=1)
+    if _shown(full):
+        return full
+    return _cell(series, "margin_percent_covered_rows", role=role, places=1, suffix="*")
+
+
 def _economy_tables(
     rows, company, previous, old, prior_label, current_label, delta_header
 ):
@@ -695,7 +832,7 @@ def _economy_tables(
         revenue = _find(series, "revenue")
         cost = _cell(series, "cost", "rask_cost")
         margin = _cell(series, "gross_margin", "rask_gross_margin")
-        current_rate = _cell(series, "margin_percent", "rask_margin_percent", places=1)
+        current_rate = _margin_rate(series)
         prior_margin = _cell(
             series, "gross_margin", "rask_gross_margin", role="previous"
         )
@@ -725,13 +862,7 @@ def _economy_tables(
                     else _cell(
                         series, "gross_margin_covered_rows", role="previous", suffix="*"
                     ),
-                    _cell(
-                        series,
-                        "margin_percent",
-                        "rask_margin_percent",
-                        role="previous",
-                        places=1,
-                    ),
+                    _margin_rate(series, "previous"),
                     margin
                     if _shown(margin)
                     else _cell(series, "gross_margin_covered_rows", suffix="*"),
@@ -1047,55 +1178,28 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         revenue = _find(series, "revenue")
         if revenue:
             cards.append((revenue, name, revenue, revenue))
-    card_rows = [
-        [
-            [
-                _paragraph(label, size=7.8, color=MUTED),
-                _paragraph(
-                    _cell((value,), value.current.definition_id) if value else "—",
-                    size=12,
-                    bold=True,
-                    color=BLUE,
-                ),
-                _trend(earlier, align=TA_LEFT, prefix="К прошлому периоду: "),
-                _trend(last_year, "year_ago", align=TA_LEFT, prefix="Год к году: "),
-            ]
-            for value, label, earlier, last_year in cards[i : i + 4]
-        ]
-        for i in range(0, len(cards), 4)
-    ]
-    tiles = Table(
-        [row + [""] * (4 - len(row)) for row in card_rows], colWidths=[WIDTH / 4] * 4
+    prior = report.context.periods.previous
+    card_previous = (
+        f"нед. {prior.start.isocalendar().week}"
+        if prior and not is_month
+        else "пред. периоду"
     )
-    tiles.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), CARD),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("BOX", (0, 0), (-1, -1), 0.5, LINE),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, LINE),
-            ]
+    year_span = report.context.periods.year_ago
+    story.append(
+        _card_grid(
+            cards,
+            card_previous,
+            year_span.start.year if year_span else current.start.year - 1,
         )
     )
-    story.extend(
-        (
-            tiles,
-            *_heading("Выручка по каналам"),
-            _chart((name, _find(series, "revenue")) for name, series in groups),
-        )
-    )
+    highlights = []
     for label, metric, channels, role in (
         ("К предыдущему периоду", previous, summary.previous_channels, "previous"),
         ("К прошлому году", old, summary.year_ago_channels, "year_ago"),
     ):
         if metric:
-            story.extend(
-                (
-                    _paragraph(
-                        f"{label}: {_delta(metric, role)}. Сопоставимые каналы — {', '.join(CHANNELS[c] for c in channels)}."
-                    ),
-                    Spacer(1, 4),
-                )
+            highlights.append(
+                f"{label}: {_delta(metric, role)}. Сопоставимые каналы — {', '.join(CHANNELS[c] for c in channels)}."
             )
     changes = [
         (name, value)
@@ -1104,35 +1208,32 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         and value.previous_change
         and value.previous_change.absolute is not None
     ]
-    if changes:
-        story.extend(_heading("Главные изменения выручки к предыдущему периоду"))
-        for name, value in sorted(
-            changes, key=lambda row: -abs(row[1].previous_change.absolute)
-        )[:3]:
-            story.extend(
-                (
-                    _paragraph(f"{name} — {_value(value)}, изменение {_delta(value)}."),
-                    Spacer(1, 3),
-                )
-            )
+    for name, value in sorted(
+        changes, key=lambda row: -abs(row[1].previous_change.absolute)
+    )[:3]:
+        highlights.append(
+            f"{name} — выручка {_value(value)}, изменение к предыдущему периоду {_delta(value)}."
+        )
     if summary.missing_revenue_channels:
-        story.append(
-            _paragraph(
-                "Пропуски выручки: "
-                + ", ".join(CHANNELS[c] for c in summary.missing_revenue_channels),
-                color=MUTED,
-            )
+        highlights.append(
+            "Пропуски выручки: "
+            + ", ".join(CHANNELS[c] for c in summary.missing_revenue_channels)
+            + "."
         )
     stock = _find(summary.series, "physical_stock")
     if stock:
-        story.extend(
-            (
-                *_heading("Оперативные показатели"),
-                _paragraph(
-                    f"Физический остаток выбранного ассортимента — {_value(stock)}."
-                ),
-            )
+        highlights.append(
+            f"Физический остаток выбранного ассортимента — {_value(stock)}".rstrip(".")
+            + "."
         )
+    if highlights:
+        story.extend((_callout(*(f"• {line}" for line in highlights)), Spacer(1, 5)))
+    story.extend(
+        (
+            *_heading("Выручка по каналам"),
+            _chart((name, _find(series, "revenue")) for name, series in groups),
+        )
+    )
 
     previous_period = report.context.periods.previous
     prior_label = (
@@ -1193,27 +1294,20 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         for row in economy.rows
         if _find(row.series, "cost_revenue_coverage")
     ]
+    cost_notes = [
+        "Себестоимость площадок и их операционная прибыль — по данным Раска. Маржа компании требует полного покрытия каналов 1С."
+    ]
     if coverages:
-        story.extend(
-            (
-                Spacer(1, 5),
-                _paragraph(
-                    "* Себестоимость и маржа по оценённым строкам. Покрытие выручки — "
-                    + ", ".join(coverages)
-                    + ".",
-                    size=8,
-                    color=MUTED,
-                ),
-            )
+        cost_notes.insert(
+            0,
+            "* Себестоимость, маржа и процент маржи относятся к оценённым строкам. Покрытие выручки — "
+            + ", ".join(coverages)
+            + ".",
         )
     story.extend(
         (
-            Spacer(1, 4),
-            _paragraph(
-                "Себестоимость площадок и их операционная прибыль — по данным Раска. Маржа каналов 1С рассчитана по калькулятору.",
-                size=8,
-                color=MUTED,
-            ),
+            Spacer(1, 6),
+            _callout(*cost_notes, size=8),
             *_heading(
                 "Маржа неделей раньше" if not is_month else "Маржа месяцем раньше"
             ),
@@ -1222,6 +1316,15 @@ def render_report_pdf(report: OwnerReport) -> bytes:
     )
 
     chapter("Розница по магазинам")
+    retail_revenue = _find(retail.series, "revenue")
+    if retail_revenue:
+        story.append(
+            _callout(
+                _period_sentence("Выручка розницы", retail_revenue),
+                _period_sentence("Чеки", _find(retail.series, "sale_checks")),
+                _period_sentence("Средний чек", _find(retail.series, "average_check")),
+            )
+        )
     story.extend(
         (
             *_heading("Выручка магазинов"),
@@ -1240,6 +1343,19 @@ def render_report_pdf(report: OwnerReport) -> bytes:
 
     chapter("Маркетплейсы")
     wb = next((row.series for row in markets.rows if row.channel == ChannelId.WB), ())
+    ozon = next(
+        (row.series for row in markets.rows if row.channel == ChannelId.OZON), ()
+    )
+    market_notes = [
+        line
+        for line in (
+            _period_sentence("Выручка WB", _find(wb, "revenue")),
+            _period_sentence("Заказы Ozon", _find(ozon, "orders_units")),
+        )
+        if line
+    ]
+    if market_notes:
+        story.append(_callout(*market_notes))
     story.extend(
         (
             *_heading("Wildberries: выручка, реализация и средняя цена"),
@@ -1287,18 +1403,24 @@ def render_report_pdf(report: OwnerReport) -> bytes:
     story.extend(
         (
             Spacer(1, 5),
-            _paragraph(
+            _callout(
                 "Выручка — реализация до СПП. Реализация к заказам показывает отношение показателей одного периода.",
                 size=8,
-                color=MUTED,
             ),
         )
     )
-    for note in sections[SectionId.MARKETPLACES].limitations:
-        if "Ламода" in note:
-            story.append(_paragraph(limitation_label(note), size=8, color=MUTED))
-
     chapter("Интернет-магазин, Опт и Золотое яблоко")
+    commercial_notes = [
+        line
+        for row in commercial.rows
+        if (
+            line := _period_sentence(
+                CHANNELS[row.channel], _find(row.series, "revenue")
+            )
+        )
+    ]
+    if commercial_notes:
+        story.append(_callout(*commercial_notes))
     story.extend(
         (
             *_heading("Заказы ИМ, клиенты Опта и отгрузки ЗЯ"),
@@ -1325,7 +1447,7 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         story.extend(
             (
                 *_heading("Концентрация выручки Опта"),
-                _paragraph(
+                _callout(
                     f"На пять крупнейших клиентов приходится {concentration} выручки Опта."
                 ),
             )
@@ -1333,6 +1455,11 @@ def render_report_pdf(report: OwnerReport) -> bytes:
 
     chapter("Производство и товары")
     areas = [(row.entity.label, row.series) for row in production.areas]
+    confirmed = _find(production.series, "output_units", "recorded_output_units")
+    if confirmed:
+        story.append(
+            _callout(_period_sentence("Выпуск по подтверждённым строкам 1С", confirmed))
+        )
     story.extend(
         (
             *_heading("Выпуск, шт"),
@@ -1348,10 +1475,9 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         story.extend(
             (
                 Spacer(1, 5),
-                _paragraph(
+                _callout(
                     "* Выпуск по учтённым строкам включает изделия с подтверждённым участком и количеством в штуках.",
                     size=8,
-                    color=MUTED,
                 ),
             )
         )
@@ -1375,8 +1501,7 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         for note in source.limitations
         if "частично" in note
     )
-    for note in dict.fromkeys(map(limitation_label, notes)):
-        story.extend((_paragraph(note), Spacer(1, 5)))
+    story.append(_callout(*dict.fromkeys(map(limitation_label, notes))))
     periods = (
         current,
         report.context.periods.previous,
@@ -1430,7 +1555,6 @@ def _source_name(key: str) -> str:
         "onec-online": "1С · интернет-магазин",
         "onec-wholesale": "1С · опт",
         "onec-golden_apple": "1С · Золотое яблоко",
-        "onec-lamoda-month": "1С · Ламода",
         "onec-physical-stock": "1С · остатки",
         "owner-calculator": "Калькулятор себестоимости",
         "production-timesheet": "Производственный табель",

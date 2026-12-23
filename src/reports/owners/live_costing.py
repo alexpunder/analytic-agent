@@ -23,6 +23,8 @@ COFFEE_COST = Decimal("0.25")
 class CostResult:
     direct_cost: Decimal
     coverage: Decimal | None
+    covered_margin: Decimal | None
+    covered_margin_percent: Decimal | None
     missing_count: int
     net_cost: Decimal | None
     gross_margin: Decimal | None
@@ -154,9 +156,17 @@ def calculate_costs(
                 if net_cost is not None and revenue is not None
                 else None
             )
+            direct_cost = rounded(direct)
+            covered_margin = (
+                rounded(basis - direct_cost) if valid and covered > 0 else None
+            )
             results[channel] = CostResult(
-                direct_cost=rounded(direct),
+                direct_cost=direct_cost,
                 coverage=coverage,
+                covered_margin=covered_margin,
+                covered_margin_percent=rounded(100 * covered_margin / basis)
+                if covered_margin is not None and basis > 0
+                else None,
                 net_cost=net_cost,
                 gross_margin=margin,
                 margin_percent=rounded(100 * margin / revenue)

@@ -50,7 +50,7 @@ def test_snapshot_direct_link_and_read_with_sources_disabled(
     assert cards["Изменение к прошлой неделе"] == "-700 (-6,14 %)"
     assert cards["Изменение к прошлому году"] == "2\u202f800 (35,44 %)"
     assert cards["Розница"] == "1\u202f600,10 ₽"
-    assert cards["Ламода"] == "—"
+    assert "Ламода" not in cards
     chart = json.loads(overview.get("plotly_chart")[0].proto.spec)["data"][0]
     assert chart["orientation"] == "h"
     assert "Розница" in chart["y"] and "Ламода" not in chart["y"]

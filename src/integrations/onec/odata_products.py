@@ -37,8 +37,10 @@ from src.reports.owners.base import Contract, Exact
 from src.reports.owners.constants import TOP_PRODUCTS, ChannelId
 from src.reports.owners.models import DateSpan
 
-PRODUCTS_VERSION = "onec-odata-weekly-products-v1"
+PRODUCTS_VERSION = "onec-odata-weekly-products-v2"
 CLASSIFIER_TYPE = "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"
+AGGREGATE_PRODUCT_LABELS = frozenset({"диффузор", "свеча ароматическая"})
+NON_RETAIL_PRODUCT_FOLDERS = frozenset({"сырье для производства", "комплектующие"})
 
 
 class _Line(_StockLine):
@@ -77,6 +79,7 @@ class WeeklyProducts(Contract):
     top: tuple[ProductRank, ...]
     sales: tuple[CostSale, ...] = ()
     ranked: tuple[ProductRank, ...] = ()
+    ranking_complete: bool = False
 
 
 async def _by_key(client, base, resource, projection, keys, limit):
@@ -125,6 +128,16 @@ def _ancestors(item, catalog):
         seen.add(item.parent)
         item = catalog[item.parent]
         yield item
+
+
+def _rankable(item, catalog, excluded_folders):
+    label = " ".join(item.label.casefold().replace("ё", "е").split())
+    return label not in AGGREGATE_PRODUCT_LABELS and all(
+        folder.id not in excluded_folders
+        and " ".join(folder.label.casefold().replace("ё", "е").split())
+        not in NON_RETAIL_PRODUCT_FOLDERS
+        for folder in _ancestors(item, catalog)
+    )
 
 
 async def _invoice_lines(client, base, period, rule):
@@ -227,6 +240,7 @@ async def read_weekly_products(
 
     with localcontext() as precision:
         precision.prec = 64
+        eligibility = {}
         for channel, sign, rows in groups:
             quantities[channel] += 0
             for row in rows:
@@ -248,14 +262,18 @@ async def read_weekly_products(
                     raise ODataIssue("product_unit_conversion_required")
                 quantities[channel] += sign * row.quantity
                 sales_units[key] += sign * row.quantity
-                if channel in (ChannelId.RETAIL, ChannelId.ONLINE) and not any(
-                    folder.id in profile.product_exclusion_folders
-                    for folder in _ancestors(item, items)
-                ):
-                    revenue[item.id] += sign * row.total
-                    ranked_units[item.id] += sign * row.quantity
+                if channel in (ChannelId.RETAIL, ChannelId.ONLINE):
+                    if item.id not in eligibility:
+                        eligibility[item.id] = _rankable(
+                            item, items, profile.product_exclusion_folders
+                        )
+                    if eligibility[item.id]:
+                        revenue[item.id] += sign * row.total
+                        ranked_units[item.id] += sign * row.quantity
         candidates = sorted(revenue, key=lambda id_: (-revenue[id_], id_))
-        online_included = ChannelId.ONLINE in quantities
+        ranking_complete = ChannelId.ONLINE in quantities and bool(
+            profile.product_exclusion_folders
+        )
         ranked = (
             tuple(
                 ProductRank(
@@ -266,7 +284,7 @@ async def read_weekly_products(
                 )
                 for id_ in candidates
             )
-            if online_included and profile.product_exclusion_folders
+            if ranking_complete
             else ()
         )
         sales = tuple(
@@ -303,7 +321,8 @@ async def read_weekly_products(
         return WeeklyProducts(
             content_id=hashlib.sha256(content.encode()).hexdigest(),
             quantities=quantities,
-            top=ranked[:TOP_PRODUCTS],
+            top=tuple(row for row in ranked if row.revenue > 0)[:TOP_PRODUCTS],
             sales=sales,
             ranked=ranked,
+            ranking_complete=ranking_complete,
         )

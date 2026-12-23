@@ -315,15 +315,6 @@ class HybridWeekService:
         selected = {item.marketplace for item in rask_inputs}
         if monthly:
             selected.update((ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX))
-            bindings += (
-                SourceBinding(
-                    key="onec-lamoda-month",
-                    provider="onec-commission-report-v1",
-                    scope_id=retail_scope,
-                    mode="live",
-                    domain=ChannelId.LAMODA,
-                ),
-            )
         return ReportContext(
             owner_id=self.retail.owner_id,
             request=request,
@@ -437,7 +428,9 @@ class HybridWeekService:
             cost_audit = ()
             production_rows = list(production[1])
             comparison_parts = []
-            top_ids = {row.dimension.id for row in products[1] if row.dimension}
+            top_dimensions = {
+                row.dimension.id: row.dimension for row in products[1] if row.dimension
+            }
             for historical in (context.periods.previous, context.periods.year_ago):
                 if (
                     historical is None
@@ -454,7 +447,9 @@ class HybridWeekService:
                     self._production(
                         context, production_profile, production_issue, historical
                     ),
-                    self._products(context, profile, historical, top_ids=top_ids),
+                    self._products(
+                        context, profile, historical, top_dimensions=top_dimensions
+                    ),
                 )
                 production_rows.extend(prior_production[1])
                 comparison_parts.extend(
@@ -499,18 +494,7 @@ class HybridWeekService:
 
     async def _marketplaces(self, context, rask_inputs):
         if isinstance(context.periods.current, MonthPeriod):
-            lamoda = self._source(
-                context,
-                "onec-lamoda-month",
-                context.periods.current,
-                note=(
-                    f"Ламода · за {context.periods.current.start:%d.%m.%Y}–{context.periods.current.end:%d.%m.%Y} нет данных из проведённого отчёта комиссионера 1С.",
-                ),
-            )
-            return await read_rask_sources(context, rask_inputs, "workbook"), (
-                [lamoda],
-                [],
-            )
+            return (await read_rask_sources(context, rask_inputs, "workbook"),)
         selected = {item.marketplace for item in rask_inputs}
         tasks = [read_rask_sources(context, rask_inputs, self.marketplace.rask_mode)]
         if ChannelId.WB not in selected:
@@ -577,7 +561,7 @@ class HybridWeekService:
             issue = "Период для сбора остатков не разрешён"
         return [self._source(context, key, period, note=(issue,))], []
 
-    async def _products(self, context, profile, period, *, top_ids=None):
+    async def _products(self, context, profile, period, *, top_dimensions=None):
         key = "onec-product-lines"
         issue = "Профиль каналов 1С не задан"
         if profile:
@@ -598,7 +582,7 @@ class HybridWeekService:
                     snapshot_id=result.content_id,
                     version=PRODUCTS_VERSION,
                     note=(
-                        "Штучные запасы по строкам чеков и накладных. Топ по SKU розницы и ИМ без кофеен, услуг и сертификатов.",
+                        "Штучные запасы по строкам чеков и накладных. Топ по артикулам розницы и ИМ исключает обобщённые позиции, сырьё, комплектующие, кофейни, услуги и сертификаты.",
                     ),
                 )
                 rows = [
@@ -606,26 +590,39 @@ class HybridWeekService:
                     for channel, value in result.quantities.items()
                     if channel != ChannelId.RETAIL
                 ]
-                ranks = (
-                    result.top
-                    if top_ids is None
-                    else (row for row in result.ranked if str(row.id) in top_ids)
-                )
-                for row in ranks:
-                    dimension = DimensionRef(
-                        kind="product", id=str(row.id), label=row.label
+                if top_dimensions is None:
+                    ranks = (
+                        (
+                            DimensionRef(
+                                kind="product", id=str(row.id), label=row.label
+                            ),
+                            row,
+                        )
+                        for row in result.top
                     )
+                else:
+                    indexed = {str(row.id): row for row in result.ranked}
+                    ranks = (
+                        (dimension, indexed.get(id_))
+                        for id_, dimension in top_dimensions.items()
+                        if id_ in indexed or result.ranking_complete
+                    )
+                for dimension, row in ranks:
                     rows.extend(
                         (
                             WeeklyObservation(
                                 "retail_online",
                                 "revenue",
-                                row.revenue,
+                                row.revenue if row else 0,
                                 source,
                                 dimension,
                             ),
                             WeeklyObservation(
-                                "retail_online", "units", row.units, source, dimension
+                                "retail_online",
+                                "units",
+                                row.units if row else 0,
+                                source,
+                                dimension,
                             ),
                         )
                     )
@@ -874,11 +871,8 @@ class HybridWeekService:
             metrics = {
                 "cost_covered_rows": result.direct_cost,
                 "cost_revenue_coverage": result.coverage,
-                "gross_margin_covered_rows": rounded(
-                    result.audit.known_revenue - result.direct_cost
-                )
-                if result.coverage is not None and result.coverage > 0
-                else None,
+                "gross_margin_covered_rows": result.covered_margin,
+                "margin_percent_covered_rows": result.covered_margin_percent,
                 "cost": result.net_cost,
                 "gross_margin": result.gross_margin,
                 "margin_percent": result.margin_percent,

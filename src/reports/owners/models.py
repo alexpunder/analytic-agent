@@ -570,10 +570,11 @@ class MarketplacesPayload(ChannelEconomicsPayload):
 
     @model_validator(mode="after")
     def channels(self):
-        if any(r.channel not in MARKETPLACE_CHANNELS for r in self.rows):
+        archive_channels = MARKETPLACE_CHANNELS | {ChannelId.LAMODA}
+        if any(r.channel not in archive_channels for r in self.rows):
             raise ValueError("Ожидается канал маркетплейса")
         if any(
-            s.current.channel not in MARKETPLACE_CHANNELS
+            s.current.channel not in archive_channels
             or not s.current.definition_id.startswith("expense_")
             for s in self.expense_series
         ):

@@ -242,13 +242,11 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         for section in reports[0].sections
         if section.id == SectionId.MARKETPLACES
     )
+    assert {row.channel for row in market.rows} == {"wb", "ozon", "yandex"}
     for row in market.rows:
         by_metric = {
             series.current.definition_id: series.current.value for series in row.series
         }
-        if row.channel == "lamoda":
-            assert by_metric["revenue"] is None
-            continue
         assert by_metric["revenue"] == Decimal("62.45")
         assert by_metric["average_price"] == Decimal("12.49")
         assert by_metric["rask_cost"] == Decimal("18")

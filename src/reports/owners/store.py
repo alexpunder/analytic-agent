@@ -15,6 +15,7 @@ from uuid import uuid4
 import aiosqlite
 from pydantic import AwareDatetime
 
+from src.reports.owners.archive_view import active_report_view
 from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import OwnerReport, ReportContext, ReportRunRef
 from src.reports.owners.scenarios import OwnerReportInvocation
@@ -519,4 +520,4 @@ class OwnerReportStore:
         report = json.loads(rows[0]["report"])
         report["context"] = json.loads(rows[0]["context"])
         report["sections"] = [json.loads(row["payload"]) for row in rows]
-        return OwnerReport.model_validate(report)
+        return active_report_view(OwnerReport.model_validate(report))
