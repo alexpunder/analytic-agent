@@ -89,6 +89,7 @@ from src.reports.owners.policies import ReportPolicy
 from src.reports.owners.rask_source import rask_bindings, read_rask_sources
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
 from src.reports.owners.workbooks import (
+    COST_PILOT_VERSION,
     COST_VERSION,
     LABOR_RATE_VERSION,
     MONTH_REFERENCE_RATES,
@@ -466,7 +467,7 @@ class HybridWeekService:
                 "onec-lamoda-month",
                 context.periods.current,
                 note=(
-                    "Реализация Ламоды за календарный месяц берётся из проведённого отчёта комиссионера 1С. За выбранный интервал сверенного отчёта нет.",
+                    f"Ламода · за {context.periods.current.start:%d.%m.%Y}–{context.periods.current.end:%d.%m.%Y} нет данных из проведённого отчёта комиссионера 1С.",
                 ),
             )
             return await read_rask_sources(context, rask_inputs, "workbook"), (
@@ -811,9 +812,16 @@ class HybridWeekService:
                 else "Локальная карта SKU и карточек имеет неверный формат"
             )
             return [self._source(context, key, period, note=(note[:500],))], [], ()
+        extended = period.end > profile.valid_through
         notes = [
-            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through}). Суммы площадок за ноябрь не используются в недельном расчёте."
+            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through})."
         ]
+        if extended:
+            start = max(period.start, profile.valid_through + timedelta(days=1))
+            notes.insert(
+                0,
+                f"Пилотная оценка за {start:%d.%m.%Y}–{period.end:%d.%m.%Y} по ценам калькулятора, действовавшим до {profile.valid_through:%d.%m.%Y}.",
+            )
         notes.extend(
             f"{channel}: {COST_LIMITATIONS[result.reason]}; неоценённых SKU: {result.missing_count}."
             for channel, result in values.items()
@@ -823,8 +831,10 @@ class HybridWeekService:
             context,
             key,
             period,
-            snapshot_id=context.bindings[-1].scope_id,
-            version=COST_VERSION,
+            snapshot_id=next(
+                binding.scope_id for binding in context.bindings if binding.key == key
+            ),
+            version=COST_PILOT_VERSION if extended else COST_VERSION,
             note=tuple(notes),
         )
         product_ref = products[0][0]

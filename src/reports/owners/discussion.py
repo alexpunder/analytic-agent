@@ -34,6 +34,7 @@ from src.reports.owners.models import (
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
 from src.reports.owners.rask_source import rask_source_label
 from src.reports.owners.summary import OwnerReportView, ReportFactView
+from src.reports.owners.workbooks import COST_PILOT_VERSION
 from src.reports.report_forecast import report_forecasts
 from src.tools.registry import ToolRegistry
 
@@ -118,6 +119,11 @@ def _demo_facts(
                 text += f". {missing_reason(point)}."
             elif point.definition_id == "physical_stock" and selected.payload.stock_at:
                 text += f" на {selected.payload.stock_at:%d.%m.%Y} 00:00 МСК"
+            elif any(
+                sources[ref].methodology_version == COST_PILOT_VERSION
+                for ref in point.source_refs
+            ):
+                text = "Пилотная оценка по прежним ценам · " + text
             if isinstance(selected.payload, SummaryPayload):
                 summary = selected.payload
                 if point.definition_id == "covered_revenue" and summary.total_channels:

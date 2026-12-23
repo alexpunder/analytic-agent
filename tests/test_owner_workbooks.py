@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from uuid import UUID
@@ -170,6 +170,28 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     assert result[ChannelId.GOLDEN_APPLE].net_cost == Decimal(78)
     assert result[ChannelId.GOLDEN_APPLE].gross_margin == Decimal(132)
     assert result[ChannelId.RETAIL].net_cost == Decimal(-72)
+    following = WeekPeriod(
+        start=WEEK.start + timedelta(days=7), end=WEEK.end + timedelta(days=7)
+    )
+    with pytest.raises(ValueError, match="не покрывает весь период"):
+        calculate_costs(sales, {}, book, profile, following)
+    pilot = CostProfile.model_validate(
+        profile.model_dump() | {"pilot_through": following.end}
+    )
+    continued = calculate_costs(
+        sales,
+        {ChannelId.GOLDEN_APPLE: Decimal(210), ChannelId.RETAIL: Decimal(-200)},
+        book,
+        pilot,
+        following,
+    )
+    assert continued == result
+    assert pilot.valid_through == WEEK.end
+    beyond = WeekPeriod(
+        start=following.start + timedelta(days=7), end=following.end + timedelta(days=7)
+    )
+    with pytest.raises(ValueError, match="не покрывает весь период"):
+        calculate_costs(sales, {}, book, pilot, beyond)
     changed = (sales[0].model_copy(update={"label": "Другой товар"}), sales[1])
     partial = calculate_costs(
         changed, {ChannelId.GOLDEN_APPLE: Decimal(210)}, book, profile, WEEK

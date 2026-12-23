@@ -39,7 +39,8 @@ def calculate_costs(
     period: ReportPeriod,
 ) -> dict[ChannelId, CostResult]:
     """Оценить затраты по SKU и сверить базу выручки с текущим снимком УНФ."""
-    if not profile.valid_from <= period.start <= period.end <= profile.valid_through:
+    through = profile.pilot_through or profile.valid_through
+    if not profile.valid_from <= period.start <= period.end <= through:
         raise ValueError("Профиль калькулятора не покрывает весь период отчёта")
     by_id = {(link.channel, link.item): link for link in profile.links}
     if len(by_id) != len(profile.links) or any(

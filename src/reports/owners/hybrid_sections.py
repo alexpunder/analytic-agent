@@ -42,6 +42,7 @@ from src.reports.owners.models import (
     SummaryPayload,
     WeekPeriod,
 )
+from src.reports.owners.workbooks import COST_PILOT_VERSION
 
 HYBRID_VERSION = "owners-weekly-sources-v8"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
@@ -306,6 +307,21 @@ def build_hybrid_report(
             )
 
     cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
+    pilot_cost_notes = tuple(
+        source.limitations[0]
+        for source in sources
+        if source.binding_key == "owner-calculator"
+        and source.methodology_version == COST_PILOT_VERSION
+        and source.limitations
+    )
+    lamoda_notes = tuple(
+        note
+        for source in sources
+        if source.binding_key == "onec-lamoda-month"
+        and source.period == current_period
+        and source.data_status == "unavailable"
+        for note in source.limitations
+    )
     rask_channels = {
         binding.domain
         for binding in context.bindings
@@ -333,12 +349,12 @@ def build_hybrid_report(
             if channel in scope
         )
 
-    def section(id_: SectionId, payload: SectionPayload, limit: str) -> SectionResult:
+    def section(id_: SectionId, payload: SectionPayload, *limits: str) -> SectionResult:
         block = SectionResult(
             id=id_,
             title=SECTION_TITLES[id_],
             payload=payload,
-            limitations=(limit,),
+            limitations=limits,
         )
         metrics = tuple(
             item
@@ -426,6 +442,7 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
+            *pilot_cost_notes,
         ),
         section(
             SectionId.RETAIL,
@@ -470,6 +487,7 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
+            *lamoda_notes,
         ),
         section(
             SectionId.COMMERCIAL_CHANNELS,
