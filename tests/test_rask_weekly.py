@@ -3,6 +3,8 @@
 import json
 from datetime import date, datetime
 from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
 
 import httpx
 import pytest
@@ -32,6 +34,7 @@ from src.reports.owners.models import (
     MonthPeriod,
     OwnerReportRequest,
 )
+from src.reports.owners.smtp import SmtpSettings, deliver_working_report
 from src.storage.sqlite import SQLiteDatabase
 
 START = date(2026, 11, 30)
@@ -260,6 +263,86 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         for item in summary.series
         if item.current.definition_id == "covered_revenue"
     ) == Decimal("124.90")
+
+
+@pytest.mark.anyio
+async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
+    manifest, tmp_path, monkeypatch
+):
+    archive = hybrid_archive(tmp_path / "smtp.sqlite3", "fixture")
+    service = HybridWeekService(
+        archive,
+        ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
+        onec=ODataSettings(_env_file=None, enabled=False),
+        wb=WBSettings(_env_file=None),
+        marketplace=MarketplaceSettings(
+            _env_file=None, rask_mode="workbook", rask_manifest_path=manifest
+        ),
+    )
+    run = await service.create(OwnerReportRequest(week_start=START))
+    assert run.status == "ready", run.error
+    settings = SmtpSettings(
+        _env_file=None,
+        hostname="smtp.example.test",
+        login="fixture-login",
+        api_key="fixture-key",
+        sender="reports@example.test",
+        report_base_url="https://reports.example.test/app",
+    )
+    recipient = "owner@example.test"
+    attempts = []
+    senders = []
+
+    class Smtp:
+        def __init__(self, hostname, port, *, context, timeout):
+            assert hostname == settings.hostname and port == settings.port
+            assert context.check_hostname
+
+        def login(self, login, key):
+            assert (login, key) == ("fixture-login", "fixture-key")
+
+        def mail(self, sender):
+            senders.append(sender)
+            return 250, b""
+
+        def rcpt(self, address):
+            assert address == recipient
+            return 250, b""
+
+        def data(self, message):
+            attempts.append(message)
+            return (501 if len(attempts) == 1 else 250), b""
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("src.reports.owners.smtp.smtplib.SMTP_SSL", Smtp)
+    rejected = await deliver_working_report(archive, run.id, settings, recipient)
+    assert (rejected.status, rejected.stage, rejected.code) == ("rejected", "data", 501)
+    assert (
+        await deliver_working_report(archive, run.id, settings, recipient)
+    ).status == "rejected"
+    with pytest.raises(ValueError, match="с другими адресами"):
+        await deliver_working_report(
+            archive, run.id, settings, "other@example.test", retry_rejected=True
+        )
+    corrected = settings.model_copy(update={"sender": "reports@verified.example.test"})
+    sent = await deliver_working_report(
+        archive, run.id, corrected, recipient, retry_rejected=True
+    )
+    assert (sent.status, sent.stage, sent.code) == ("sent", "data", 250)
+    assert (
+        await deliver_working_report(
+            archive, run.id, corrected, recipient, retry_rejected=True
+        )
+    ).status == "sent"
+    assert len(attempts) == 2 and senders == [settings.sender, corrected.sender]
+    message = BytesParser(policy=policy.default).parsebytes(attempts[1])
+    assert message["Message-ID"] == f"<{run.id}@verified.example.test>"
+    assert "Демо" not in message["Subject"]
+    html = message.get_body(("html",)).get_content()
+    assert html.count("<section>") == 7
+    assert f"https://reports.example.test/app?owner_report={run.id}" in html
 
 
 @pytest.mark.anyio

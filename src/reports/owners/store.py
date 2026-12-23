@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -262,12 +263,18 @@ class OwnerReportStore:
         )
 
     async def claim_mail(
-        self, run_id: str, message: bytes | None = None
+        self,
+        run_id: str,
+        message: bytes | None = None,
+        *,
+        check_existing: Callable[[bytes, MailStatus], None] | None = None,
+        retry_rejected: bool = False,
     ) -> tuple[MailStatus, bytes | None] | None:
         """Зарезервировать доставку своего готового снимка и вернуть сохранённое MIME.
 
         None означает, что для первой попытки требуется подготовить письмо.
         При активной или завершённой доставке возвращается только статус.
+        check_existing может отклонить попытку с изменёнными реквизитами.
         """
         async with self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")
@@ -283,13 +290,18 @@ class OwnerReportStore:
             now = datetime.now(UTC).isoformat()
             if row:
                 status = row["status"]
-                if status != "retry":
+                if check_existing is not None:
+                    check_existing(row["message"], status)
+                if status == "retry":
+                    message = row["message"]
+                elif not (retry_rejected and status == "rejected"):
                     return status, None
-                message = row["message"]
+                if message is None:
+                    return None
                 await db.execute(
-                    """UPDATE owners_report_mail SET status='sending', updated_at=?
+                    """UPDATE owners_report_mail SET message=?, status='sending', updated_at=?
                        WHERE run_id=?""",
-                    (now, run_id),
+                    (message, now, run_id),
                 )
             elif message is None:
                 return None

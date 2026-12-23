@@ -1,4 +1,4 @@
-"""Локальная доставка сохранённого mock-отчёта в Mailpit."""
+"""Подготовка письма отчёта и доставка демонстрационных снимков в Mailpit."""
 
 import asyncio
 import smtplib
@@ -24,44 +24,64 @@ SENDER = "reports@analytic-agent.test"
 RECIPIENT = "owner@analytic-agent.test"
 
 
-def _report_url(report_id: str) -> str:
-    return f"http://127.0.0.1:8501/?{urlencode({REPORT_QUERY_KEY: report_id})}"
+def _report_url(report_id: str, base_url: str = "http://127.0.0.1:8501/") -> str:
+    return f"{base_url}?{urlencode({REPORT_QUERY_KEY: report_id})}"
 
 
-def _header(subject: str, message_id: str) -> EmailMessage:
+def _header(
+    subject: str,
+    message_id: str,
+    sender: str = SENDER,
+    recipient: str = RECIPIENT,
+) -> EmailMessage:
     msg = EmailMessage(policy=policy.SMTP)
-    msg["From"] = SENDER
-    msg["To"] = RECIPIENT
+    msg["From"] = sender
+    msg["To"] = recipient
     msg["Subject"] = subject
     msg["Date"] = format_datetime(datetime.now(UTC))
-    msg["Message-ID"] = f"<{message_id}@analytic-agent.test>"
+    msg["Message-ID"] = f"<{message_id}@{sender.rsplit('@', 1)[1]}>"
     return msg
 
 
-def _message(report: OwnerReport) -> bytes:
+def report_message(
+    report: OwnerReport,
+    *,
+    sender: str = SENDER,
+    recipient: str = RECIPIENT,
+    base_url: str = "http://127.0.0.1:8501/",
+) -> bytes:
+    """Сформировать самодостаточное письмо и ссылку на его снимок."""
     period = report.context.periods.current
-    report_url = _report_url(report.id)
+    report_url = _report_url(report.id, base_url)
     revenue = next(
         (
             series.current
             for section in report.sections
             if section.id == SectionId.SUMMARY
             for series in section.metric_series()
-            if series.current.definition_id == "revenue"
+            if series.current.definition_id in {"revenue", "covered_revenue"}
             and series.current.dimension is None
         ),
         None,
     )
-    msg = _header(f"[Демо] Отчёт руководителя за {period_label(period)}", report.id)
+    demo = report.context.mode == "mock"
+    subject = f"Отчёт руководителя за {period_label(period)}"
+    msg = _header(
+        f"[Демо] {subject}" if demo else subject, report.id, sender, recipient
+    )
+    notice = DEMO_NOTICE if demo else "Сохранённый рабочий отчёт."
     msg.set_content(
-        f"{DEMO_NOTICE}\n"
+        f"{notice}\n"
         f"{DATA_STATES[report.data_status]}.\n"
         f"Выручка выбранных каналов — {metric_value(revenue)}.\n"
         f"Версия {report.revision}.\n"
         f"ID снимка {report.id}.\n"
-        f"Открыть отчёт и задать вопрос в приложении — {report_url}\n"
+        f"Открыть отчёт и задать вопрос в приложении — {report_url}\n",
+        cte="quoted-printable",
     )
-    msg.add_alternative(render_report_html(report, report_url), subtype="html")
+    msg.add_alternative(
+        render_report_html(report, report_url), subtype="html", cte="quoted-printable"
+    )
     return msg.as_bytes()
 
 
@@ -100,7 +120,7 @@ async def deliver_demo_report(store: OwnerReportStore, report_id: str) -> MailSt
         report = await store.get(report_id)
         if report is None or report.context.mode != "mock" or report.status != "ready":
             raise ValueError("Mailpit принимает только готовый демонстрационный отчёт")
-        claim = await store.claim_mail(report_id, _message(report))
+        claim = await store.claim_mail(report_id, report_message(report))
     if claim is None:
         raise RuntimeError("Письмо не удалось сохранить перед отправкой")
     status, message = claim
