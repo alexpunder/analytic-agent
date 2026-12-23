@@ -7,7 +7,7 @@ import threading
 import time
 from calendar import monthrange
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Self
 
 import httpx
@@ -92,6 +92,17 @@ def slices(start, end):
 def decode_record(row, fields):
     # Некоторые int64 в API сериализованы строкой.
     raw = dict(row)
+    for k, key in fields.items():
+        value = raw.get(key)
+        if (
+            isinstance(value, Decimal)
+            and value.as_tuple().exponent < -8
+            and not (k.endswith("_units") or k == "stock")
+        ):
+            try:
+                raw[key] = value.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+            except ArithmeticError:
+                raise RaskError("Недопустимая точность суммы РАСК") from None
     for field in (
         "realized_units",
         "sold_units",
@@ -100,7 +111,12 @@ def decode_record(row, fields):
         "stock",
     ):
         key = fields.get(field)
-        if key and isinstance(raw.get(key), str) and re.fullmatch("-?[0-9]+", raw[key]):
+        if (
+            fields is not GENERAL_FIELDS
+            and key
+            and isinstance(raw.get(key), str)
+            and re.fullmatch("-?[0-9]+", raw[key])
+        ):
             raw[key] = int(raw[key])
     try:
         values = _decode(raw, fields)

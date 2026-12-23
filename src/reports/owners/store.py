@@ -190,7 +190,7 @@ class OwnerReportStore:
                 "CREATE TABLE IF NOT EXISTS owner_product_rows(scope TEXT,report_id TEXT,payload BLOB,PRIMARY KEY(scope,report_id))"
             )
             await db.execute(
-                "INSERT INTO owner_product_rows VALUES(?,?,?)",
+                "INSERT OR REPLACE INTO owner_product_rows VALUES(?,?,?)",
                 (
                     self.scope,
                     report_id,

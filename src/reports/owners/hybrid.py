@@ -485,6 +485,7 @@ class HybridWeekService:
                 inventory,
             )
             cost_audit = ()
+            costs = {}
             production_rows = list(production[1])
             comparison_parts = []
             top_dimensions = {
@@ -523,7 +524,7 @@ class HybridWeekService:
             if self.workbooks is not None:
                 labor = self._labor(context, production_rows)
                 costing = self._costing(
-                    context, products, retail[1] + shipments[1], period
+                    context, products, retail[1] + shipments[1], period, costs=costs
                 )
                 parts = (*parts, labor, costing[:2])
                 cost_audit = costing[2]
@@ -548,7 +549,13 @@ class HybridWeekService:
                     )
                     series[label] = series.get(label, Decimal(0)) + v
             report = report.model_copy(update={"revenue_trend": trend})
-            await self.store.save_products(report.id, products[2])
+            await self.store.save_products(
+                report.id,
+                tuple(
+                    s.model_copy(update={"cost": costs.get((s.channel, s.item))})
+                    for s in products[2]
+                ),
+            )
             await self.store.finish(claim.run, report)
         except asyncio.CancelledError:
             await self.store.fail(claim.run, "cancelled")
@@ -899,7 +906,7 @@ class HybridWeekService:
                         )
         return results, rows
 
-    def _costing(self, context, products, observed, period):
+    def _costing(self, context, products, observed, period, *, costs=None):
         key = "owner-calculator"
         file = self.workbooks.calculator
         profile_file = self.workbooks.sku_profile
@@ -922,6 +929,7 @@ class HybridWeekService:
                 book,
                 profile,
                 period,
+                costs=costs,
             )
             if not values:
                 raise ValueError("Нет товарных строк 1С для оценки себестоимости")

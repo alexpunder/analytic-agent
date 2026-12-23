@@ -802,6 +802,9 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
         st.button(
             "Задать вопрос об отчёте", on_click=discuss_owner_report, args=(report_id,)
         )
+        from src.ui.assortment import open_catalog
+
+        st.button("Открыть товары", on_click=open_catalog, args=(report_id,))
         if not isinstance(report.context.periods.current, MonthPeriod):
             st.button(
                 "Открыть прогноз спроса",

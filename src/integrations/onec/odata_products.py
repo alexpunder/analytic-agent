@@ -10,6 +10,8 @@ from uuid import UUID
 from pydantic import Field, ValidationError
 
 from src.integrations.onec.odata import (
+    BARCODE_FIELDS,
+    BARCODE_RESOURCE,
     DEMAND_UNIT_FIELDS,
     DEMAND_UNIT_RESOURCE,
     ITEM_RESOURCE,
@@ -50,6 +52,7 @@ class _Line(_StockLine):
 
 
 class _Item(Contract):
+    article: str | None = Field(default=None, validation_alias="Артикул")
     id: UUID = Field(validation_alias="Ref_Key")
     label: str = Field(validation_alias="Description")
     parent: UUID = Field(validation_alias="Parent_Key")
@@ -70,6 +73,8 @@ class CostSale(Contract):
     label: str
     kind: str
     group: str = ""
+    article: str = ""
+    cost: Exact | None = None
     returned: Exact | None = None
     daily: dict[date, Exact] = Field(default_factory=dict)
     daily_units: dict[date, Exact] = Field(default_factory=dict)
@@ -324,6 +329,7 @@ async def read_weekly_products(
                 channel=channel,
                 item=id_,
                 label=items[id_].label,
+                article=items[id_].article or "",
                 group=next((x.label for x in _ancestors(items[id_], items)), ""),
                 daily=dict(daily[channel, id_]),
                 daily_units=dict(daily_units[channel, id_]),
@@ -364,3 +370,29 @@ async def read_weekly_products(
             ranked=ranked,
             ranking_complete=ranking_complete,
         )
+
+
+async def barcode_matches(settings, barcode):
+    """Только точный штрихкод. Список упаковок не подтверждает единицу товара."""
+    if (
+        not settings.enabled
+        or not barcode.isascii()
+        or not barcode.isdigit()
+        or not 8 <= len(barcode) <= 14
+    ):
+        raise ODataIssue("invalid_barcode")
+    base = settings.endpoint()
+    async with open_odata_client(settings, base, weekly=True, products=True) as client:
+        rows = await _counted_rows(
+            client,
+            base,
+            BARCODE_RESOURCE,
+            BARCODE_FIELDS,
+            f"DeletionMark eq false and ЗначениеШтрихкода eq '{barcode}'",
+            30,
+        )
+    return [
+        (str(UUID(r["Номенклатура_Key"])), UUID(r["Характеристика_Key"]))
+        for r in rows
+        if r.get("ЗначениеШтрихкода") == barcode and r.get("DeletionMark") is False
+    ]

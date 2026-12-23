@@ -18,6 +18,8 @@ from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.reports.chat_charts import collect_chat_charts
 from src.reports.report_forecast import QUERY_KEY as REPORT_FORECAST_QUERY
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
+from src.ui.assortment import PAGE as PRODUCT_PAGE
+from src.ui.assortment import render_catalog
 from src.ui.chat_charts import render_chat_charts
 from src.ui.demand_forecast import PAGE as FORECAST_PAGE
 from src.ui.demand_forecast import render_demand_forecast
@@ -74,6 +76,7 @@ def main() -> None:
         [
             "Чат",
             OWNER_PAGE,
+            PRODUCT_PAGE,
             "Отчёты WB",
             "Отчёты 1С",
             FORECAST_PAGE,
@@ -95,6 +98,9 @@ def main() -> None:
         return
     if OWNER_QUERY_KEY in st.query_params:
         del st.query_params[OWNER_QUERY_KEY]
+    if page == PRODUCT_PAGE:
+        render_catalog(runtime.settings)
+        return
     if page == "Отчёты 1С":
         render_onec_reports(runtime.memory)
         return

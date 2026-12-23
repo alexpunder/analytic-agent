@@ -25,7 +25,7 @@ def chunks(period):
 async def cached(path: Path, scope, period, model, loader, *, refresh=False):
     """Ключ включает владельца, публикацию, профиль, версию схемы и обе даты."""
     key = hashlib.sha256(
-        f"v1/{scope}/{model.__name__}/{period.start}/{period.end}".encode()
+        f"v2/{scope}/{model.__name__}/{period.start}/{period.end}".encode()
     ).hexdigest()
     async with aiosqlite.connect(path, timeout=10) as db:
         await db.execute("""CREATE TABLE IF NOT EXISTS owner_month_cache(

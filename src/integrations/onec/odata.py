@@ -85,8 +85,16 @@ LINE_FIELDS = (
     "СтруктурнаяЕдиница_Key",
 )
 PRODUCT_LINE_FIELDS = (*LINE_FIELDS, "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type")
+BARCODE_RESOURCE = "Catalog_ШтрихкодыУпаковокТоваров"
+BARCODE_FIELDS = (
+    "ЗначениеШтрихкода",
+    "Номенклатура_Key",
+    "Характеристика_Key",
+    "DeletionMark",
+)
 PRODUCT_CATALOG_FIELDS = (
     "Ref_Key",
+    "Артикул",
     "Description",
     "Parent_Key",
     "ТипНоменклатуры",
@@ -283,6 +291,7 @@ async def require_read_only(
         )
         projections[SHIPMENT_RESOURCE + "_Запасы"] = PRODUCT_LINE_FIELDS
         projections[ITEM_RESOURCE] = PRODUCT_CATALOG_FIELDS
+        projections[BARCODE_RESOURCE] = BARCODE_FIELDS
         projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
     fields = (
         ("Code",)

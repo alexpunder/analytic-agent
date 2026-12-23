@@ -39,6 +39,8 @@ def calculate_costs(
     book: CostBook,
     profile: CostProfile,
     period: ReportPeriod,
+    *,
+    costs: dict | None = None,
 ) -> dict[ChannelId, CostResult]:
     """Оценить затраты по SKU и сверить базу выручки с текущим снимком УНФ."""
     through = profile.pilot_through or profile.valid_through
@@ -125,6 +127,8 @@ def calculate_costs(
                     if row.revenue or row.units:
                         missing.append(row)
                     continue
+                if costs is not None:
+                    costs[channel, row.item] = rounded(amount)
                 direct += amount
                 basis += row.revenue
                 covered += max(ZERO, row.revenue)

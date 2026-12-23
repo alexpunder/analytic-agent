@@ -132,6 +132,10 @@ def render_print_html(report: OwnerReport) -> str:
 
 def render_report_weasyprint(report: OwnerReport, executable: Path | None) -> bytes:
     """Отрисовать локальные HTML и SVG автономным конвертером."""
+    return render_html_pdf(render_print_html(report), executable)
+
+
+def render_html_pdf(html: str, executable: Path | None) -> bytes:
     if executable is None or not executable.is_file():
         raise ValueError("Исполняемый файл WeasyPrint не найден.")
     environment = os.environ.copy()
@@ -139,7 +143,7 @@ def render_report_weasyprint(report: OwnerReport, executable: Path | None) -> by
     try:
         process = subprocess.run(
             [str(executable), "--allowed-protocols", "data", "-", "-"],
-            input=render_print_html(report).encode("utf-8"),
+            input=html.encode("utf-8"),
             capture_output=True,
             env=environment,
             timeout=90,
