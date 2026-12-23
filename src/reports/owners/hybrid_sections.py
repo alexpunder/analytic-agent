@@ -14,6 +14,7 @@ from src.reports.owners.constants import (
     METRIC_SPECS,
     MONETARY_UNITS,
     PRODUCTION_METRICS,
+    RASK_METRICS,
     RETAIL_METRICS,
     SECTION_TITLES,
     ChannelId,
@@ -133,7 +134,7 @@ def build_hybrid_report(
             and row.source.period.start == current_period.start
         ):
             stores[dim] = row.dimension
-        if row.metric.startswith("expense_"):
+        if row.metric.startswith("expense_") and row.source.period == current_period:
             expenses.append(row)
         if (
             row.dimension
@@ -280,6 +281,11 @@ def build_hybrid_report(
             )
 
     cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
+    rask_channels = {
+        binding.domain
+        for binding in context.bindings
+        if binding.key.startswith("rask-")
+    }
 
     def channels(section, scope, metrics):
         return tuple(
@@ -290,7 +296,12 @@ def build_hybrid_report(
                     if channel in cost_reasons
                     and key in {"cost", "gross_margin", "margin_percent"}
                     else series(section, key, channel)
-                    for key in metrics
+                    for key in (
+                        (*metrics, *RASK_METRICS)
+                        if section == SectionId.MARKETPLACES
+                        and channel in rask_channels
+                        else metrics
+                    )
                 ),
             )
             for channel in ChannelId

@@ -31,6 +31,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
+from src.reports.owners.rask_source import rask_source_label
 from src.reports.owners.summary import OwnerReportView, ReportFactView
 from src.reports.report_forecast import report_forecasts
 from src.tools.registry import ToolRegistry
@@ -97,11 +98,21 @@ def _demo_facts(
             if label:
                 text = f"{label[:100]} · {text}"
             if report.context.mode == "hybrid" and point.value is not None:
-                text = (
-                    "Тестовые данные · "
-                    if "mock" in point_modes
-                    else "Рабочий источник · "
-                ) + text
+                rask_labels = tuple(
+                    dict.fromkeys(
+                        caption
+                        for ref in point.source_refs
+                        if (caption := rask_source_label(sources[ref]))
+                    )
+                )
+                if rask_labels and point.channel is not None:
+                    text = " / ".join(rask_labels) + " · " + text
+                else:
+                    text = (
+                        "Тестовые данные · "
+                        if "mock" in point_modes
+                        else "Рабочий источник · "
+                    ) + text
             if point.value is None:
                 text += f". {missing_reason(point)}."
             elif point.definition_id == "physical_stock" and selected.payload.stock_at:

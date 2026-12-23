@@ -47,6 +47,13 @@ MARKETPLACE_METRICS = (
     "realization_to_orders",
     "average_price",
 )
+RASK_METRICS = (
+    "rask_cost",
+    "rask_gross_margin",
+    "rask_margin_percent",
+    "rask_operating_profit",
+    "rask_marketplace_stock",
+)
 PRODUCTION_METRICS = (
     "output_units",
     "hours",
@@ -204,6 +211,16 @@ METRIC_SPECS = MappingProxyType(
         "expense_remuneration_adjustment": ("Корректировка вознаграждения", Unit.MONEY),
         "expense_sales_commission": ("Комиссия площадки", Unit.MONEY),
         "expense_acquiring": ("Эквайринг", Unit.MONEY),
+        "expense_rask_advertising": ("Реклама по данным Раска", Unit.MONEY),
+        "expense_rask_tax": ("Налог по данным Раска", Unit.MONEY),
+        "rask_cost": ("Себестоимость по данным Раска", Unit.MONEY),
+        "rask_gross_margin": ("Валовая маржа по базе Раска", Unit.MONEY),
+        "rask_margin_percent": ("Маржинальность по базе Раска", Unit.PERCENT),
+        "rask_operating_profit": ("Операционная прибыль по данным Раска", Unit.MONEY),
+        "rask_marketplace_stock": (
+            "Остаток на складах площадки по данным Раска",
+            Unit.ITEM,
+        ),
     }
 )
 

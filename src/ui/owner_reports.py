@@ -38,6 +38,7 @@ from src.reports.owners.presentation import (
     limitation_label,
     missing_reason,
 )
+from src.reports.owners.rask_source import rask_source_label
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
 from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.reports.wb import ChartPoint, ReportChart
@@ -80,7 +81,8 @@ def _table(
                 {
                     "Данные": ", ".join(
                         dict.fromkeys(
-                            ORIGINS[sources[id_].origin]
+                            rask_source_label(sources[id_])
+                            or ORIGINS[sources[id_].origin]
                             for id_ in row.current.source_refs
                         )
                     )
@@ -389,7 +391,8 @@ def render_owner_snapshot(report: OwnerReport) -> None:
                 ]
                 if current:
                     captions = (
-                        f"{source.binding_key} · {ORIGINS[source.origin]}"
+                        rask_source_label(source)
+                        or f"{source.binding_key} · {ORIGINS[source.origin]}"
                         for source in current
                     )
                     st.caption(" · ".join(captions))
@@ -666,7 +669,7 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
         start = st.date_input(
             "Начало закрытой недели", value=ODataSettings().pilot_week_start or latest
         )
-        yoy = st.checkbox("Загрузить годовое сравнение WB", value=False)
+        yoy = st.checkbox("Включить годовое сравнение", value=False)
         create = st.form_submit_button("Собрать недельный отчёт")
     if create:
         try:

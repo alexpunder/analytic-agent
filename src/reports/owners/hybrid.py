@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from src.analytics.wb_weekly import MetricValue, WeekSummary
+from src.core.config import PROJECT_ROOT
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.marketplaces.mock import OzonAnalyticsMock, YandexReportsMock
 from src.integrations.marketplaces.models import NativeAnalytics, Window
@@ -27,6 +28,8 @@ from src.integrations.marketplaces.ozon_realization import (
     OZON_REALIZATION_VERSION,
     collect_ozon_realization,
 )
+from src.integrations.marketplaces.rask_data import RaskError
+from src.integrations.marketplaces.rask_xlsm import RaskInput, load_rask_inputs
 from src.integrations.marketplaces.yandex_realization import (
     YANDEX_FINANCIAL_VERSION,
     collect_yandex_realization,
@@ -76,6 +79,7 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 from src.reports.owners.policies import ReportPolicy
+from src.reports.owners.rask_source import rask_bindings, read_rask_sources
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
 from src.reports.owners.workbooks import (
     COST_VERSION,
@@ -126,6 +130,7 @@ class HybridWeekService:
         profile_id: str | None,
         production_id: str | None = None,
         inventory_id: str | None = None,
+        rask_inputs: tuple[RaskInput, ...] = (),
     ) -> ReportContext:
         try:
             retail_scope = odata_report_scope_key(self.onec)
@@ -272,13 +277,8 @@ class HybridWeekService:
                     mode="live",
                 ),
             )
-        return ReportContext(
-            owner_id=self.retail.owner_id,
-            request=request,
-            periods=periods,
-            mode="hybrid",
-            methodology_version=HYBRID_VERSION,
-            bindings=bindings
+        bindings = (
+            bindings
             + commercial
             + financial
             + (
@@ -298,7 +298,19 @@ class HybridWeekService:
                     mode="live",
                 ),
             )
-            + workbooks,
+            + workbooks
+        )
+        selected = {item.marketplace for item in rask_inputs}
+        return ReportContext(
+            owner_id=self.retail.owner_id,
+            request=request,
+            periods=periods,
+            mode="hybrid",
+            methodology_version=HYBRID_VERSION,
+            bindings=tuple(
+                binding for binding in bindings if binding.domain not in selected
+            )
+            + rask_bindings(rask_inputs, market.rask_mode),
             timeout_seconds=500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
@@ -352,7 +364,15 @@ class HybridWeekService:
             if inventory_profile
             else None
         )
-        context = self._context(request, profile_id, production_id, inventory_id)
+        rask_inputs = ()
+        if self.marketplace.rask_mode != "disabled":
+            path = self.marketplace.rask_manifest_path
+            if path is None:
+                raise RaskError("Для режима Раска укажите RASK_MANIFEST_PATH")
+            rask_inputs = await asyncio.to_thread(load_rask_inputs, PROJECT_ROOT / path)
+        context = self._context(
+            request, profile_id, production_id, inventory_id, rask_inputs
+        )
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
@@ -366,32 +386,23 @@ class HybridWeekService:
             # не отменяет готовые данные остальных.
             (
                 retail,
-                wb,
-                ozon,
-                yandex,
+                marketplaces,
                 shipments,
-                ozon_finance,
                 production,
                 products,
                 inventory,
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
-                self._wb(context),
-                self._market(context, ChannelId.OZON),
-                self._yandex_sources(context),
+                self._marketplaces(context, rask_inputs),
                 self._shipments(context, profile, profile_issue),
-                self._ozon_finance_sources(context),
                 self._production(context, production_profile, production_issue),
                 self._products(context, profile),
                 self._inventory(context, inventory_profile),
             )
             parts = (
                 retail,
-                wb,
-                ozon,
-                yandex,
+                *marketplaces,
                 shipments,
-                ozon_finance,
                 production,
                 products[:2],
                 inventory,
@@ -422,6 +433,22 @@ class HybridWeekService:
         if status is None:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
+
+    async def _marketplaces(self, context, rask_inputs):
+        selected = {item.marketplace for item in rask_inputs}
+        tasks = [read_rask_sources(context, rask_inputs, self.marketplace.rask_mode)]
+        if ChannelId.WB not in selected:
+            tasks.append(self._wb(context))
+        if ChannelId.OZON not in selected:
+            tasks.extend(
+                (
+                    self._market(context, ChannelId.OZON),
+                    self._ozon_finance_sources(context),
+                )
+            )
+        if ChannelId.YANDEX not in selected:
+            tasks.append(self._yandex_sources(context))
+        return await asyncio.gather(*tasks)
 
     async def _inventory(self, context, profile):
         period, key = context.periods.current, "onec-inventory"
