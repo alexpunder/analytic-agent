@@ -20,7 +20,9 @@ from src.integrations.onec.odata import (
     ITEM_RESOURCE,
     ODataIssue,
     ODataSettings,
+    document_state,
     open_odata_client,
+    report_intervals,
 )
 from src.integrations.onec.odata_week import _counted_rows
 from src.reports.owners.base import Contract, Exact
@@ -219,11 +221,14 @@ async def read_assembly_count(
         async with open_odata_client(
             settings, base, transport, assemblies=True
         ) as client:
-            for offset in range(0, (period.end - period.start).days + 1, 7):
-                first = period.start + timedelta(days=offset)
-                through = min(first + timedelta(days=6), period.end)
+            for first, through, archive in report_intervals(
+                period.start,
+                period.end,
+                7,
+                settings.uses_archive(period.start, period.end),
+            ):
                 condition = (
-                    f"Posted eq true and DeletionMark eq false and ВидОперации eq 'Сборка'"
+                    f"{document_state(archive)} and ВидОперации eq 'Сборка'"
                     f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
                     f" and Date ge datetime'{first}T00:00:00'"
                     f" and Date lt datetime'{through + timedelta(days=1)}T00:00:00'"
@@ -240,8 +245,8 @@ async def read_assembly_count(
                     row = _Assembly.model_validate(data)
                     if (
                         row.id in seen
-                        or not row.posted
-                        or row.deleted
+                        or row.posted == archive
+                        or row.deleted != archive
                         or row.operation != "Сборка"
                         or row.order_id == EMPTY_GUID
                         or not first <= row.date.date() <= through

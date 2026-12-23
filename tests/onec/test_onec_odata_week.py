@@ -1544,3 +1544,192 @@ async def test_offline_store_control_detects_offsetting_errors(
     input_rows[0]["net_revenue"] = "19.901"
     with pytest.raises(ValidationError, match="decimal places"):
         ODataStoreControl.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "status,unpaid", [("Пробит", False), ("Отложен", False), ("Пробит", True)]
+)
+async def test_archive_sales_are_checked_even_if_server_ignores_filter(
+    settings, status, unpaid
+):
+    from src.integrations.onec.odata import open_odata_client
+    from src.integrations.onec.odata_week import _read_kind
+
+    day = date(2025, 12, 1)
+
+    def handle(request):
+        assert request.method == "GET" and not request.content
+        if request.url.path.endswith("_Запасы"):
+            rows = [_line()]
+        else:
+            scope = request.url.params["$filter"]
+            assert "Posted eq false and DeletionMark eq true" in scope
+            assert "Статус eq 'Пробит'" in scope
+            assert "ЧекНеОплаченПослеПробития eq false" in scope
+            rows = [
+                _header()
+                | {
+                    "Date": f"{day}T11:00:00",
+                    "Posted": False,
+                    "DeletionMark": True,
+                    "Статус": status,
+                    "ЧекНеОплаченПослеПробития": unpaid,
+                }
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    base = settings.endpoint()
+    async with open_odata_client(
+        settings, base, httpx.MockTransport(handle), weekly=True
+    ) as client:
+        read = _read_kind(client, base, RECEIPTS[0], day, days=1, archive_2025=True)
+        if unpaid or status != "Пробит":
+            with pytest.raises(ODataIssue, match="invalid_archive_sale"):
+                await read
+        else:
+            headers, lines = await read
+            assert len(headers) == len(lines) == 1
+
+
+def test_archive_is_opt_in_and_does_not_cross_year_boundary(settings):
+    from src.integrations.onec.odata import report_intervals
+
+    start, end = date(2025, 12, 30), date(2026, 1, 3)
+    settings.report_from = start
+    assert not settings.uses_archive(start, end)
+    settings.archive_2025 = True
+    assert settings.uses_archive(start, end)
+    assert not settings.uses_archive(start - timedelta(days=1), end)
+    assert not settings.uses_archive(end, end)
+    assert list(report_intervals(start, end, 7, True)) == [
+        (start, date(2025, 12, 31), True),
+        (date(2026, 1, 1), end, False),
+    ]
+
+
+async def test_only_empty_unassigned_archived_invoices_are_skipped(settings):
+    day = date(2025, 12, 1)
+    settings.report_from = day
+    settings.archive_2025 = True
+    period = WeekPeriod(start=day, end=day + timedelta(days=6))
+    rule = ShipmentRule(
+        domain="wholesale",
+        organization=KEY,
+        excluded_buyers=(OTHER,),
+        operation="ПродажаПокупателю",
+    )
+
+    def handle(request):
+        assert request.method == "GET"
+        if "Catalog_Валюты" in request.url.path:
+            return httpx.Response(200, json={"Code": "643"})
+        scope = request.url.params["$filter"]
+        assert "Posted eq false and DeletionMark eq true" in scope
+        rows = []
+        if f"Date ge datetime'{day}" in scope:
+            sale = _header()
+            del sale["СтруктурнаяЕдиница_Key"]
+            sale.update(
+                {
+                    "Date": f"{day}T12:00:00",
+                    "Posted": False,
+                    "DeletionMark": True,
+                    "ВидОперации": rule.operation,
+                    "Организация_Key": KEY,
+                    "Контрагент_Key": KEY,
+                }
+            )
+            rows = [
+                sale,
+                sale
+                | {"Ref_Key": OTHER, "Контрагент_Key": EMPTY, "СуммаДокумента": amount},
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    amount = "0"
+    snapshot = await read_shipment_totals(
+        settings, period, rule, transport=httpx.MockTransport(handle)
+    )
+    assert snapshot.documents == snapshot.buyers == 1
+    assert snapshot.amount == Decimal("19.91")
+    amount = "1"
+    with pytest.raises(ODataIssue, match="invalid_shipments_rows"):
+        await read_shipment_totals(
+            settings, period, rule, transport=httpx.MockTransport(handle)
+        )
+
+
+def test_year_comparison_includes_only_shared_permanent_stores(settings, tmp_path):
+    from src.reports.owners.models import MonthlyOwnerReportRequest
+
+    runtime = create_runtime()
+    service = HybridWeekService(
+        hybrid_archive(tmp_path / "year.sqlite3", runtime.memory.owner_id),
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=settings,
+        wb=WBSettings(_env_file=None, enabled=True, mode="live"),
+        marketplace=MarketplaceSettings(
+            _env_file=None, ozon_mode="live", yandex_mode="live"
+        ),
+    )
+    context = service._context(
+        MonthlyOwnerReportRequest(
+            kind="year", month_start=date(2026, 1, 1), through=date(2026, 11, 30)
+        ),
+        None,
+    )
+    current, old = context.periods.distinct_periods
+    sources = []
+    observations = []
+    for period, values in ((current, (110, 20, 50)), (old, (100, 10, 0))):
+        source = service._source(context, "retail-odata", period, snapshot_id="fixture")
+        sources.append(source)
+        observations.append(
+            WeeklyObservation(
+                ChannelId.RETAIL, "revenue", sum(values), source, primary_revenue=True
+            )
+        )
+        for name, amount in zip(
+            ("Постоянный", "Выездная торговля", "Новый"), values, strict=True
+        ):
+            if amount:
+                observations.append(
+                    WeeklyObservation(
+                        ChannelId.RETAIL,
+                        "revenue",
+                        amount,
+                        source,
+                        dimension=DimensionRef(
+                            kind="store", id=name.replace(" ", "-"), label=name
+                        ),
+                    )
+                )
+    from src.reports.owners.weasy_pdf import render_print_html
+
+    source = service._source(context, "onec-online", current, snapshot_id="online")
+    sources.append(source)
+    observations.append(
+        WeeklyObservation(
+            ChannelId.ONLINE, "revenue", 900, source, primary_revenue=True
+        )
+    )
+    report = build_hybrid_report(
+        context,
+        report_id="year",
+        created_at=datetime.now().astimezone(),
+        sources=tuple(sources),
+        observations=tuple(observations),
+    )
+    retail = report.sections[2].payload
+    assert retail.comparable_store_ids == ("Постоянный",)
+    assert retail.comparable_year_ago[0].year_ago_change.percent == 10
+    assert retail.comparable_previous[0].previous_change.percent == 10
+    summary = report.sections[0].payload
+    assert summary.year_ago_channels == (ChannelId.RETAIL,)
+    comparison = summary.comparable_year_ago[0]
+    assert comparison.year_ago.value == 110
+    assert comparison.year_ago_change.absolute == 70
+    html = render_print_html(report)
+    assert "Δ г/г" in html and "Выручка 2025" in html
+    assert "сопоставимым каналам (1 из 2)" in html
+    assert "К 2025 (1 из 2)" in html

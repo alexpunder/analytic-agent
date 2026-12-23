@@ -837,7 +837,7 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
                 if settings.report_through or settings.report_from
                 else settings.pilot_week_start or latest,
             )
-        yoy = kind != "year" and st.checkbox("Включить годовое сравнение", value=False)
+        yoy = kind == "year" or st.checkbox("Включить годовое сравнение", value=True)
         create = st.form_submit_button(
             {
                 "Месяц": "Собрать месячный отчёт",
@@ -917,12 +917,27 @@ def render_owner_reports(runtime: AgentRuntime) -> None:
                 on_click=open_report_forecast,
                 args=(report_id,),
             )
-        if st.button("Обновить отчёт", key="hybrid_refresh"):
+        from src.reports.owners.hybrid_sections import HYBRID_VERSION
+
+        rebuild = report.context.methodology_version != HYBRID_VERSION
+        if rebuild:
+            st.info(
+                "Доступна новая методика сравнения. Старый снимок сохранится в архиве."
+            )
+        if st.button(
+            "Собрать с годовым сравнением" if rebuild else "Обновить отчёт",
+            key="hybrid_refresh",
+        ):
             try:
                 with st.spinner("Собирается следующая версия…"):
                     updated = asyncio.run(
                         _hybrid_service(runtime, archive).create(
-                            report.context.request, refresh_id=report_id
+                            report.context.request.model_copy(
+                                update={"include_yoy": True}
+                            )
+                            if rebuild
+                            else report.context.request,
+                            refresh_id=None if rebuild else report_id,
                         )
                     )
             except (ValueError, sqlite3.Error, OSError):

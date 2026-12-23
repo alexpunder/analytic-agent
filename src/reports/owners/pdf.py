@@ -155,7 +155,15 @@ def _callout(*lines, size=8.5):
     return _RoundedBox([_paragraph(line, size=size) for line in lines if line])
 
 
-def _card_grid(cards, previous_label, year_label):
+def _prior_amount(series):
+    return (
+        _cell((series,), series.current.definition_id, role="previous")
+        if series
+        else "—"
+    )
+
+
+def _card_grid(cards, previous_label, year_label, *, annual=False, cohort=""):
     gap = 8
     width = (WIDTH - gap * 3) / 4
     grid = []
@@ -180,7 +188,13 @@ def _card_grid(cards, previous_label, year_label):
                             bold=True,
                             color=colors.white if dark else BLUE,
                         ),
-                        _trend(
+                        _paragraph(
+                            f"{year_label} · {_prior_amount(earlier)}",
+                            size=8,
+                            color=tint,
+                        )
+                        if annual
+                        else _trend(
                             earlier,
                             align=TA_LEFT,
                             prefix=f"К {previous_label}: ",
@@ -190,7 +204,7 @@ def _card_grid(cards, previous_label, year_label):
                             last_year,
                             "year_ago",
                             align=TA_LEFT,
-                            prefix=f"К {year_label}: ",
+                            prefix=f"К {year_label}{cohort if dark else ''}: ",
                             dark=dark,
                         ),
                     ],
@@ -389,7 +403,16 @@ def _chart(rows):
     roles = tuple(
         (role, title, tint)
         for role, title, tint in roles
-        if any((p := getattr(item, role)) and p.value is not None for _, item in series)
+        if any(
+            (p := getattr(item, role))
+            and p.value is not None
+            and not (
+                role == "previous"
+                and item.year_ago
+                and item.year_ago.period == p.period
+            )
+            for _, item in series
+        )
     )
     values = [
         float(p.value)
@@ -400,7 +423,9 @@ def _chart(rows):
     low, high = min(0, *values), max(0, *values)
     scale = (WIDTH - 155) / (high - low or 1)
     zero = 149 - low * scale
-    spacing = 11 + 6 * len(roles)
+    # При сравнении трёх периодов оставляем место для таблицы всех магазинов.
+    pitch = 4 if len(series) >= 9 else 6
+    spacing = (5 if len(series) >= 9 else 11) + pitch * len(roles)
     chart = Drawing(WIDTH, spacing * len(series) + 25)
     chart.add(Line(zero, 5, zero, chart.height - 18, strokeColor=LINE, strokeWidth=0.6))
     for i, (_, title, tint) in enumerate(roles):
@@ -439,9 +464,9 @@ def _chart(rows):
                 chart.add(
                     Rect(
                         min(zero, zero + length),
-                        y - 6 * offset - 3,
+                        y - pitch * offset - pitch / 2,
                         max(0.5, abs(length)),
-                        5,
+                        pitch - 1,
                         fillColor=tint,
                         strokeColor=None,
                     )
@@ -846,7 +871,15 @@ def _margin_rate(series, role="current"):
 
 
 def _economy_tables(
-    rows, company, previous, old, prior_label, current_label, delta_header
+    rows,
+    company,
+    previous,
+    old,
+    prior_label,
+    current_label,
+    delta_header,
+    *,
+    annual=False,
 ):
     main, history = [], []
     for row in rows:
@@ -862,7 +895,7 @@ def _economy_tables(
             (
                 channel,
                 _cell(series, "revenue"),
-                _trend(revenue),
+                _prior_amount(revenue) if annual else _trend(revenue),
                 _trend(revenue, "year_ago"),
                 cost
                 if _shown(cost)
@@ -897,7 +930,7 @@ def _economy_tables(
             if company and company.current.definition_id == "revenue"
             else "Итого по охвату",
             _cell((company,), company.current.definition_id) if company else "—",
-            _trend(previous),
+            _prior_amount(previous) if annual else _trend(previous),
             _trend(old, "year_ago"),
             "—",
             "—",
@@ -918,7 +951,7 @@ def _economy_tables(
                 "Опер. прибыль МП",
             ),
             main,
-            (1.34, 1.14, 0.71, 0.65, 1.3, 1.15, 0.70, 1.24),
+            (1.34, 1.14, 1.14 if annual else 0.71, 0.65, 1.3, 1.15, 0.70, 1.24),
             total=True,
         ),
         _table(
@@ -936,7 +969,7 @@ def _economy_tables(
     )
 
 
-def _retail_table(stores, prior_label, prior_year, delta_header):
+def _retail_table(stores, prior_label, prior_year, delta_header, *, annual=False):
     rows = []
     for row in stores:
         s = row.series
@@ -945,12 +978,14 @@ def _retail_table(stores, prior_label, prior_year, delta_header):
             (
                 _store_name(row.entity.label),
                 _cell(s, "revenue"),
-                _trend(revenue),
+                _prior_amount(revenue) if annual else _trend(revenue),
                 _trend(revenue, "year_ago"),
                 _cell(s, "sale_checks"),
                 _cell(s, "sale_checks", role="previous"),
                 _cell(s, "average_check"),
-                _cell(s, "average_check", role="previous"),
+                _cell(
+                    s, "items_per_check" if annual else "average_check", role="previous"
+                ),
                 _cell(s, "average_check", role="year_ago"),
                 _cell(s, "items_per_check"),
             )
@@ -964,12 +999,23 @@ def _retail_table(stores, prior_label, prior_year, delta_header):
             "Чеки",
             f"Чеки {prior_label}",
             "Ср. чек",
-            f"Ср. чек {prior_label}",
+            f"Шт в чеке {prior_year}" if annual else f"Ср. чек {prior_label}",
             f"Ср. чек {prior_year}",
             "Шт в чеке",
         ),
         rows,
-        (1.65, 1.18, 0.63, 0.63, 0.55, 0.88, 0.92, 0.95, 0.95, 0.75),
+        (
+            1.65,
+            1.18,
+            1.18 if annual else 0.63,
+            0.63,
+            0.55,
+            0.88,
+            0.92,
+            0.95,
+            0.95,
+            0.75,
+        ),
     )
 
 
@@ -1169,6 +1215,11 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     _fonts()
     current = report.context.periods.current
     is_month = isinstance(current, MonthPeriod)
+    annual = (
+        is_month
+        and current.kind == "year"
+        and report.context.periods.year_ago == report.context.periods.previous
+    )
     short = (
         {"month": "мес.", "half_year": "полуг.", "year": "год"}[current.kind]
         if is_month
@@ -1201,7 +1252,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             ("Предыдущий период", report.context.periods.previous),
             ("Годом ранее", report.context.periods.year_ago),
         )
-        if span is not None
+        if span is not None and not (annual and label == "Предыдущий период")
     )
     story.extend((_paragraph(comparison, color=MUTED), Spacer(1, 9)))
     previous = summary.comparable_previous[0] if summary.comparable_previous else None
@@ -1218,11 +1269,18 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         else "пред. периоду"
     )
     year_span = report.context.periods.year_ago
+    cohort = (
+        f" ({len(summary.year_ago_channels)} из {len(summary.total_channels)})"
+        if old and set(summary.year_ago_channels) != set(summary.total_channels)
+        else ""
+    )
     story.append(
         _card_grid(
             cards,
             card_previous,
             year_span.start.year if year_span else current.start.year - 1,
+            annual=annual,
+            cohort=cohort,
         )
     )
     highlights = []
@@ -1230,7 +1288,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         ("К предыдущему периоду", previous, summary.previous_channels, "previous"),
         ("К прошлому году", old, summary.year_ago_channels, "year_ago"),
     ):
-        if metric:
+        if metric and not (annual and role == "previous"):
             highlights.append(
                 f"{label}: {_delta(metric, role)}. Сопоставимые каналы — {', '.join(CHANNELS[c] for c in channels)}."
             )
@@ -1299,10 +1357,17 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         ("year_ago", str(prior_year)),
     )
 
+    if annual:
+        periods = tuple(p for p in periods if p[0] != "previous")
+        graph_periods = tuple(p for p in graph_periods if p[0] != "previous")
+
     chapter("Каналы: выручка и маржа")
     by_channel = [
         (_channel(row.channel), _find(row.series, "revenue")) for row in economy.rows
     ]
+    delta_header = (
+        f"Выручка {prior_year}" if annual else f"Δ {short}" if is_month else "Δ нед."
+    )
     current_table, prior_table = _economy_tables(
         economy.rows,
         company,
@@ -1310,7 +1375,8 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         old,
         prior_label,
         current_label,
-        f"Δ {short}" if is_month else "Δ нед.",
+        delta_header,
+        annual=annual,
     )
     story.extend(
         (
@@ -1330,6 +1396,12 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     cost_notes = [
         "Себестоимость площадок и их операционная прибыль — по данным Раска. Маржа компании требует полного покрытия каналов 1С."
     ]
+    if cohort:
+        cost_notes.append(
+            f"Итог Δ г/г рассчитан по сопоставимым каналам{cohort}. "
+            f"Сейчас {_cell((old,), 'revenue')}, год назад {_cell((old,), 'revenue', role='year_ago')}. "
+            "Полная выручка текущего периода показана отдельно."
+        )
     if coverages:
         cost_notes.insert(
             0,
@@ -1351,9 +1423,18 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     chapter("Розница по магазинам")
     retail_revenue = _find(retail.series, "revenue")
     if retail_revenue:
+        common = _find(retail.comparable_year_ago, "revenue")
+        annual_note = None
+        if retail_revenue.year_ago_change:
+            annual_note = (
+                f"К прошлому году по всем точкам {_delta(retail_revenue, 'year_ago')}."
+            )
+            if common:
+                annual_note += f" По общим магазинам ({len(retail.comparable_store_ids)}) {_delta(common, 'year_ago')}."
         story.append(
             _callout(
                 _period_sentence("Выручка розницы", retail_revenue),
+                annual_note,
                 _period_sentence("Чеки", _find(retail.series, "sale_checks")),
                 _period_sentence("Средний чек", _find(retail.series, "average_check")),
             )
@@ -1368,9 +1449,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             Spacer(1, 5),
             _retail_drivers(stores),
             Spacer(1, 7),
-            _retail_table(
-                stores, prior_label, prior_year, f"Δ {short}" if is_month else "Δ нед."
-            ),
+            _retail_table(stores, prior_label, prior_year, delta_header, annual=annual),
         )
     )
 
@@ -1553,6 +1632,34 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         for note in source.limitations
         if "частично" in note
     )
+    if any(
+        "Архив 1С за 2025" in text
+        for source in report.sources
+        for text in source.limitations
+    ):
+        notes.append(
+            "Архив 1С за 2025 год · документы сняты с проведения и помечены на удаление. В рознице учтены пробитые чеки за вычетом возвратов."
+        )
+    for src in report.sources:
+        if (
+            src.period
+            and year_span
+            and src.period.start == year_span.start
+            and (
+                src.binding_key.startswith("rask-")
+                or src.binding_key
+                in {
+                    "retail-odata",
+                    "onec-online",
+                    "onec-wholesale",
+                    "onec-golden_apple",
+                }
+            )
+            and src.data_status == "unavailable"
+        ):
+            notes.append(
+                f"{_source_name(src.binding_key)} · нет годовой базы. {src.limitations[0] if src.limitations else ''}"
+            )
     story.append(_callout(*dict.fromkeys(map(limitation_label, notes))))
     periods = (
         current,

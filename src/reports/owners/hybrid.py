@@ -72,6 +72,7 @@ from src.reports.owners.calculations import rounded
 from src.reports.owners.calendar_data import (
     aggregate_products,
     aggregate_retail,
+    archive_cache_key,
     cached,
     chunks,
 )
@@ -202,6 +203,7 @@ class HybridWeekService:
             periods.current.start, periods.current.end
         ) and bool(self.onec.password.get_secret_value())
         onec_route = "read" if on_demand else "archive"
+        archive = self.onec.archive_2025
         wb_route = self.wb.mode
         if wb_route == "live" and not (
             self.wb.enabled and self.wb.api_token.get_secret_value()
@@ -221,7 +223,8 @@ class HybridWeekService:
         bindings = (
             SourceBinding(
                 key="retail-odata",
-                provider=f"onec-odata-week-{onec_route}",
+                provider=f"onec-odata-week-{onec_route}"
+                + ("-archive-2025" if archive else ""),
                 scope_id=retail_scope,
                 mode="live",
                 domain=ChannelId.RETAIL,
@@ -491,7 +494,7 @@ class HybridWeekService:
             top_dimensions = {
                 row.dimension.id: row.dimension for row in products[1] if row.dimension
             }
-            for historical in (context.periods.previous, context.periods.year_ago):
+            for historical in context.periods.distinct_periods[1:]:
                 if historical is None or not self.onec.permits_report(
                     historical.start, historical.end
                 ):
@@ -658,7 +661,9 @@ class HybridWeekService:
                         parts.append(
                             await cached(
                                 self.store.path,
-                                context.owner_id + profile.model_dump_json(),
+                                context.owner_id
+                                + profile.model_dump_json()
+                                + archive_cache_key(self.onec, piece),
                                 piece,
                                 WeeklyProducts,
                                 collect,
@@ -1164,6 +1169,27 @@ class HybridWeekService:
     ):
         binding = next(item for item in context.bindings if item.key == key)
         available = snapshot_id is not None
+        if (
+            available
+            and period
+            and key
+            in {
+                "retail-odata",
+                "onec-online",
+                "onec-wholesale",
+                "onec-golden_apple",
+                "onec-assemblies",
+                "onec-product-lines",
+            }
+            and any(
+                b.key == "retail-odata" and b.provider.endswith("-archive-2025")
+                for b in context.bindings
+            )
+            and period.start.year <= 2025 <= period.end.year
+        ):
+            note = (
+                "Архив 1С за 2025 год. Использованы непроведённые документы с пометкой удаления. Для продаж ККМ проверен статус «Пробит».",
+            ) + tuple(n.replace("проведённых ", "") for n in note)
         return SourceRef(
             id=f"{key}/{period.start}",
             binding_key=key,
@@ -1200,6 +1226,13 @@ class HybridWeekService:
             ], []
         for period in (periods.current, periods.previous, periods.year_ago):
             if period is None:
+                continue
+            if self.onec.uses_archive(period.start, period.end):
+                archive_sources, archive_rows = await self._monthly_retail(
+                    context, (period,)
+                )
+                results.extend(archive_sources)
+                rows.extend(archive_rows)
                 continue
             issue = None
             week = await self.retail.ready_for_week(scope, period.start)
@@ -1254,14 +1287,10 @@ class HybridWeekService:
                 )
         return results, rows
 
-    async def _monthly_retail(self, context):
+    async def _monthly_retail(self, context, periods=None):
         key = "retail-odata"
         results, rows = [], []
-        for period in (
-            context.periods.current,
-            context.periods.previous,
-            context.periods.year_ago,
-        ):
+        for period in periods or context.periods.distinct_periods:
             if period is None:
                 continue
             try:
@@ -1281,7 +1310,9 @@ class HybridWeekService:
                     pieces.append(
                         await cached(
                             self.store.path,
-                            context.owner_id + odata_report_scope_key(self.onec),
+                            context.owner_id
+                            + odata_report_scope_key(self.onec)
+                            + archive_cache_key(self.onec, piece),
                             piece,
                             ODataWeekSnapshot,
                             collect,
@@ -1295,7 +1326,11 @@ class HybridWeekService:
                         context,
                         key,
                         period,
-                        note=(f"Розница 1С за период недоступна: {exc.code}.",),
+                        note=(
+                            f"За {piece.start:%d.%m.%Y} — {piece.end:%d.%m.%Y} нет полной выборки чеков 1С. Сравнение за весь период исключено."
+                            if exc.code == "retail_incomplete"
+                            else f"Розница 1С за период недоступна: {exc.code}.",
+                        ),
                     )
                 )
                 continue

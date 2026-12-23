@@ -14,6 +14,7 @@ from pydantic import Field, StrictBool, ValidationError
 
 from src.analytics.wb_weekly import MOSCOW
 from src.integrations.onec.odata import (
+    ARCHIVE_SALE_FIELDS,
     ITEM_RESOURCE,
     LINE_FIELDS,
     MAX_DOCUMENTS,
@@ -49,6 +50,11 @@ INCLUDED_TYPES = {STOCK, SERVICE}
 
 class _Header(_Receipt):
     store_key: UUID = Field(validation_alias="СтруктурнаяЕдиница_Key")
+
+
+class _ArchiveSale(_Header):
+    status: str = Field(validation_alias="Статус")
+    unpaid: StrictBool = Field(validation_alias="ЧекНеОплаченПослеПробития")
 
 
 class _StockLine(Contract):
@@ -200,6 +206,7 @@ async def _read_kind(
     line_type: type[_StockLine] = _StockLine,
     line_fields: tuple[str, ...] = LINE_FIELDS,
     items: frozenset[UUID] = frozenset(),
+    archive_2025: bool = False,
 ) -> tuple[dict[UUID, _Header], dict[UUID, list[_StockLine]]]:
     headers = {}
     lines = defaultdict(list)
@@ -209,16 +216,26 @@ async def _read_kind(
     )
     for offset in range(days):
         day = start + timedelta(days=offset)
+        archive = archive_2025 and day.year == 2025
+        sale = archive and resource == RECEIPTS[0]
+        condition = receipt_day_filter(day, archive=archive)
+        if sale:
+            condition += (
+                " and Статус eq 'Пробит' and ЧекНеОплаченПослеПробития eq false"
+            )
         raw = await _counted_rows(
             client,
             base,
             resource,
-            WEEK_HEADER_FIELDS,
-            receipt_day_filter(day),
+            ARCHIVE_SALE_FIELDS if sale else WEEK_HEADER_FIELDS,
+            condition,
             MAX_DOCUMENTS,
         )
-        day_headers = tuple(_Header.model_validate(row) for row in raw)
-        validate_receipt_day(day_headers, day)
+        model = _ArchiveSale if sale else _Header
+        day_headers = tuple(model.model_validate(row) for row in raw)
+        validate_receipt_day(day_headers, day, archive=archive)
+        if sale and any(r.status != "Пробит" or r.unpaid for r in day_headers):
+            raise ODataIssue("invalid_archive_sale")
         for header in day_headers:
             if header.reference in headers:
                 raise ODataIssue("invalid_rows")
@@ -519,13 +536,20 @@ async def read_odata_report_snapshot(
         settings,
         start,
         (end - start).days + 1,
+        archive_2025=settings.uses_archive(start, end),
         transport=transport,
         check_register=False,
     )
 
 
 async def _read_retail_snapshot(
-    settings: ODataSettings, start: date, days: int, *, transport, check_register: bool
+    settings: ODataSettings,
+    start: date,
+    days: int,
+    *,
+    transport,
+    check_register: bool,
+    archive_2025: bool = False,
 ) -> ODataWeekSnapshot:
     base = settings.endpoint()
     try:
@@ -535,8 +559,12 @@ async def _read_retail_snapshot(
                 settings, base, transport, weekly=True, register=check_register
             ) as client,
         ):
-            sales = await _read_kind(client, base, RECEIPTS[0], start, days=days)
-            returns = await _read_kind(client, base, RECEIPTS[1], start, days=days)
+            sales = await _read_kind(
+                client, base, RECEIPTS[0], start, days=days, archive_2025=archive_2025
+            )
+            returns = await _read_kind(
+                client, base, RECEIPTS[1], start, days=days, archive_2025=archive_2025
+            )
             groups = (sales, returns)
             rub = await is_rub(
                 client,

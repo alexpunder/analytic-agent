@@ -166,8 +166,10 @@ def _rankable(item, catalog, excluded_folders):
     )
 
 
-async def _invoice_lines(client, base, period, rule):
-    invoices = await read_shipment_headers(client, base, period, rule)
+async def _invoice_lines(client, base, period, rule, archive_2025):
+    invoices = await read_shipment_headers(
+        client, base, period, rule, archive_2025=archive_2025
+    )
     lines = []
     async for row in _by_key(
         client,
@@ -201,6 +203,7 @@ async def read_weekly_products(
     if not settings.permits_report(period.start, period.end):
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
+    archive = settings.uses_archive(period.start, period.end)
     quantities = defaultdict(Decimal)
     revenue = defaultdict(Decimal)
     ranked_units = defaultdict(Decimal)
@@ -223,6 +226,7 @@ async def read_weekly_products(
                     kind,
                     period.start,
                     days=(period.end - period.start).days + 1,
+                    archive_2025=archive,
                     line_type=_Line,
                     line_fields=PRODUCT_LINE_FIELDS,
                 )
@@ -242,7 +246,9 @@ async def read_weekly_products(
                     )
                 )
             for rule in profile.rules:
-                lines, invoice_dates = await _invoice_lines(client, base, period, rule)
+                lines, invoice_dates = await _invoice_lines(
+                    client, base, period, rule, archive
+                )
                 dates.update(invoice_dates)
                 groups.append(
                     (

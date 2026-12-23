@@ -16,6 +16,11 @@ from src.reports.owners.constants import TOP_PRODUCTS
 from src.reports.owners.models import DateSpan
 
 
+def archive_cache_key(settings, period):
+    """Отделить ранее закешированные пустые выборки от архивных данных."""
+    return "/archive-2025-v1" if settings.uses_archive(period.start, period.end) else ""
+
+
 def chunks(period):
     if (period.end - period.start).days < 31:
         return (period,)

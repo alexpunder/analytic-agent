@@ -23,7 +23,9 @@ def test_comparison(kind, start, through, prev, count):
     )
     periods = build_monthly_periods(request, as_of=date(2027, 1, 1))
     assert periods.previous.end.isoformat() == prev
-    assert (periods.year_ago is None) == (kind == "year")
+    assert periods.year_ago is not None
+    assert (periods.year_ago == periods.previous) == (kind == "year")
+    assert len(periods.distinct_periods) == (2 if kind == "year" else 3)
     pieces = chunks(periods.current)
     assert len(pieces) == count
     assert (

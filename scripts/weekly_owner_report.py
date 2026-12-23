@@ -83,14 +83,14 @@ def main() -> int:
     commands = parser.add_subparsers(dest="action", required=True)
     create = commands.add_parser("create")
     create.add_argument("week_start", type=date.fromisoformat)
-    create.add_argument("--yoy", action="store_true")
+    create.add_argument("--yoy", action=argparse.BooleanOptionalAction, default=True)
     month = commands.add_parser("create-month")
     month.add_argument("month_start", type=date.fromisoformat)
     month.add_argument("--through", required=True, type=date.fromisoformat)
     month.add_argument(
         "--kind", choices=("month", "half_year", "year"), default="month"
     )
-    month.add_argument("--yoy", action="store_true")
+    month.add_argument("--yoy", action=argparse.BooleanOptionalAction, default=True)
     for action in ("get", "status"):
         commands.add_parser(action).add_argument("id")
     pdf = commands.add_parser(

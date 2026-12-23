@@ -54,6 +54,7 @@ DATA_FIELDS = (
     "ВалютаДокумента_Key",
 )
 WEEK_HEADER_FIELDS = (*DATA_FIELDS, "СтруктурнаяЕдиница_Key")
+ARCHIVE_SALE_FIELDS = (*WEEK_HEADER_FIELDS, "Статус", "ЧекНеОплаченПослеПробития")
 SHIPMENT_RESOURCE = "Document_РасходнаяНакладная"
 SHIPMENT_FIELDS = (*DATA_FIELDS, "Организация_Key", "Контрагент_Key", "ВидОперации")
 ASSEMBLY_RESOURCE = "Document_СборкаЗапасов"
@@ -142,6 +143,7 @@ class ODataSettings(BaseSettings):
     enabled: bool = False
     pilot_day: date | None = None
     pilot_week_start: date | None = None
+    archive_2025: bool = False
     report_from: date | None = None
     report_through: date | None = None
     shipments_profile_path: Path | None = None
@@ -165,6 +167,14 @@ class ODataSettings(BaseSettings):
     @classmethod
     def optional_report_date(cls, value):
         return None if value == "" else value
+
+    def uses_archive(self, start: date, end: date) -> bool:
+        """Архив УНФ за 2025 год применяется только в разрешённых рабочих отчётах."""
+        return (
+            self.archive_2025
+            and start.year <= 2025 <= end.year
+            and self.permits_report(start, end)
+        )
 
     def permits_report(self, start: date, end: date) -> bool:
         """Разрешить ограниченный период или прежнюю явно выбранную ISO-неделю."""
@@ -298,6 +308,12 @@ async def require_read_only(
         if CURRENCY_RESOURCE.fullmatch(resource)
         else projections.get(resource)
     )
+    if (
+        weekly
+        and resource == RECEIPTS[0]
+        and url.params.get("$select") == ",".join(ARCHIVE_SALE_FIELDS)
+    ):
+        fields = ARCHIVE_SALE_FIELDS
     options = {"$format", "$select", "$filter", "$top"}
     if (weekly or shipments or assemblies) and resource in projections:
         options.add("$inlinecount")
@@ -417,23 +433,42 @@ async def _read_receipts(
     return ReceiptRead(status="complete", documents=len(rows)), rows
 
 
-def receipt_day_filter(day: date) -> str:
+def document_state(archive: bool) -> str:
+    """У текущих и архивных документов строго разные сочетания флагов."""
+    return (
+        "Posted eq false and DeletionMark eq true"
+        if archive
+        else "Posted eq true and DeletionMark eq false"
+    )
+
+
+def report_intervals(start: date, end: date, step: int, archive_2025: bool):
+    """Разбить запрос на отрезки с единым правилом отбора, границы включительны."""
+    while start <= end:
+        stop = min(end, start + timedelta(days=step - 1), date(start.year, 12, 31))
+        yield start, stop, archive_2025 and start.year == 2025
+        start = stop + timedelta(days=1)
+
+
+def receipt_day_filter(day: date, *, archive: bool = False) -> str:
     """Ограничить чтение проведёнными документами за локальный день."""
     end = day + timedelta(days=1)
     return (
         f"Date ge datetime'{day}T00:00:00' and Date lt datetime'{end}T00:00:00'"
-        " and Posted eq true and DeletionMark eq false"
+        f" and {document_state(archive)}"
     )
 
 
-def validate_receipt_day(rows: tuple[_Receipt, ...], day: date) -> None:
+def validate_receipt_day(
+    rows: tuple[_Receipt, ...], day: date, *, archive: bool = False
+) -> None:
     """Проверить идентичность, дату и статус документов из ответа 1С."""
     if len({r.reference for r in rows}) != len(rows) or any(
         not row.reference.int
         or row.timestamp.tzinfo is not None
         or row.timestamp.date() != day
-        or not row.posted
-        or row.deleted
+        or row.posted == archive
+        or row.deleted != archive
         for row in rows
     ):
         raise ODataIssue("invalid_rows")

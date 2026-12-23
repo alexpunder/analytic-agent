@@ -41,6 +41,7 @@ def activate(source: Path, target: Path) -> None:
     fields = {
         "RASK_MODE",
         "RASK_API_KEY",
+        "ONEC_ODATA_ARCHIVE_2025",
         "ONEC_ODATA_REPORT_FROM",
         "ONEC_ODATA_REPORT_THROUGH",
         "ONEC_ODATA_PILOT_DAY",

@@ -20,7 +20,7 @@ from src.integrations.onec.odata_products import WeeklyProducts, read_weekly_pro
 from src.integrations.onec.odata_shipments import load_shipment_profile
 from src.reports.assortment import latest, save_version, seller_scope
 from src.reports.onec_odata import odata_report_scope_key
-from src.reports.owners.calendar_data import cached
+from src.reports.owners.calendar_data import archive_cache_key, cached
 from src.reports.owners.models import DateSpan
 from src.reports.owners.presentation import CHANNELS
 from src.reports.product_links import scope
@@ -93,7 +93,9 @@ async def onec_history(store, report, row, level, start, cutoff, progress, refre
                 raise ODataIssue("outside_scope")
             part = await cached(
                 store.path,
-                report.context.owner_id + profile.model_dump_json(),
+                report.context.owner_id
+                + profile.model_dump_json()
+                + archive_cache_key(settings, period),
                 period,
                 WeeklyProducts,
                 collect,

@@ -45,7 +45,7 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v12"
+HYBRID_VERSION = "owners-weekly-sources-v14"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."
@@ -249,6 +249,8 @@ def build_hybrid_report(
                     )
             if historical.methodology_version != current.methodology_version:
                 continue
+            if role == "year_ago" and period == context.periods.previous:
+                historical = historical.model_copy(update={"id": historical.id + "/y"})
             values[role] = historical
             if (
                 current.value is not None
@@ -322,6 +324,69 @@ def build_hybrid_report(
                         current=present,
                         **{role: earlier, f"{role}_change": compare(present, earlier)},
                     ),
+                ),
+            )
+
+    # Отдельная база по работающим точкам. Закрытые магазины остаются в итоге всей розницы.
+    store_changes = {}
+    for role in ("previous", "year_ago"):
+        old_period = getattr(context.periods, role)
+        if old_period is None or (
+            isinstance(current_period, MonthPeriod)
+            and current_period.partial
+            and current_period.end.day != old_period.end.day
+        ):
+            continue
+        members = tuple(
+            key
+            for key, store in stores.items()
+            if "выездн" not in store.label.casefold()
+            and all(
+                (ChannelId.RETAIL, "revenue", p.start, key) in available
+                for p in (current_period, old_period)
+            )
+        )
+        if not members:
+            continue
+        dimension = DimensionRef(
+            kind="coverage", id="stores-" + role, label="Общие работающие магазины"
+        )
+        pair = []
+        for span in (current_period, old_period):
+            items = [
+                available[ChannelId.RETAIL, "revenue", span.start, key]
+                for key in members
+            ]
+            ref = items[0].source
+            if any(x.source.id != ref.id for x in items):
+                break
+            pair.append(
+                ReportMetric(
+                    id=f"retail/common/{role}/{span.start}",
+                    definition_id="revenue",
+                    value=sum(x.value for x in items),
+                    unit=METRIC_SPECS["revenue"][1],
+                    currency="RUB",
+                    period=span,
+                    channel=ChannelId.RETAIL,
+                    dimension=dimension,
+                    methodology_version=ref.methodology_version,
+                    data_status="complete",
+                    source_refs=(ref.id,),
+                )
+            )
+        if (
+            len(pair) == 2
+            and pair[0].methodology_version == pair[1].methodology_version
+        ):
+            store_changes[
+                "comparable_previous_ids"
+                if role == "previous"
+                else "comparable_store_ids"
+            ] = members
+            store_changes[f"comparable_{role}"] = (
+                MetricSeries(
+                    current=pair[0], **{role: pair[1], role + "_change": compare(*pair)}
                 ),
             )
 
@@ -474,6 +539,7 @@ def build_hybrid_report(
         section(
             SectionId.RETAIL,
             RetailPayload(
+                **store_changes,
                 series=tuple(
                     series(SectionId.RETAIL, key, ChannelId.RETAIL)
                     for key in RETAIL_METRICS

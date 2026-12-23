@@ -134,7 +134,7 @@ class MonthlyOwnerReportRequest(Contract):
     kind: CalendarKind = "month"
     month_start: Date
     through: Date
-    include_yoy: StrictBool = False
+    include_yoy: StrictBool = True
     template_version: Literal[LAYOUT_VERSION] = LAYOUT_VERSION
 
     @model_validator(mode="after")
@@ -150,6 +150,13 @@ class ReportPeriods(Contract):
     year_ago_reason: Text | None = None
     timezone: Literal[TIMEZONE] = TIMEZONE
     boundaries: Literal["inclusive"] = "inclusive"
+
+    @property
+    def distinct_periods(self):
+        """При годовом отчёте сравнения имеют одну общую базу."""
+        return (self.current, self.previous) + (
+            (self.year_ago,) if self.year_ago and self.year_ago != self.previous else ()
+        )
 
     @model_validator(mode="after")
     def consistent(self):

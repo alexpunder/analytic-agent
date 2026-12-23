@@ -88,15 +88,7 @@ async def read_rask_sources(
     """Собрать одинаковые метрики из книги или локального HTTP-ответа Раска."""
     if not inputs:
         return [], []
-    periods = tuple(
-        p
-        for p in (
-            context.periods.current,
-            context.periods.previous,
-            context.periods.year_ago,
-        )
-        if p
-    )
+    periods = context.periods.distinct_periods
     requested = tuple(p.end for p in periods)
     api_results = {}
     if route == "api_mock":
@@ -268,7 +260,7 @@ async def read_live_sources(context, settings, trend):
             seller = binding.scope_id.split("/")[0]
             market = binding.domain
             periods = context.periods
-            for period in (periods.current, periods.previous, periods.year_ago):
+            for period in periods.distinct_periods:
                 if not period:
                     continue
                 values = None

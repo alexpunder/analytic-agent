@@ -56,7 +56,7 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         month_start: Date | None = None,
         calendar_kind: Literal["month", "half_year", "year"] = "month",
         through: Date | None = None,
-        include_yoy: bool = False,
+        include_yoy: bool = True,
     ) -> OwnerReportView:
         """Собрать рабочий отчёт ЛПР из подключённых источников 1С и маркетплейсов.
 
@@ -70,7 +70,7 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
             calendar_kind: month, half_year или year. Для недели оставь month.
             through: Последний включаемый день календарного отчёта. По умолчанию
                 последний доступный день периода.
-            include_yoy: Включить сравнение с прошлым годом по явному запросу.
+            include_yoy: По умолчанию сравнивать с прошлым годом. Отключай только по явной просьбе.
 
         Returns:
             ID, статус запуска и ограниченное резюме из готовых показателей.
@@ -113,7 +113,7 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
                     kind=calendar_kind,
                     month_start=month_start,
                     through=cutoff,
-                    include_yoy=include_yoy and calendar_kind != "year",
+                    include_yoy=include_yoy,
                 )
             else:
                 request = weekly_request(

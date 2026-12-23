@@ -19,6 +19,7 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.setenv("WB_DB_PATH", str(tmp_path / "wb.sqlite3"))
     monkeypatch.setenv("ONEC_ENABLED", "false")
     monkeypatch.setenv("ONEC_ODATA_ENABLED", "false")
+    monkeypatch.setenv("ONEC_ODATA_ARCHIVE_2025", "false")
     monkeypatch.setenv("ONEC_ODATA_REPORT_FROM", "")
     monkeypatch.setenv("ONEC_ODATA_REPORT_THROUGH", "")
     monkeypatch.setenv("RASK_MODE", "disabled")

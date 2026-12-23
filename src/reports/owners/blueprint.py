@@ -82,7 +82,7 @@ def build_monthly_periods(
     previous_start = current.previous_start
     year_ago = (
         current.comparable(current.start.replace(year=current.start.year - 1))
-        if request.include_yoy and request.kind != "year"
+        if request.include_yoy
         else None
     )
     return ReportPeriods(
