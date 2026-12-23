@@ -655,7 +655,7 @@ class HybridWeekService:
         output = {
             (row.source.period.start, row.dimension.id if row.dimension else None): row
             for row in production
-            if row.metric == "output_units"
+            if row.metric in {"output_units", "recorded_output_units"}
         }
         reference_file = self.workbooks.labor_reference
         reference = None
@@ -729,7 +729,7 @@ class HybridWeekService:
                         )
                     )
             rate_source = None
-            if date(2026, 11, 23) <= period.start and period.end <= date(2026, 12, 6):
+            if date(2026, 11, 23) <= period.start and period.end <= date(2026, 12, 31):
                 rate_source = self._source(
                     context,
                     "production-labor-rate",
@@ -737,7 +737,7 @@ class HybridWeekService:
                     snapshot_id=LABOR_RATE_VERSION,
                     version=LABOR_RATE_VERSION,
                     note=(
-                        "Ноябрьские ставки участков из методики, стр. 6. Оценка прямой оплаты без налогов, взносов и надбавок.",
+                        "Оценка прямой оплаты по ноябрьским ставкам участков из методики, стр. 6. Для декабрьских периодов используются те же ставки. Без налогов, взносов и надбавок.",
                     ),
                 )
                 results.append(rate_source)
@@ -766,11 +766,16 @@ class HybridWeekService:
                     )
                 )
                 actual = output.get((period.start, area))
-                if actual and hours:
+                per_item_prefix = (
+                    ""
+                    if complete and actual and actual.metric == "output_units"
+                    else "recorded_"
+                )
+                if actual and hours > 0:
                     rows.append(
                         WeeklyObservation(
                             "production",
-                            prefix + "productivity",
+                            per_item_prefix + "productivity",
                             rounded(actual.value / hours),
                             source,
                             dimension,
@@ -794,7 +799,7 @@ class HybridWeekService:
                         rows.append(
                             WeeklyObservation(
                                 "production",
-                                prefix + "labor_per_item",
+                                per_item_prefix + "labor_per_item",
                                 rounded(payroll / actual.value),
                                 source,
                                 dimension,

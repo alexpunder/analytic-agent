@@ -26,7 +26,7 @@ from src.reports.owners.models import ReportPeriod
 TAB_VERSION = "owners-production-timesheet-v2"
 COST_VERSION = "owners-cost-calculator-v1"
 COST_PILOT_VERSION = "owners-cost-calculator-pilot-v1"
-LABOR_RATE_VERSION = "owners-labor-reference-nov-2026"
+LABOR_RATE_VERSION = "owners-labor-nov-2026-dec-projection-v2"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
 MONTHS = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
 MONTH_REFERENCE_RATES = {

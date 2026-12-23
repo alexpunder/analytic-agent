@@ -1049,35 +1049,30 @@ def _commercial_table(rows, periods):
 
 
 def _production_table(areas, prior_label):
+    def value(series, metric, role="current", *, places=None):
+        full = _cell(series, metric, role=role, places=places)
+        return (
+            full
+            if _shown(full)
+            else _cell(
+                series, f"recorded_{metric}", role=role, places=places, suffix="*"
+            )
+        )
+
     rows = []
     for name, s in areas:
-        output = _find(s, "output_units")
         rows.append(
             (
                 name,
-                _cell(s, "output_units")
-                if output
-                else _cell(s, "recorded_output_units", suffix="*"),
-                _cell(s, "output_units", "recorded_output_units", role="previous"),
-                _trend(output),
-                _cell(s, "hours", "recorded_hours"),
-                _cell(s, "hours", "recorded_hours", role="previous"),
-                _cell(s, "productivity", "recorded_productivity", places=1),
-                _cell(
-                    s,
-                    "productivity",
-                    "recorded_productivity",
-                    role="previous",
-                    places=1,
-                ),
-                _cell(s, "labor_per_item", "recorded_labor_per_item", places=1),
-                _cell(
-                    s,
-                    "labor_per_item",
-                    "recorded_labor_per_item",
-                    role="previous",
-                    places=1,
-                ),
+                value(s, "output_units"),
+                value(s, "output_units", "previous"),
+                _trend(_find(s, "output_units")),
+                value(s, "hours"),
+                value(s, "hours", "previous"),
+                value(s, "productivity", places=1),
+                value(s, "productivity", "previous", places=1),
+                value(s, "labor_per_item", places=1),
+                value(s, "labor_per_item", "previous", places=1),
             )
         )
     return _table(
@@ -1504,14 +1499,31 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             _production_table(areas, prior_label),
         )
     )
-    if any(_find(s, "recorded_output_units") for _, s in areas):
+    production_notes = []
+    if any(
+        point and point.value is not None
+        for _, series in areas
+        for metric in series
+        if metric.current.definition_id.startswith("recorded_")
+        for point in (metric.current, metric.previous)
+    ):
+        production_notes.append(
+            "* Показатель рассчитан по учтённым строкам выпуска или часам табеля. "
+            "Изменение выпуска показывается при полном покрытии обеих недель."
+        )
+    if any(
+        source.binding_key == "production-labor-rate" and source.snapshot_id
+        for source in report.sources
+    ):
+        production_notes.append(
+            "₽/шт — оценка прямой оплаты по ноябрьским ставкам участков из методики. "
+            "Те же ставки используются для оценки декабря."
+        )
+    if production_notes:
         story.extend(
             (
                 Spacer(1, 5),
-                _callout(
-                    "* Выпуск по учтённым строкам включает изделия с подтверждённым участком и количеством в штуках.",
-                    size=8,
-                ),
+                _callout(*production_notes, size=8),
             )
         )
     products = [(row.entity.label, row.series) for row in production.retail_online_top]

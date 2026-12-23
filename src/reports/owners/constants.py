@@ -201,10 +201,13 @@ METRIC_SPECS = MappingProxyType(
         ),
         "timesheet_reference_hours": ("Часы в контрольном отчёте", Unit.HOUR),
         "timesheet_reference_delta": ("Табель минус контрольный отчёт", Unit.HOUR),
-        "recorded_productivity": ("Выработка по учтённым часам", Unit.ITEMS_PER_HOUR),
+        "recorded_productivity": (
+            "Выработка по учтённому выпуску и часам",
+            Unit.ITEMS_PER_HOUR,
+        ),
         "recorded_labor": ("Оценка оплаты по учтённым часам", Unit.MONEY),
         "recorded_labor_per_item": (
-            "Оплата на штуку по учтённым часам",
+            "Оценка оплаты на штуку по учтённому выпуску и часам",
             Unit.MONEY_PER_ITEM,
         ),
         "productivity": ("Производительность", Unit.ITEMS_PER_HOUR),

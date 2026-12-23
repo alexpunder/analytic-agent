@@ -45,7 +45,7 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v10"
+HYBRID_VERSION = "owners-weekly-sources-v11"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."
@@ -238,17 +238,28 @@ def build_hybrid_report(
             ):
                 continue
             historical = point(section, metric, period, channel, dimension)
-            if historical.value is None or current.value is None:
+            if historical.value is None:
                 continue
+            if current.value is None:
+                if channel != "production" or metric not in HYBRID_PRODUCTION_METRICS:
+                    continue
+                if not values:
+                    current = current.model_copy(
+                        update={"methodology_version": historical.methodology_version}
+                    )
             if historical.methodology_version != current.methodology_version:
                 continue
             values[role] = historical
-            if metric not in {
-                "cost_covered_rows",
-                "gross_margin_covered_rows",
-                "margin_percent_covered_rows",
-                "recorded_output_units",
-            }:
+            if (
+                current.value is not None
+                and not metric.startswith("recorded_")
+                and metric
+                not in {
+                    "cost_covered_rows",
+                    "gross_margin_covered_rows",
+                    "margin_percent_covered_rows",
+                }
+            ):
                 values[f"{role}_change"] = compare(current, historical)
         return MetricSeries(current=current, **values)
 

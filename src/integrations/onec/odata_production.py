@@ -29,9 +29,10 @@ from src.reports.owners.models import DateSpan
 ASSEMBLIES_VERSION = "onec-odata-production-assemblies-v1"
 MAX_ASSEMBLIES = 500
 EMPTY_GUID = UUID(int=0)
-PIECES_VERSION = "onec-odata-production-pieces-v1"
+PIECES_VERSION = "onec-odata-production-pieces-v2"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
 Area = Literal["candles", "diffusers", "body"]
+Assignment = Area | Literal["excluded"]
 
 
 class _Assembly(Contract):
@@ -52,9 +53,8 @@ class AssemblySnapshot(Contract):
 
 class ProductionProfile(Contract):
     scope_key: str = Field(pattern=r"^[a-f0-9]{64}$")
-    folders: dict[UUID, Area | Literal["excluded"]] = Field(
-        min_length=1, max_length=100
-    )
+    folders: dict[UUID, Assignment] = Field(min_length=1, max_length=100)
+    items: dict[UUID, Assignment] = Field(default_factory=dict, max_length=100)
 
     @model_validator(mode="after")
     def covers_areas(self):
@@ -173,7 +173,7 @@ async def _finished_products(client, base, assembly_ids, profile, allow_partial)
     untallied = 0
     for row in products:
         item = items[row.item]
-        area = areas[item.folder]
+        area = profile.items.get(row.item, areas[item.folder])
         if area == "excluded":
             continue
         if (
@@ -188,9 +188,13 @@ async def _finished_products(client, base, assembly_ids, profile, allow_partial)
             untallied += 1
             continue
         values[area] += int(row.quantity)
-    identity = "\n".join(
-        r.model_dump_json()
-        for r in sorted(products, key=lambda row: (row.document, row.number))
+    identity = (
+        profile.model_dump_json()
+        + "\n"
+        + "\n".join(
+            r.model_dump_json()
+            for r in sorted(products, key=lambda row: (row.document, row.number))
+        )
     )
     return values, identity, untallied
 

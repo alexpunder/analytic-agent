@@ -72,8 +72,10 @@ from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.hybrid_sections import WeeklyObservation, build_hybrid_report
-from src.reports.owners.models import OwnerReportRequest, WeekPeriod
+from src.reports.owners.models import DimensionRef, OwnerReportRequest, WeekPeriod
+from src.reports.owners.pdf import _fonts, _production_table
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
+from src.reports.owners.workbooks import LaborHours, WeeklyWorkbookFiles, WorkbookFile
 from src.storage.sqlite import SQLiteDatabase
 
 pytestmark = pytest.mark.anyio
@@ -236,6 +238,14 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         settings, period, transport=httpx.MockTransport(handle), profile=profile
     )
     assert output.output == {"candles": 12, "diffusers": 0, "body": 0}
+    overridden = await read_assembly_count(
+        settings,
+        period,
+        transport=httpx.MockTransport(handle),
+        profile=profile.model_copy(update={"items": {UUID(OTHER): "diffusers"}}),
+    )
+    assert overridden.output == {"candles": 0, "diffusers": 12, "body": 0}
+    assert overridden.content_id != output.content_id
     unit["Code"] = "163"
     with pytest.raises(ODataIssue, match="unmapped_assembly_product_or_unit"):
         await read_assembly_count(
@@ -249,6 +259,73 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         allow_partial_output=True,
     )
     assert partial.count == 1 and partial.untallied_rows == 1
+
+
+def test_december_production_keeps_previous_full_metrics_and_marks_partial_estimates(
+    settings, tmp_path, monkeypatch
+):
+    runtime = create_runtime()
+    file = WorkbookFile(body=b"synthetic", digest="timesheet-test")
+    service = HybridWeekService(
+        hybrid_archive(tmp_path / "owners.sqlite3", runtime.memory.owner_id),
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=settings,
+        wb=WBSettings(_env_file=None, mode="mock"),
+        marketplace=MarketplaceSettings(_env_file=None),
+        workbooks=WeeklyWorkbookFiles(file, file, file),
+    )
+    request = OwnerReportRequest(week_start=date(2026, 12, 14), include_yoy=False)
+    context = service._context(request, None)
+    current, previous = context.periods.current, context.periods.previous
+    area = DimensionRef(kind="area", id="candles", label="Свечи")
+    hours = LaborHours(
+        {"candles": Decimal(10), "diffusers": Decimal(0), "body": Decimal(0)},
+        {},
+        Decimal(0),
+        0,
+        (),
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.read_labor_hours",
+        lambda *_: {current.start: hours, previous.start: hours},
+    )
+    sources = tuple(
+        service._source(
+            context,
+            "onec-assemblies",
+            period,
+            snapshot_id="output-test",
+            version="output-test",
+        )
+        for period in (current, previous)
+    )
+    output = [
+        WeeklyObservation("production", "recorded_output_units", 200, sources[0], area),
+        WeeklyObservation("production", "output_units", 100, sources[1], area),
+    ]
+    labor_sources, labor = service._labor(context, output)
+    report = build_hybrid_report(
+        context,
+        report_id="production-check",
+        created_at=datetime.now().astimezone(),
+        sources=(*sources, *labor_sources),
+        observations=(*output, *labor),
+    )
+    section = next(
+        item for item in report.sections if item.id == SectionId.PRODUCTION_PRODUCTS
+    )
+    candles = next(row for row in section.payload.areas if row.entity == area)
+    metrics = {row.current.definition_id: row for row in candles.series}
+    assert metrics["recorded_productivity"].current.value == 20
+    assert metrics["recorded_labor_per_item"].current.value == Decimal("24.33")
+    assert metrics["productivity"].previous.value == 10
+    assert metrics["labor_per_item"].previous.value == Decimal("48.65")
+    assert metrics["output_units"].previous_change is None
+    _fonts()
+    cells = _production_table([(area.label, candles.series)], "нед. 50")._cellvalues[1]
+    values = [cell.getPlainText() for cell in cells]
+    assert values[1:4] == ["200*", "100", "—"]
+    assert values[6:] == ["20*", "10", "24,3*", "48,7"]
 
 
 def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(

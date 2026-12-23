@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from cx_Freeze import Executable, setup
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 RENDERER_RELEASE = "70.0"
 ARCHIVE_NAME = "weasyprint-windows-onefile.zip"
 ARCHIVE_SHA256 = "1f62721d818f963c3eb82e92ba0851e31d0fc0550224e5eb4c073cb295bc4f3d"
