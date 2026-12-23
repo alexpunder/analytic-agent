@@ -1,5 +1,6 @@
 """Локальный чат: uv run streamlit run src/main.py."""
 
+import sys
 from collections.abc import Iterator
 from threading import Lock
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 import streamlit as st
 from pydantic import ValidationError
 from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
+from streamlit.runtime import Runtime
 
 from src.agent.runtime import create_runtime
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
@@ -76,6 +78,9 @@ def main() -> None:
         ],
         key="app_section",
     )
+    if getattr(sys, "frozen", False) and st.sidebar.button("Закрыть «Сводку»"):
+        Runtime.instance().stop()
+        st.stop()
     if page != FORECAST_PAGE and REPORT_FORECAST_QUERY in st.query_params:
         del st.query_params[REPORT_FORECAST_QUERY]
     if page == OWNER_PAGE:

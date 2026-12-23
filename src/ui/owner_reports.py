@@ -31,7 +31,8 @@ from src.reports.owners.models import (
     SourceRef,
     SummaryPayload,
 )
-from src.reports.owners.pdf import render_report_pdf, report_pdf_filename
+from src.reports.owners.pdf import report_pdf_filename
+from src.reports.owners.pdf_exports import available_pdf_renderers, export_report_pdf
 from src.reports.owners.presentation import (
     CHANNELS,
     DATA_STATES,
@@ -381,13 +382,23 @@ def render_owner_snapshot(report: OwnerReport) -> None:
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
     if report.context.mode == "hybrid":
-        st.download_button(
-            "Скачать отчёт PDF",
-            data=lambda: render_report_pdf(report),
-            file_name=report_pdf_filename(report),
-            mime="application/pdf",
-            on_click="ignore",
-        )
+        renderers = available_pdf_renderers()
+        for renderer in renderers:
+            suffix = {"reportlab": "ReportLab", "weasyprint": "WeasyPrint"}[renderer]
+            label = (
+                f"Скачать отчёт PDF · {suffix}"
+                if len(renderers) > 1
+                else "Скачать отчёт PDF"
+            )
+            st.download_button(
+                label,
+                data=lambda selected=renderer: export_report_pdf(
+                    report, renderer=selected
+                ),
+                file_name=report_pdf_filename(report),
+                mime="application/pdf",
+                on_click="ignore",
+            )
     else:
         st.warning(
             "Демонстрационные показатели. Пропуски в данных отображаются как «—»."

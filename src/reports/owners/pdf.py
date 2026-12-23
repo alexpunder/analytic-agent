@@ -100,7 +100,25 @@ def _paragraph(text, *, size=9, bold=False, color=INK, align=TA_LEFT):
         textColor=color,
         alignment=align,
     )
-    return Paragraph(escape(str(text)), style)
+    return _PrintText(str(text), style)
+
+
+class _PrintText(Paragraph):
+    def __init__(self, text, style):
+        self.plain_text = text
+        super().__init__(escape(text), style)
+
+
+class _PrintTable(Table):
+    def __init__(self, data, widths, *, group_starts=(), total=False, cards=()):
+        self.print_data = data
+        self.print_widths = widths
+        self.group_starts = group_starts
+        self.has_total = total
+        self.cards = cards
+        super().__init__(
+            data, colWidths=widths, repeatRows=0 if cards else 1, hAlign="LEFT"
+        )
 
 
 class _RoundedBox(Flowable):
@@ -182,8 +200,12 @@ def _card_grid(cards, previous_label, year_label):
                 )
             )
         grid.append(cells + [""] * (7 - len(cells)))
-    table = Table(
-        grid, colWidths=(width, gap, width, gap, width, gap, width), hAlign="LEFT"
+    table = _PrintTable(
+        grid,
+        (width, gap, width, gap, width, gap, width),
+        cards=tuple(
+            cell for row in grid for cell in row if isinstance(cell, _RoundedBox)
+        ),
     )
     table.setStyle(
         TableStyle(
@@ -229,7 +251,7 @@ def _table(headers, rows, weights, *, text_columns=(0,), group_starts=(), total=
         ]
         for index, row in enumerate(rows)
     )
-    table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    table = _PrintTable(data, widths, group_starts=group_starts, total=total)
     style = [
         ("LINEBELOW", (0, 0), (-1, 0), 0.85, MUTED),
         ("LINEBELOW", (0, 1), (-1, -1), 0.35, LINE),
@@ -1111,13 +1133,9 @@ def report_pdf_filename(report: OwnerReport) -> str:
 
 def render_report_pdf(report: OwnerReport) -> bytes:
     """А4 с таблицами, графиками и источниками. Значения берутся из архива."""
-    _fonts()
     output = BytesIO()
     current = report.context.periods.current
-    is_month = isinstance(current, MonthPeriod)
-    report_title = (
-        "Отчёт руководителя за месяц" if is_month else "Еженедельный отчёт для ЛПР"
-    )
+    report_title = _report_title(report)
     period = period_label(current)
     doc = SimpleDocTemplate(
         output,
@@ -1141,6 +1159,21 @@ def render_report_pdf(report: OwnerReport) -> bytes:
         canvas.drawRightString(A4[0] - 38, 21, str(doc.page))
         canvas.restoreState()
 
+    doc.build(_report_story(report), onFirstPage=frame, onLaterPages=frame)
+    return output.getvalue()
+
+
+def _report_title(report: OwnerReport) -> str:
+    if isinstance(report.context.periods.current, MonthPeriod):
+        return "Отчёт руководителя за месяц"
+    return "Еженедельный отчёт для ЛПР"
+
+
+def _report_story(report: OwnerReport) -> list[Flowable]:
+    """Один набор печатных блоков для обоих форматов PDF."""
+    _fonts()
+    current = report.context.periods.current
+    is_month = isinstance(current, MonthPeriod)
     sections = {section.id: section for section in report.sections}
     summary = sections[SectionId.SUMMARY].payload
     economy = sections[SectionId.CHANNEL_ECONOMICS].payload
@@ -1161,7 +1194,7 @@ def render_report_pdf(report: OwnerReport) -> bytes:
             story.append(PageBreak())
         story.extend((_paragraph(title, size=21, bold=True), Spacer(1, 8)))
 
-    chapter(report_title)
+    chapter(_report_title(report))
     comparison = " · ".join(
         f"{label} {period_label(span)}"
         for label, span in (
@@ -1541,8 +1574,7 @@ def render_report_pdf(report: OwnerReport) -> bytes:
             ),
         )
     )
-    doc.build(story, onFirstPage=frame, onLaterPages=frame)
-    return output.getvalue()
+    return story
 
 
 def _source_name(key: str) -> str:

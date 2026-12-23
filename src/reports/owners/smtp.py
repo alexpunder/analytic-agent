@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.core.config import PROJECT_ROOT
 from src.reports.owners.mail import report_message
-from src.reports.owners.pdf import render_report_pdf
+from src.reports.owners.pdf_exports import export_report_pdf
 from src.reports.owners.store import MailOutcome, MailStatus, OwnerReportStore
 
 
@@ -161,7 +161,7 @@ async def deliver_working_report(
             sender=settings.sender,
             recipient=recipient,
             base_url=str(settings.report_base_url),
-            pdf=await asyncio.to_thread(render_report_pdf, report),
+            pdf=await asyncio.to_thread(export_report_pdf, report),
         )
         claim = await store.claim_mail(
             report_id,

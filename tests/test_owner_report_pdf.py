@@ -1,9 +1,27 @@
 """Структура сводной таблицы и оформление недельной динамики."""
 
+import asyncio
+import sys
+
+import pytest
+
 from src.reports.owners.calculations import compare
 from src.reports.owners.constants import ChannelId, Unit
-from src.reports.owners.models import ChannelRow, MetricSeries, ReportMetric, WeekPeriod
+from src.reports.owners.demo_service import demo_report_service
+from src.reports.owners.models import (
+    ChannelRow,
+    MetricSeries,
+    OwnerReportRequest,
+    ReportMetric,
+    WeekPeriod,
+)
 from src.reports.owners.pdf import GAIN, LOSS, _economy_tables, _fonts, _margin_rate
+from src.reports.owners.pdf_exports import (
+    available_pdf_renderers,
+    export_report_pdf,
+    weasyprint_executable,
+)
+from src.reports.owners.weasy_pdf import render_print_html
 
 
 def test_economics_table_groups_channels_and_highlights_signed_changes():
@@ -78,3 +96,27 @@ def test_margin_rate_marks_covered_revenue_denominator():
         data_status="complete",
     )
     assert _margin_rate((MetricSeries(current=current),)) == "84\u00a0%*"
+
+
+def test_print_html_and_reportlab_use_the_same_saved_snapshot(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENT_WEASYPRINT_EXE", raising=False)
+    service = demo_report_service(tmp_path / "owners.sqlite3")
+    run = asyncio.run(service.create(OwnerReportRequest(week_start="2026-11-30")))
+    report = asyncio.run(service.get(run.id))
+    html = render_print_html(report)
+    assert html.count('class="report-section"') == 7
+    assert html.count('class="chart"') >= 7
+    assert '<div class="cards">' in html and "10\u202f700" in html
+    assert "Маржа неделей раньше" in html and "Топ-5 товаров Розницы и ИМ" in html
+    assert "Ламода" not in html
+    assert export_report_pdf(report).startswith(b"%PDF-")
+
+
+def test_installed_exports_use_only_bundled_weasyprint(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_WEASYPRINT_EXE", str(tmp_path / "external.exe"))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Svodka-cli.exe"))
+    assert available_pdf_renderers() == ("weasyprint",)
+    assert weasyprint_executable() == tmp_path / "renderer" / "weasyprint.exe"
+    with pytest.raises(ValueError, match="недоступен"):
+        export_report_pdf(None, renderer="reportlab")

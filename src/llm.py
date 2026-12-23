@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx2
@@ -42,6 +41,7 @@ from src.analytics.wb_grounding import (
     wb_parts,
     with_grounded_response,
 )
+from src.core.config import PROJECT_ROOT
 from src.integrations.onec.odata import LIVE_ODATA_TOOLS
 from src.memory.context import recent_turns
 from src.reports.demand_forecast import PLAN_TOOL_NAME as PRODUCTION_PLAN_TOOL
@@ -86,7 +86,7 @@ class ReplyStatus:
 class ChatSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="LLM_",
-        env_file=Path(__file__).resolve().parents[1] / ".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )

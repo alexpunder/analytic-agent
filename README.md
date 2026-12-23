@@ -1157,6 +1157,40 @@ AnalyticAgent-Demo-Weekly`. После проверки удалите тест�
 Рабочий состав отчёта, повторяющееся расписание в контуре компании,
 корпоративный SMTP и список получателей проверяются отдельно.
 
+### Установщик «Сводки» для Windows x64
+
+Собрать MSI локально в Windows с Python 3.12 x64:
+
+```powershell
+uv run --locked --group freeze python deploy/windows/build_installer.py
+```
+
+Сборщик проверяет контрольную сумму официального архива WeasyPrint 70.0.
+Сохранённый архив можно передать через `--weasyprint-archive`. Готовый MSI
+попадает в `dist/`. В состав входят Python, интерфейс, шаблоны, WeasyPrint и
+библиотеки исполнения. Ярлык «Сводка» открывает интерфейс в браузере на
+`http://127.0.0.1:8517`. Кнопка «Закрыть „Сводку“» завершает локальное приложение.
+
+Настройки `.env`, входные документы `inputs/` и архив `data/` лежат в
+`%LOCALAPPDATA%\Svodka` отдельно от файлов установки. При первом запуске там
+появляется `.env.example`. `Svodka-cli.exe profile` открывает эту папку.
+`Svodka-cli.exe report` поддерживает команды `scripts.weekly_owner_report`,
+включая выпуск, экспорт и отправку готового PDF. `Svodka-cli.exe schedule`
+запускает существующий тик пилотного выпуска розницы.
+
+В установленном приложении PDF для скачивания и отправки строится только
+через WeasyPrint. В разработке доступны оба экспорта. Чтобы сравнить их,
+укажите путь к официальному `weasyprint.exe` в `AGENT_WEASYPRINT_EXE`:
+
+```powershell
+$env:AGENT_WEASYPRINT_EXE = 'C:\tools\WeasyPrint\weasyprint.exe'
+uv run python -m scripts.weekly_owner_report pdf REPORT_ID reportlab.pdf --renderer reportlab
+uv run python -m scripts.weekly_owner_report pdf REPORT_ID weasyprint.pdf --renderer weasyprint
+```
+
+Оба варианта читают один сохранённый снимок. Графики используют ту же разметку,
+печатные таблицы и карточки WeasyPrint оформлены шаблоном HTML и CSS.
+
 ## Подготовка недельной истории спроса
 
 Доступность заголовков в рабочей 1С можно проверить по нескольким закрытым
