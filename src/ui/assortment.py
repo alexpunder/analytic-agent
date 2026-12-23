@@ -177,10 +177,16 @@ def render_catalog(settings):
     if row.channel not in MARKET_IDS or row.article:
         with st.expander("Сопоставление с 1С"):
             render_link(store, report, catalog, row)
+    forecast = render_forecast(store, report, catalog, row)
     if weasyprint_executable():
         st.download_button(
             "Карточка PDF",
-            data=lambda: product_pdf(report, catalog, [row]),
+            data=lambda: product_pdf(
+                report,
+                catalog,
+                [row],
+                forecast if forecast and forecast.level == "product" else None,
+            ),
             file_name="product.pdf",
             mime="application/pdf",
             on_click="ignore",
@@ -266,3 +272,120 @@ def render_link(store, report, catalog, row):
                 st.success("Соответствие сохранено локально.")
             except ValueError:
                 st.warning("Проверьте ID характеристики и товар.")
+
+
+def render_forecast(store, report, catalog, row):
+    import pandas as pd
+
+    from src.analytics.sales_projection import HORIZONS, NAMES
+    from src.reports.product_forecast import (
+        compare_actuals,
+        create_projection,
+        get_projection,
+    )
+
+    st.subheader("Прогноз продаж")
+    levels = {"product": "Товар", "group": "Группа", "channel": "Канал"}
+    if not row.group:
+        levels.pop("group")
+    if row.channel in MARKET_IDS and not row.article:
+        levels.pop("product")
+    level = st.radio(
+        "Детализация", list(levels), format_func=levels.get, horizontal=True
+    )
+    horizon = st.selectbox("Горизонт в неделях", HORIZONS, index=1)
+    projection = asyncio.run(get_projection(store, catalog, row, level, horizon))
+    progress = st.empty()
+    try:
+        if st.button(
+            "Обновить прогноз и историю" if projection else "Рассчитать прогноз"
+        ):
+            progress.caption("Собираем закрытые недели до конца выбранного периода…")
+            projection = asyncio.run(
+                create_projection(
+                    store,
+                    report,
+                    catalog,
+                    row,
+                    level,
+                    horizon,
+                    progress=progress.caption,
+                    refresh=bool(projection),
+                )
+            )
+        if not projection:
+            st.caption(
+                "Используем до 104 полных недель. Спрос при отсутствии товара неизвестен."
+            )
+            return None
+        st.write(projection.label)
+        st.caption(
+            f"С {projection.cutoff:%d.%m.%Y} · {len(projection.history)} недель истории · реализация за вычетом возвратов, шт."
+        )
+        st.write(projection.description())
+        for issue in projection.issues:
+            st.caption(issue)
+        if projection.predictions and st.button("Сверить с фактическими продажами"):
+            st.session_state["actual_" + projection.id] = asyncio.run(
+                compare_actuals(store, report, row, projection, progress.caption)
+            )
+        actual = st.session_state.get("actual_" + projection.id)
+        if actual == {}:
+            st.info("Нет подтверждённых фактических продаж за прогнозные недели.")
+        if projection.history:
+            data = pd.DataFrame(
+                {
+                    label: {d: float(v) for d, v in values.items()}
+                    for label, values in (
+                        ("Продажи", projection.history),
+                        ("Прогноз", projection.predictions),
+                        ("Факт", actual or {}),
+                    )
+                    if values
+                }
+            )
+            st.line_chart(data.sort_index())
+        if projection.predictions:
+            st.dataframe(
+                [
+                    {
+                        "Начало недели": d,
+                        "Прогноз, шт.": v,
+                        "Факт": (actual or {}).get(d),
+                        "Ошибка, шт.": v - actual[d]
+                        if actual and d in actual
+                        else None,
+                    }
+                    for d, v in sorted(projection.predictions.items())
+                ],
+                hide_index=True,
+            )
+        if projection.scores:
+            with st.expander("Сравнение методов на прошедших неделях"):
+                st.dataframe(
+                    [
+                        {
+                            "Метод": NAMES[s.method],
+                            "MAE, шт.": s.mae,
+                            "WAPE, %": s.wape,
+                            "Смещение, шт.": s.bias,
+                            "Окон": s.folds,
+                            "Недель": s.count,
+                        }
+                        for s in projection.scores
+                    ],
+                    hide_index=True,
+                )
+        st.caption(
+            "Ретроспектива по датам продаж. Пропуски не считаются нулями. Факт при дефиците может занижать спрос."
+        )
+        return projection
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        st.warning(
+            str(exc)
+            if isinstance(exc, RaskError)
+            else "Не удалось проверить историю продаж."
+        )
+        return None
+    finally:
+        progress.empty()
