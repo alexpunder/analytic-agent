@@ -47,6 +47,7 @@ class AssemblySnapshot(Contract):
     count: int
     content_id: str
     output: dict[Area, int] | None = None
+    untallied_rows: int = Field(default=0, ge=0)
 
 
 class ProductionProfile(Contract):
@@ -106,7 +107,37 @@ async def _by_keys(client, base, resource, projection, keys):
     return rows
 
 
-async def _finished_products(client, base, assembly_ids, profile):
+async def _folder_areas(client, base, folders, profile):
+    parents = {}
+    frontier = set(folders) - profile.folders.keys() - {EMPTY_GUID}
+    for _ in range(12):
+        if not frontier:
+            break
+        rows = await _by_keys(
+            client, base, ITEM_RESOURCE, ASSEMBLY_ITEM_FIELDS, frontier
+        )
+        for raw in rows:
+            folder_id, parent = UUID(raw["Ref_Key"]), UUID(raw["Parent_Key"])
+            if folder_id not in frontier or folder_id in parents:
+                raise ODataIssue("invalid_assembly_catalog_folders")
+            parents[folder_id] = parent
+        frontier = (
+            {parents[key] for key in frontier if key in parents}
+            - profile.folders.keys()
+            - parents.keys()
+            - {EMPTY_GUID}
+        )
+    areas = {}
+    for folder in folders:
+        current, visited = folder, set()
+        while current in parents and current not in visited:
+            visited.add(current)
+            current = parents[current]
+        areas[folder] = profile.folders.get(current)
+    return areas
+
+
+async def _finished_products(client, base, assembly_ids, profile, allow_partial):
     products = [
         _Product.model_validate(row)
         for row in await _by_keys(
@@ -135,10 +166,14 @@ async def _finished_products(client, base, assembly_ids, profile):
         {r.unit for r in catalog},
     )
     piece_keys = {UUID(row["Ref_Key"]) for row in units if str(row["Code"]) == "796"}
+    areas = await _folder_areas(
+        client, base, {item.folder for item in catalog}, profile
+    )
     values = dict.fromkeys(AREAS, 0)
+    untallied = 0
     for row in products:
         item = items[row.item]
-        area = profile.folders.get(item.folder)
+        area = areas[item.folder]
         if area == "excluded":
             continue
         if (
@@ -148,13 +183,16 @@ async def _finished_products(client, base, assembly_ids, profile):
             or row.unit_type != "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"
             or row.quantity != row.quantity.to_integral_value()
         ):
-            raise ODataIssue("unmapped_assembly_product_or_unit")
+            if not allow_partial:
+                raise ODataIssue("unmapped_assembly_product_or_unit")
+            untallied += 1
+            continue
         values[area] += int(row.quantity)
     identity = "\n".join(
         r.model_dump_json()
         for r in sorted(products, key=lambda row: (row.document, row.number))
     )
-    return values, identity
+    return values, identity, untallied
 
 
 async def read_assembly_count(
@@ -163,6 +201,7 @@ async def read_assembly_count(
     *,
     transport=None,
     profile: ProductionProfile | None = None,
+    allow_partial_output: bool = False,
 ) -> AssemblySnapshot:
     """Прочитать проведённые сборки и штучный выпуск по участкам разрешённой недели."""
     if not settings.permits_report(period.start, period.end):
@@ -171,6 +210,7 @@ async def read_assembly_count(
     seen = {}
     output = None
     identity = ""
+    untallied = 0
     try:
         async with open_odata_client(
             settings, base, transport, assemblies=True
@@ -205,7 +245,9 @@ async def read_assembly_count(
                         raise ODataIssue("invalid_assembly_rows")
                     seen[row.id] = row.model_dump_json()
             if profile is not None:
-                output, identity = await _finished_products(client, base, seen, profile)
+                output, identity, untallied = await _finished_products(
+                    client, base, seen, profile, allow_partial_output
+                )
     except (ValidationError, KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, ODataIssue):
             raise
@@ -215,4 +257,5 @@ async def read_assembly_count(
         count=len(seen),
         content_id=hashlib.sha256(content.encode()).hexdigest(),
         output=output,
+        untallied_rows=untallied,
     )

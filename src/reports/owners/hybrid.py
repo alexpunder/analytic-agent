@@ -408,6 +408,7 @@ class HybridWeekService:
         if not claim.acquired:
             return claim.run
         try:
+            period = context.periods.current
             # У каждого коннектора собственный дедлайн. Сбой одного источника
             # не отменяет готовые данные остальных.
             (
@@ -420,9 +421,9 @@ class HybridWeekService:
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
                 self._marketplaces(context, rask_inputs),
-                self._shipments(context, profile, profile_issue),
-                self._production(context, production_profile, production_issue),
-                self._products(context, profile),
+                self._shipments(context, profile, profile_issue, period),
+                self._production(context, production_profile, production_issue, period),
+                self._products(context, profile, period),
                 self._inventory(context, inventory_profile),
             )
             parts = (
@@ -434,11 +435,47 @@ class HybridWeekService:
                 inventory,
             )
             cost_audit = ()
+            production_rows = list(production[1])
+            comparison_parts = []
+            top_ids = {row.dimension.id for row in products[1] if row.dimension}
+            for historical in (context.periods.previous, context.periods.year_ago):
+                if (
+                    historical is None
+                    or isinstance(period, MonthPeriod)
+                    or not self.onec.permits_report(historical.start, historical.end)
+                ):
+                    continue
+                (
+                    prior_shipments,
+                    prior_production,
+                    prior_products,
+                ) = await asyncio.gather(
+                    self._shipments(context, profile, profile_issue, historical),
+                    self._production(
+                        context, production_profile, production_issue, historical
+                    ),
+                    self._products(context, profile, historical, top_ids=top_ids),
+                )
+                production_rows.extend(prior_production[1])
+                comparison_parts.extend(
+                    (prior_shipments, prior_production, prior_products[:2])
+                )
+                if self.workbooks is not None:
+                    prior_cost = self._costing(
+                        context,
+                        prior_products,
+                        retail[1] + prior_shipments[1],
+                        historical,
+                    )
+                    comparison_parts.append(prior_cost[:2])
             if self.workbooks is not None:
-                labor = self._labor(context, production[1])
-                costing = self._costing(context, products, retail[1] + shipments[1])
+                labor = self._labor(context, production_rows)
+                costing = self._costing(
+                    context, products, retail[1] + shipments[1], period
+                )
                 parts = (*parts, labor, costing[:2])
                 cost_audit = costing[2]
+            parts = (*parts, *comparison_parts)
             report = build_hybrid_report(
                 context,
                 report_id=claim.run.id,
@@ -540,8 +577,8 @@ class HybridWeekService:
             issue = "Период для сбора остатков не разрешён"
         return [self._source(context, key, period, note=(issue,))], []
 
-    async def _products(self, context, profile):
-        period, key = context.periods.current, "onec-product-lines"
+    async def _products(self, context, profile, period, *, top_ids=None):
+        key = "onec-product-lines"
         issue = "Профиль каналов 1С не задан"
         if profile:
             try:
@@ -569,7 +606,12 @@ class HybridWeekService:
                     for channel, value in result.quantities.items()
                     if channel != ChannelId.RETAIL
                 ]
-                for row in result.top:
+                ranks = (
+                    result.top
+                    if top_ids is None
+                    else (row for row in result.ranked if str(row.id) in top_ids)
+                )
+                for row in ranks:
                     dimension = DimensionRef(
                         kind="product", id=str(row.id), label=row.label
                     )
@@ -614,9 +656,9 @@ class HybridWeekService:
                 )
             ], []
         output = {
-            row.dimension.id: row
+            (row.source.period.start, row.dimension.id if row.dimension else None): row
             for row in production
-            if row.metric == "output_units" and row.dimension
+            if row.metric == "output_units"
         }
         reference_file = self.workbooks.labor_reference
         reference = None
@@ -726,22 +768,7 @@ class HybridWeekService:
                         "production", prefix + "hours", hours, source, dimension
                     )
                 )
-                # Для предыдущего периода вывод выпуска и ссылки доступны только из снимка 1С того периода.
-                actual = None
-                if period == periods.current:
-                    actual = (
-                        output.get(area)
-                        if area is not None
-                        else next(
-                            (
-                                row
-                                for row in production
-                                if row.metric == "output_units"
-                                and row.dimension is None
-                            ),
-                            None,
-                        )
-                    )
+                actual = output.get((period.start, area))
                 if actual and hours:
                     rows.append(
                         WeeklyObservation(
@@ -779,8 +806,8 @@ class HybridWeekService:
                         )
         return results, rows
 
-    def _costing(self, context, products, observed):
-        period, key = context.periods.current, "owner-calculator"
+    def _costing(self, context, products, observed, period):
+        key = "owner-calculator"
         file = self.workbooks.calculator
         profile_file = self.workbooks.sku_profile
         try:
@@ -814,7 +841,8 @@ class HybridWeekService:
             return [self._source(context, key, period, note=(note[:500],))], [], ()
         extended = period.end > profile.valid_through
         notes = [
-            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through})."
+            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through}).",
+            "Для того же ID и названия SKU используются согласованные базовые карточки из других каналов.",
         ]
         if extended:
             start = max(period.start, profile.valid_through + timedelta(days=1))
@@ -846,6 +874,11 @@ class HybridWeekService:
             metrics = {
                 "cost_covered_rows": result.direct_cost,
                 "cost_revenue_coverage": result.coverage,
+                "gross_margin_covered_rows": rounded(
+                    result.audit.known_revenue - result.direct_cost
+                )
+                if result.coverage is not None and result.coverage > 0
+                else None,
                 "cost": result.net_cost,
                 "gross_margin": result.gross_margin,
                 "margin_percent": result.margin_percent,
@@ -857,14 +890,17 @@ class HybridWeekService:
             )
         return [ref], rows, tuple(result.audit for result in values.values())
 
-    async def _production(self, context, profile, profile_issue):
-        period, key = context.periods.current, "onec-assemblies"
+    async def _production(self, context, profile, profile_issue, period):
+        key = "onec-assemblies"
         try:
             async with asyncio.timeout(100 if isinstance(period, MonthPeriod) else 25):
                 if profile is not None:
                     try:
                         assemblies = await read_assembly_count(
-                            self.onec, period, profile=profile
+                            self.onec,
+                            period,
+                            profile=profile,
+                            allow_partial_output=True,
                         )
                     except ODataIssue as exc:
                         profile_issue = exc.code
@@ -896,6 +932,13 @@ class HybridWeekService:
                 "Готовые изделия из строк «Продукция» проведённых сборок по заказам, в штуках по участкам. Часы берутся из табеля."
                 if assemblies.output is not None
                 else f"Число документов сборки по заказам. Выпуск в штуках: {profile_issue or 'профиль участков не настроен'}.",
+            )
+            + (
+                (
+                    f"Выпуск учтён частично: не подтверждены участок или штуки в {assemblies.untallied_rows} строках.",
+                )
+                if assemblies.untallied_rows
+                else ()
             ),
         )
         rows = [
@@ -904,10 +947,13 @@ class HybridWeekService:
             )
         ]
         if assemblies.output is not None:
+            metric = (
+                "recorded_output_units" if assemblies.untallied_rows else "output_units"
+            )
             rows.append(
                 WeeklyObservation(
                     "production",
-                    "output_units",
+                    metric,
                     sum(assemblies.output.values()),
                     source,
                 )
@@ -915,7 +961,7 @@ class HybridWeekService:
             rows.extend(
                 WeeklyObservation(
                     "production",
-                    "output_units",
+                    metric,
                     count,
                     source,
                     DimensionRef(kind="area", id=area, label=AREAS[area]),
@@ -924,8 +970,7 @@ class HybridWeekService:
             )
         return [source], rows
 
-    async def _shipments(self, context, profile, profile_issue):
-        period = context.periods.current
+    async def _shipments(self, context, profile, profile_issue, period):
         rules = {rule.domain: rule for rule in profile.rules} if profile else {}
         results, rows = [], []
         invoice_coverage = []
@@ -956,7 +1001,7 @@ class HybridWeekService:
                         snapshot_id=digest,
                         version=SHIPMENTS_VERSION,
                         note=(
-                            "Суммы проведённых расходных накладных выбранных покупателей. История, возвраты и товарные единицы не включены.",
+                            "Суммы проведённых расходных накладных выбранных покупателей за указанный период. Возвраты и штуки учитываются отдельными источниками.",
                         ),
                     )
                     values = {

@@ -241,6 +241,14 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         await read_assembly_count(
             settings, period, transport=httpx.MockTransport(handle), profile=profile
         )
+    partial = await read_assembly_count(
+        settings,
+        period,
+        transport=httpx.MockTransport(handle),
+        profile=profile,
+        allow_partial_output=True,
+    )
+    assert partial.count == 1 and partial.untallied_rows == 1
 
 
 def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
@@ -357,7 +365,7 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
             config, day, transport=httpx.MockTransport(_endpoint)
         )
 
-    async def assembly(*args):
+    async def assembly(*args, **kwargs):
         return AssemblySnapshot(
             count=2,
             content_id="synthetic-document-digest",

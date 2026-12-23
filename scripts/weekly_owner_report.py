@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from datetime import date
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -16,6 +17,7 @@ from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.models import MonthlyOwnerReportRequest, OwnerReportRequest
+from src.reports.owners.pdf import render_report_pdf
 from src.reports.owners.smtp import SmtpSettings, deliver_working_report, smtp_address
 from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.storage.sqlite import SQLiteDatabase
@@ -61,6 +63,14 @@ async def _run(args, app):
         return await store.get(args.id)
     if args.action == "status":
         return await store.status(args.id)
+    if args.action == "pdf":
+        report = await store.get(args.id)
+        if report is None:
+            raise ValueError("Готовый отчёт для PDF недоступен.")
+        content = await asyncio.to_thread(render_report_pdf, report)
+        with args.output.open("xb") as output:
+            output.write(content)
+        return {"id": report.id, "pdf": str(args.output)}
     recipient = smtp_address(args.send_to) if args.send_to is not None else None
     smtp = SmtpSettings() if recipient else None
     if args.action == "send":
@@ -97,6 +107,11 @@ def main() -> int:
     month.add_argument("--yoy", action="store_true")
     for action in ("get", "status"):
         commands.add_parser(action).add_argument("id")
+    pdf = commands.add_parser(
+        "pdf", help="Сохранить PDF из архива без запросов к источникам"
+    )
+    pdf.add_argument("id")
+    pdf.add_argument("output", type=Path)
     refresh = commands.add_parser("refresh")
     refresh.add_argument("id")
     for command in (create, month, refresh):
@@ -127,7 +142,7 @@ def main() -> int:
         return 2
     if isinstance(result, dict):
         print(json.dumps(result, ensure_ascii=False))
-        return int(result["delivery"] != "sent")
+        return int("delivery" in result and result["delivery"] != "sent")
     print(result.model_dump_json(indent=2))
     return int(result.status == "failed")
 

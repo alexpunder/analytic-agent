@@ -31,6 +31,7 @@ from src.reports.owners.models import (
     SourceRef,
     SummaryPayload,
 )
+from src.reports.owners.pdf import render_report_pdf, report_pdf_filename
 from src.reports.owners.presentation import (
     CHANNELS,
     DATA_STATES,
@@ -380,9 +381,12 @@ def render_owner_snapshot(report: OwnerReport) -> None:
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
     if report.context.mode == "hybrid":
-        st.warning(
-            "Рабочие и тестовые источники показаны раздельно. Общий итог компании "
-            "появится после сверки покрытия каналов."
+        st.download_button(
+            "Скачать отчёт PDF",
+            data=lambda: render_report_pdf(report),
+            file_name=report_pdf_filename(report),
+            mime="application/pdf",
+            on_click="ignore",
         )
     else:
         st.warning(

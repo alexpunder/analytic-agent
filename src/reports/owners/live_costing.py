@@ -53,6 +53,19 @@ def calculate_costs(
         normalized(box) not in book.boxes for box in profile.reseller_packs.values()
     ):
         raise ValueError("Карта упаковки ссылается на отсутствующую цену")
+    known_items = defaultdict(list)
+    for link in profile.links:
+        known_items[link.item].append(link)
+    shared = {
+        item: links[0]
+        for item, links in known_items.items()
+        if all(
+            link.factor == link.divisor
+            and normalized(link.card) == normalized(links[0].card)
+            and normalized(link.label) == normalized(links[0].label)
+            for link in links
+        )
+    }
     grouped = defaultdict(list)
     for row in sales:
         grouped[row.channel].append(row)
@@ -65,7 +78,11 @@ def calculate_costs(
             missing = []
             fallback_count = 0
             for row in rows:
-                link = by_id.get((channel, row.item)) or by_id.get((None, row.item))
+                link = (
+                    by_id.get((channel, row.item))
+                    or by_id.get((None, row.item))
+                    or shared.get(row.item)
+                )
                 amount = None
                 if row.coffee:
                     amount = row.revenue * COFFEE_COST

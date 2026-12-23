@@ -128,7 +128,11 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         valid_from=WEEK.start,
         valid_through=WEEK.end,
         version="test",
-        links=(CostLink(item=id_, label="Свеча", card="Свеча"),),
+        links=(
+            CostLink(
+                item=id_, label="Свеча", card="Свеча", channel=ChannelId.GOLDEN_APPLE
+            ),
+        ),
         reseller_packs={packing: "ЗЯ вкладыш тест"},
     )
     sales = (
@@ -170,6 +174,18 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     assert result[ChannelId.GOLDEN_APPLE].net_cost == Decimal(78)
     assert result[ChannelId.GOLDEN_APPLE].gross_margin == Decimal(132)
     assert result[ChannelId.RETAIL].net_cost == Decimal(-72)
+    scaled = profile.model_copy(
+        update={"links": (profile.links[0].model_copy(update={"factor": Decimal(2)}),)}
+    )
+    scoped = calculate_costs(
+        sales,
+        {ChannelId.GOLDEN_APPLE: Decimal(210), ChannelId.RETAIL: Decimal(-200)},
+        book,
+        scaled,
+        WEEK,
+    )
+    assert scoped[ChannelId.GOLDEN_APPLE].net_cost == Decimal(150)
+    assert scoped[ChannelId.RETAIL].net_cost is None
     following = WeekPeriod(
         start=WEEK.start + timedelta(days=7), end=WEEK.end + timedelta(days=7)
     )

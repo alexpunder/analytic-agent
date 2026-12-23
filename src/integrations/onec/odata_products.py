@@ -76,6 +76,7 @@ class WeeklyProducts(Contract):
     quantities: dict[ChannelId, Exact]
     top: tuple[ProductRank, ...]
     sales: tuple[CostSale, ...] = ()
+    ranked: tuple[ProductRank, ...] = ()
 
 
 async def _by_key(client, base, resource, projection, keys, limit):
@@ -255,7 +256,7 @@ async def read_weekly_products(
                     ranked_units[item.id] += sign * row.quantity
         candidates = sorted(revenue, key=lambda id_: (-revenue[id_], id_))
         online_included = ChannelId.ONLINE in quantities
-        top = (
+        ranked = (
             tuple(
                 ProductRank(
                     id=id_,
@@ -263,7 +264,7 @@ async def read_weekly_products(
                     revenue=revenue[id_],
                     units=ranked_units[id_],
                 )
-                for id_ in candidates[:TOP_PRODUCTS]
+                for id_ in candidates
             )
             if online_included and profile.product_exclusion_folders
             else ()
@@ -295,13 +296,14 @@ async def read_weekly_products(
         content = repr(
             (
                 sorted(quantities.items()),
-                tuple(r.model_dump_json() for r in top),
+                tuple(r.model_dump_json() for r in ranked),
                 tuple(r.model_dump_json() for r in sales),
             )
         )
         return WeeklyProducts(
             content_id=hashlib.sha256(content.encode()).hexdigest(),
             quantities=quantities,
-            top=top,
+            top=ranked[:TOP_PRODUCTS],
             sales=sales,
+            ranked=ranked,
         )

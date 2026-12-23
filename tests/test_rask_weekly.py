@@ -1,6 +1,7 @@
 """Сверка REST и XLSX в недельной сводке, включая разрывы календаря."""
 
 import json
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from email import policy
@@ -340,9 +341,16 @@ async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
     message = BytesParser(policy=policy.default).parsebytes(attempts[1])
     assert message["Message-ID"] == f"<{run.id}@verified.example.test>"
     assert "Демо" not in message["Subject"]
-    html = message.get_body(("html",)).get_content()
-    assert html.count("<section>") == 7
-    assert f"https://reports.example.test/app?owner_report={run.id}" in html
+    assert message.get_body(("html",)) is None
+    assert (
+        f"https://reports.example.test/app?owner_report={run.id}"
+        in message.get_body(("plain",)).get_content()
+    )
+    (attachment,) = message.iter_attachments()
+    assert attachment.get_content_type() == "application/pdf"
+    assert attachment.get_filename() == "owner-report-2026-11-30-2026-12-06-v1.pdf"
+    pdf = attachment.get_payload(decode=True)
+    assert pdf.startswith(b"%PDF-") and len(re.findall(rb"/Type /Page\b", pdf)) >= 7
 
 
 @pytest.mark.anyio

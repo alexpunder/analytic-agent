@@ -156,6 +156,7 @@ METRIC_SPECS = MappingProxyType(
         "margin_percent": ("Маржинальность", Unit.PERCENT),
         "operating_profit": ("Операционная прибыль", Unit.MONEY),
         "cost_covered_rows": ("Себестоимость по оценённым строкам", Unit.MONEY),
+        "gross_margin_covered_rows": ("Валовая маржа по оценённым строкам", Unit.MONEY),
         "cost_revenue_coverage": (
             "Покрытие положительной выручки оценкой",
             Unit.PERCENT,
@@ -183,6 +184,7 @@ METRIC_SPECS = MappingProxyType(
         "revenue_per_client": ("Выручка на клиента", Unit.MONEY_PER_CLIENT),
         "top5_share": ("Доля пяти крупнейших клиентов", Unit.PERCENT),
         "output_units": ("Выпуск", Unit.ITEM),
+        "recorded_output_units": ("Выпуск по учтённым строкам 1С", Unit.ITEM),
         "production_order_assemblies": (
             "Проведённые сборки по заказам производства",
             Unit.DOCUMENT,

@@ -17,6 +17,7 @@ from src.reports.owners.html import (
     render_report_html,
 )
 from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
+from src.reports.owners.pdf import report_pdf_filename
 from src.reports.owners.presentation import DATA_STATES, REPORT_QUERY_KEY
 from src.reports.owners.store import MailOutcome, MailStatus, OwnerReportStore
 
@@ -49,6 +50,7 @@ def report_message(
     sender: str = SENDER,
     recipient: str = RECIPIENT,
     base_url: str = "http://127.0.0.1:8501/",
+    pdf: bytes | None = None,
 ) -> bytes:
     """Сформировать самодостаточное письмо и ссылку на его снимок."""
     period = report.context.periods.current
@@ -79,9 +81,19 @@ def report_message(
         f"Открыть отчёт и задать вопрос в приложении — {report_url}\n",
         cte="quoted-printable",
     )
-    msg.add_alternative(
-        render_report_html(report, report_url), subtype="html", cte="quoted-printable"
-    )
+    if pdf is not None:
+        msg.add_attachment(
+            pdf,
+            maintype="application",
+            subtype="pdf",
+            filename=report_pdf_filename(report),
+        )
+    elif demo:
+        msg.add_alternative(
+            render_report_html(report, report_url),
+            subtype="html",
+            cte="quoted-printable",
+        )
     return msg.as_bytes()
 
 

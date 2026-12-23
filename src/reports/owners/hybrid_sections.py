@@ -44,7 +44,7 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v8"
+HYBRID_VERSION = "owners-weekly-sources-v9"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."
@@ -67,6 +67,7 @@ NO_PRODUCTION_PROFILE = "Часы и труд берутся из произво
 NO_FINANCE = "Маржа рассчитана при полном покрытии рабочей выручки. У площадок заказы, реализация и начисления учитываются отдельно."
 HYBRID_PRODUCTION_METRICS = (
     *PRODUCTION_METRICS,
+    "recorded_output_units",
     "recorded_hours",
     "recorded_productivity",
     "recorded_labor",
@@ -241,7 +242,12 @@ def build_hybrid_report(
             if historical.methodology_version != current.methodology_version:
                 continue
             values[role] = historical
-            values[f"{role}_change"] = compare(current, historical)
+            if metric not in {
+                "cost_covered_rows",
+                "gross_margin_covered_rows",
+                "recorded_output_units",
+            }:
+                values[f"{role}_change"] = compare(current, historical)
         return MetricSeries(current=current, **values)
 
     def revenue_point(period, channels, definition="revenue", variant=""):
@@ -338,7 +344,17 @@ def build_hybrid_report(
                     and key in {"cost", "gross_margin", "margin_percent"}
                     else series(section, key, channel)
                     for key in (
-                        (*metrics, *RASK_METRICS)
+                        (
+                            "revenue",
+                            "rask_cost",
+                            "rask_gross_margin",
+                            "rask_margin_percent",
+                            "rask_operating_profit",
+                            "rask_ebitda",
+                        )
+                        if section == SectionId.CHANNEL_ECONOMICS
+                        and channel in rask_channels
+                        else (*metrics, *RASK_METRICS)
                         if section == SectionId.MARKETPLACES
                         and channel in rask_channels
                         else metrics
@@ -438,7 +454,12 @@ def build_hybrid_report(
                 rows=channels(
                     SectionId.CHANNEL_ECONOMICS,
                     tuple(ChannelId),
-                    (*ECONOMIC_METRICS, "cost_covered_rows", "cost_revenue_coverage"),
+                    (
+                        *ECONOMIC_METRICS,
+                        "cost_covered_rows",
+                        "cost_revenue_coverage",
+                        "gross_margin_covered_rows",
+                    ),
                 ),
             ),
             NO_FINANCE,
