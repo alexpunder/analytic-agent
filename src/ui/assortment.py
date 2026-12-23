@@ -178,6 +178,13 @@ def render_catalog(settings):
         with st.expander("Сопоставление с 1С"):
             render_link(store, report, catalog, row)
     forecast = render_forecast(store, report, catalog, row)
+    if (
+        settings.production_planning_enabled
+        and forecast
+        and forecast.level == "product"
+        and forecast.predictions
+    ):
+        render_planning(settings, store, report, catalog, row, forecast)
     if weasyprint_executable():
         st.download_button(
             "Карточка PDF",
@@ -389,3 +396,56 @@ def render_forecast(store, report, catalog, row):
         return None
     finally:
         progress.empty()
+
+
+def render_planning(settings, store, report, catalog, row, forecast):
+    from src.reports.product_planning import create_product_plan
+    from src.ui.production_plan import PAGE as PLAN_PAGE
+
+    if row.channel in catalog.incomplete or (
+        row.channel in MARKET_IDS and not row.article
+    ):
+        st.caption("План недоступен до сверки товарного отчёта.")
+        return
+    if not asyncio.run(link_for(store, report, row)):
+        st.caption(
+            "Для проекта выпуска подтвердите товар в блоке «Сопоставление с 1С»."
+        )
+        return
+    key = f"bundle_{catalog.id}_{forecast.horizon}"
+    options = {x.uid: x for x in catalog.rows}
+    if st.button("Добавить прогноз в расчёт выпуска"):
+        st.session_state[key] = list(
+            dict.fromkeys([*st.session_state.get(key, []), row.uid])
+        )
+    if not st.session_state.get(key):
+        return
+    chosen = st.multiselect(
+        "План по выбранным каналам и товарам",
+        st.session_state[key],
+        default=st.session_state[key],
+        format_func=lambda x: f"{CHANNELS[options[x].channel]} · {options[x].label}",
+    )
+    if chosen and st.button("Пересчитать выпуск и сырьё"):
+        try:
+            with st.spinner("Сверяем спецификации, остатки и поступления 1С…"):
+                saved = asyncio.run(
+                    create_product_plan(
+                        settings,
+                        store,
+                        report,
+                        catalog,
+                        [options[k] for k in chosen],
+                        forecast.horizon,
+                    )
+                )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            st.warning(
+                str(exc)
+                if type(exc) is ValueError
+                else "Проверьте источник 1С и профиль выпуска."
+            )
+        else:
+            st.session_state["open_production_plan"] = saved.plan.id
+            st.session_state["requested_section"] = PLAN_PAGE
+            st.rerun()

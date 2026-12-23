@@ -25,7 +25,7 @@ from src.reports.owners.base import ID, Contract, Date, Exact, Text
 
 PLAN_VERSION = "production-plan-v1"
 ZERO = Decimal(0)
-MAX_HORIZON = 12
+MAX_HORIZON = 26
 
 
 def _without_retired_forecast_checks(data):
@@ -175,7 +175,8 @@ class ProductionPlan(Contract):
     source_revision: ID
     scope_id: ID
     source_mode: Literal["observed", "synthetic"]
-    method: Method
+    method: Method | Literal["selected"]
+    forecast_versions: tuple[ID, ...] = ()
     observed_at: AwareDatetime
     stock_at: Date
     items: dict[ID, Item]
@@ -391,6 +392,7 @@ def build_production_plan(
         scope_id=inputs.scope_id,
         source_mode=forecast.mode,
         method=method,
+        forecast_versions=forecast.source_versions,
         observed_at=inputs.observed_at,
         stock_at=inputs.stock_at,
         items=inputs.items,

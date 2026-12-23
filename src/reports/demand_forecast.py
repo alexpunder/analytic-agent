@@ -24,6 +24,7 @@ MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 Snapshot = Annotated[DemandForecast | DemandBacktest, Field(discriminator="version")]
 SNAPSHOT = TypeAdapter(Snapshot)
 METHOD_LABELS = {
+    "selected": "Прогнозы выбранных товаров и каналов",
     "last_week": "Последняя неделя",
     "mean_4": "Среднее четырёх недель",
     "seasonal_naive": "Та же неделя прошлого года",
