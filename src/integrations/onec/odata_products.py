@@ -35,7 +35,7 @@ from src.integrations.onec.odata_week import (
 )
 from src.reports.owners.base import Contract, Exact
 from src.reports.owners.constants import TOP_PRODUCTS, ChannelId
-from src.reports.owners.models import WeekPeriod
+from src.reports.owners.models import DateSpan
 
 PRODUCTS_VERSION = "onec-odata-weekly-products-v1"
 CLASSIFIER_TYPE = "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"
@@ -137,7 +137,9 @@ async def _invoice_lines(client, base, period, rule):
         invoices,
         MAX_BATCH_LINES,
     ):
-        if len(lines) >= MAX_WEEK_LINES_PER_KIND:
+        if len(lines) >= MAX_WEEK_LINES_PER_KIND * (
+            ((period.end - period.start).days + 7) // 7
+        ):
             raise ODataIssue("week_line_limit")
         lines.append(_Line.model_validate(row))
     covered = {r.reference for r in lines}
@@ -150,13 +152,13 @@ async def _invoice_lines(client, base, period, rule):
 
 async def read_weekly_products(
     settings: ODataSettings,
-    period: WeekPeriod,
+    period: DateSpan,
     profile: ShipmentProfile,
     *,
     transport=None,
 ) -> WeeklyProducts:
     """Считать только закрытую разрешённую неделю; исходные строки не сохраняются."""
-    if not settings.enabled or settings.pilot_week_start != period.start:
+    if not settings.permits_report(period.start, period.end):
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
     quantities = defaultdict(Decimal)
@@ -176,6 +178,7 @@ async def read_weekly_products(
                     base,
                     kind,
                     period.start,
+                    days=(period.end - period.start).days + 1,
                     line_type=_Line,
                     line_fields=PRODUCT_LINE_FIELDS,
                 )

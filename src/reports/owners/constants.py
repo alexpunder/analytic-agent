@@ -52,6 +52,7 @@ RASK_METRICS = (
     "rask_gross_margin",
     "rask_margin_percent",
     "rask_operating_profit",
+    "rask_ebitda",
     "rask_marketplace_stock",
 )
 PRODUCTION_METRICS = (
@@ -217,6 +218,7 @@ METRIC_SPECS = MappingProxyType(
         "rask_gross_margin": ("Валовая маржа по базе Раска", Unit.MONEY),
         "rask_margin_percent": ("Маржинальность по базе Раска", Unit.PERCENT),
         "rask_operating_profit": ("Операционная прибыль по данным Раска", Unit.MONEY),
+        "rask_ebitda": ("Операционная прибыль (EBITDA) из ОПиУ Раска", Unit.MONEY),
         "rask_marketplace_stock": (
             "Остаток на складах площадки по данным Раска",
             Unit.ITEM,

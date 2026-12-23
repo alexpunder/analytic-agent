@@ -22,7 +22,7 @@ from src.integrations.onec.odata import (
 from src.integrations.onec.odata_week import _counted_rows
 from src.reports.owners.base import Contract, Exact
 from src.reports.owners.calculations import rounded
-from src.reports.owners.models import WeekPeriod
+from src.reports.owners.models import DateSpan
 
 SHIPMENTS_VERSION = "onec-odata-invoice-headers-v1"
 MAX_INVOICES_PER_DAY = 800
@@ -110,10 +110,10 @@ def load_shipment_profile(path: Path | None, scope_key: str) -> ShipmentProfile 
 
 
 async def read_shipment_totals(
-    settings: ODataSettings, period: WeekPeriod, rule: ShipmentRule, *, transport=None
+    settings: ODataSettings, period: DateSpan, rule: ShipmentRule, *, transport=None
 ) -> ShipmentTotals:
     """Прочитать только заголовки проведённых продаж, проверить группы и валюту."""
-    if not settings.enabled or settings.pilot_week_start != period.start:
+    if not settings.permits_report(period.start, period.end):
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
     async with open_odata_client(settings, base, transport, shipments=True) as client:
@@ -145,7 +145,7 @@ async def read_shipment_totals(
         )
 
 
-async def read_shipment_headers(client, base, period: WeekPeriod, rule: ShipmentRule):
+async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRule):
     """Одна проекция документов для денежных итогов и связанных товарных строк."""
     inclusion = " or ".join(f"Контрагент_Key eq guid'{buyer}'" for buyer in rule.buyers)
     exclusion = " and ".join(
@@ -153,7 +153,7 @@ async def read_shipment_headers(client, base, period: WeekPeriod, rule: Shipment
     )
     buyer_filter = f"({inclusion})" if inclusion else f"({exclusion})"
     invoices = {}
-    for offset in range(7):
+    for offset in range((period.end - period.start).days + 1):
         day = period.start + timedelta(days=offset)
         end = day + timedelta(days=1)
         filter_text = (

@@ -49,6 +49,7 @@ from src.integrations.onec.odata_shipments import (
     read_shipment_totals,
 )
 from src.integrations.onec.odata_week import (
+    read_odata_report_snapshot,
     read_odata_week_audit,
     read_odata_week_snapshot,
 )
@@ -887,6 +888,49 @@ def _endpoint(
                 | {"СуммаДокумента": "5.01", "СтруктурнаяЕдиница_Key": return_store}
             ]
     return httpx.Response(200, json={"odata.count": str(len(rows)), "value": rows})
+
+
+async def test_retail_month_reads_only_the_requested_days(settings):
+    start, end = date(2026, 12, 1), date(2026, 12, 20)
+    settings.report_from = start
+    settings.report_through = end
+    calls = []
+
+    def handle(request):
+        resource = request.url.path.rsplit("/", 1)[-1]
+        if resource not in RECEIPTS:
+            return _endpoint(request)
+        assert request.method == "GET" and not request.content
+        filters = request.url.params["$filter"]
+        first, exclusive = re.findall(r"datetime'(\d{4}-\d{2}-\d{2})", filters)
+        day = date.fromisoformat(first)
+        assert date.fromisoformat(exclusive) == day + timedelta(days=1)
+        calls.append((resource, day))
+        rows = (
+            [_header() | {"Date": f"{end}T11:00:00"}]
+            if day == end and resource == RECEIPTS[0]
+            else []
+        )
+        return httpx.Response(200, json={"odata.count": len(rows), "value": rows})
+
+    result = await read_odata_report_snapshot(
+        settings, start, end, transport=httpx.MockTransport(handle)
+    )
+    assert result.audit.week_end_exclusive == end + timedelta(days=1)
+    assert result.audit.candidate.net_revenue == Decimal("19.91")
+    assert set(calls) == {
+        (resource, start + timedelta(days=i))
+        for resource in RECEIPTS
+        for i in range(20)
+    }
+    with pytest.raises(ODataIssue, match="report_period_not_enabled"):
+        await read_odata_report_snapshot(
+            settings,
+            start,
+            end + timedelta(days=1),
+            transport=httpx.MockTransport(handle),
+        )
+    assert len(calls) == 40
 
 
 async def test_week_audit_checks_line_reconciliation_and_omits_raw_data(settings):

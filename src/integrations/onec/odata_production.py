@@ -24,7 +24,7 @@ from src.integrations.onec.odata import (
 )
 from src.integrations.onec.odata_week import _counted_rows
 from src.reports.owners.base import Contract, Exact
-from src.reports.owners.models import WeekPeriod
+from src.reports.owners.models import DateSpan
 
 ASSEMBLIES_VERSION = "onec-odata-production-assemblies-v1"
 MAX_ASSEMBLIES = 500
@@ -159,21 +159,15 @@ async def _finished_products(client, base, assembly_ids, profile):
 
 async def read_assembly_count(
     settings: ODataSettings,
-    period: WeekPeriod,
+    period: DateSpan,
     *,
     transport=None,
     profile: ProductionProfile | None = None,
 ) -> AssemblySnapshot:
     """Прочитать проведённые сборки и штучный выпуск по участкам разрешённой недели."""
-    if not settings.enabled or settings.pilot_week_start != period.start:
+    if not settings.permits_report(period.start, period.end):
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
-    condition = (
-        f"Posted eq true and DeletionMark eq false and ВидОперации eq 'Сборка'"
-        f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
-        f" and Date ge datetime'{period.start}T00:00:00'"
-        f" and Date lt datetime'{period.end + timedelta(days=1)}T00:00:00'"
-    )
     seen = {}
     output = None
     identity = ""
@@ -181,26 +175,35 @@ async def read_assembly_count(
         async with open_odata_client(
             settings, base, transport, assemblies=True
         ) as client:
-            raw = await _counted_rows(
-                client,
-                base,
-                ASSEMBLY_RESOURCE,
-                ASSEMBLY_FIELDS,
-                condition,
-                MAX_ASSEMBLIES,
-            )
-            for data in raw:
-                row = _Assembly.model_validate(data)
-                if (
-                    row.id in seen
-                    or not row.posted
-                    or row.deleted
-                    or row.operation != "Сборка"
-                    or row.order_id == EMPTY_GUID
-                    or not period.start <= row.date.date() <= period.end
-                ):
-                    raise ODataIssue("invalid_assembly_rows")
-                seen[row.id] = row.model_dump_json()
+            for offset in range(0, (period.end - period.start).days + 1, 7):
+                first = period.start + timedelta(days=offset)
+                through = min(first + timedelta(days=6), period.end)
+                condition = (
+                    f"Posted eq true and DeletionMark eq false and ВидОперации eq 'Сборка'"
+                    f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
+                    f" and Date ge datetime'{first}T00:00:00'"
+                    f" and Date lt datetime'{through + timedelta(days=1)}T00:00:00'"
+                )
+                raw = await _counted_rows(
+                    client,
+                    base,
+                    ASSEMBLY_RESOURCE,
+                    ASSEMBLY_FIELDS,
+                    condition,
+                    MAX_ASSEMBLIES,
+                )
+                for data in raw:
+                    row = _Assembly.model_validate(data)
+                    if (
+                        row.id in seen
+                        or not row.posted
+                        or row.deleted
+                        or row.operation != "Сборка"
+                        or row.order_id == EMPTY_GUID
+                        or not first <= row.date.date() <= through
+                    ):
+                        raise ODataIssue("invalid_assembly_rows")
+                    seen[row.id] = row.model_dump_json()
             if profile is not None:
                 output, identity = await _finished_products(client, base, seen, profile)
     except (ValidationError, KeyError, TypeError, ValueError) as exc:

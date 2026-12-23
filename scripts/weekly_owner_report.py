@@ -14,7 +14,7 @@ from src.integrations.onec.odata import ODataSettings
 from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
-from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.models import MonthlyOwnerReportRequest, OwnerReportRequest
 from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.storage.sqlite import SQLiteDatabase
 
@@ -45,6 +45,14 @@ async def _run(args, app):
         if parent is None:
             return None
         return await service.create(parent.context.request, refresh_id=args.id)
+    if args.action == "create-month":
+        return await service.create(
+            MonthlyOwnerReportRequest(
+                month_start=args.month_start,
+                through=args.through,
+                include_yoy=args.yoy,
+            )
+        )
     return await service.create(
         OwnerReportRequest(week_start=args.week_start, include_yoy=args.yoy)
     )
@@ -57,13 +65,17 @@ def main() -> int:
     create = commands.add_parser("create")
     create.add_argument("week_start", type=date.fromisoformat)
     create.add_argument("--yoy", action="store_true")
+    month = commands.add_parser("create-month")
+    month.add_argument("month_start", type=date.fromisoformat)
+    month.add_argument("--through", required=True, type=date.fromisoformat)
+    month.add_argument("--yoy", action="store_true")
     for action in ("get", "status", "refresh"):
         commands.add_parser(action).add_argument("id")
     args = parser.parse_args()
     try:
         result = asyncio.run(_run(args, AppSettings()))
     except ValidationError:
-        parser.exit(2, "Проверьте параметры недели и настройки источников.\n")
+        parser.exit(2, "Проверьте параметры периода и настройки источников.\n")
     except ValueError as exc:
         parser.exit(2, f"{exc}\n")
     except (OSError, sqlite3.Error):

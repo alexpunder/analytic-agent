@@ -25,6 +25,7 @@ from src.reports.owners.constants import (
 from src.reports.owners.html import metric_value
 from src.reports.owners.hybrid import hybrid_archive
 from src.reports.owners.models import (
+    MonthPeriod,
     OwnerReport,
     ReportRunRef,
     SummaryPayload,
@@ -139,7 +140,12 @@ def _demo_facts(
                         CHANNELS[c] for c in comparable
                     )
             for change, period in (
-                (series.previous_change, "к прошлой неделе"),
+                (
+                    series.previous_change,
+                    "к прошлому месяцу"
+                    if isinstance(point.period, MonthPeriod)
+                    else "к прошлой неделе",
+                ),
                 (series.year_ago_change, "к прошлому году"),
             ):
                 if change is not None and change.absolute is not None:

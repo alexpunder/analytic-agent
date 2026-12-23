@@ -30,6 +30,7 @@ from src.reports.owners.models import (
     MarketplacesPayload,
     MethodologyPayload,
     MetricSeries,
+    MonthPeriod,
     OwnerReport,
     ProductionProductsPayload,
     ReportContext,
@@ -108,6 +109,16 @@ def build_hybrid_report(
     stock_items = {}
     expenses = []
     current_period = context.periods.current
+    scope = (
+        (*REVENUE_SCOPE, ChannelId.LAMODA)
+        if isinstance(current_period, MonthPeriod)
+        else REVENUE_SCOPE
+    )
+    report_periods = (
+        current_period,
+        context.periods.previous,
+        context.periods.year_ago,
+    )
     revenues = {}
     for row in observations:
         if row.source.period is None or any(
@@ -122,9 +133,13 @@ def build_hybrid_report(
         available[key] = row
         if (
             row.primary_revenue
-            and row.channel in REVENUE_SCOPE
+            and row.channel in scope
             and row.source.mode == "live"
-            and row.source.period.end == row.source.period.start + timedelta(days=6)
+            and any(
+                p
+                and (p.start, p.end) == (row.source.period.start, row.source.period.end)
+                for p in report_periods
+            )
             and row.dimension is None
         ):
             revenues[row.channel, row.source.period.start] = row
@@ -213,6 +228,12 @@ def build_hybrid_report(
             period = getattr(context.periods, role)
             if period is None:
                 continue
+            if (
+                isinstance(current_period, MonthPeriod)
+                and current_period.partial
+                and period.end.day != current_period.end.day
+            ):
+                continue
             historical = point(section, metric, period, channel, dimension)
             if historical.value is None or current.value is None:
                 continue
@@ -248,15 +269,19 @@ def build_hybrid_report(
         )
 
     included = tuple(
-        channel
-        for channel in REVENUE_SCOPE
-        if (channel, current_period.start) in revenues
+        channel for channel in scope if (channel, current_period.start) in revenues
     )
-    missing = tuple(channel for channel in REVENUE_SCOPE if channel not in included)
+    missing = tuple(channel for channel in scope if channel not in included)
     comparable = {}
     for role in ("previous", "year_ago"):
         old_period = getattr(context.periods, role)
         if old_period is None:
+            continue
+        if (
+            isinstance(current_period, MonthPeriod)
+            and current_period.partial
+            and old_period.end.day != current_period.end.day
+        ):
             continue
         matching = tuple(
             channel
@@ -359,7 +384,7 @@ def build_hybrid_report(
                 series=(
                     MetricSeries(
                         current=revenue_point(
-                            current_period, REVENUE_SCOPE if not missing else ()
+                            current_period, scope if not missing else ()
                         )
                     ),
                     MetricSeries(

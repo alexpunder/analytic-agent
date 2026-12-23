@@ -12,11 +12,16 @@ from src.integrations.marketplaces.rask_api import (
     RaskMock,
 )
 from src.integrations.marketplaces.rask_data import RASK_VERSION, RaskError, RaskValues
-from src.integrations.marketplaces.rask_xlsm import RaskInput
+from src.integrations.marketplaces.rask_xlsm import RaskInput, rask_month
 from src.reports.owners.calculations import Point, difference, ratio, rounded
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.hybrid_sections import WeeklyObservation
-from src.reports.owners.models import ReportContext, SourceBinding, SourceRef
+from src.reports.owners.models import (
+    MonthPeriod,
+    ReportContext,
+    SourceBinding,
+    SourceRef,
+)
 
 METRICS = {
     "revenue": "revenue",
@@ -28,6 +33,7 @@ METRICS = {
     "after_spp": "realization_after_all_discounts",
     "stock": "rask_marketplace_stock",
     "profit": "rask_operating_profit",
+    "ebitda": "rask_ebitda",
 }
 EXPENSES = {
     "commission": "expense_sales_commission",
@@ -130,16 +136,31 @@ async def read_rask_sources(
             else {}
         )
         for period in periods:
-            values = weeks.get(period.start)
             book = item.book
+            month = (
+                rask_month(book, period.start, period.end)
+                if book and isinstance(period, MonthPeriod)
+                else None
+            )
+            values = (
+                month.values
+                if isinstance(period, MonthPeriod) and month
+                else (
+                    None if isinstance(period, MonthPeriod) else weeks.get(period.start)
+                )
+            )
             ready = values is not None and book is not None
             transport = (
                 "локальный mock REST" if route == "api_mock" else "прямое чтение файла"
             )
             if ready:
-                line_ids = ", ".join(map(str, book.ranges[period.start]))
+                if month is None:
+                    line_ids = ", ".join(map(str, book.ranges[period.start]))
+                    evidence = f"лист «{book.sheet}», строки {line_ids}"
+                else:
+                    evidence = month.evidence
                 notes = (
-                    f"Фактические данные из сохранённой книги Раска, лист «{book.sheet}», строки {line_ids}. Путь получения: {transport}.",
+                    f"Фактические данные из сохранённой книги Раска, {evidence}. Получено через {transport}.",
                     "Себестоимость, расходы и операционная прибыль приведены по базе Раска.",
                 )
                 if not item.spec.primary_revenue:
@@ -148,9 +169,13 @@ async def read_rask_sources(
                     )
             else:
                 absent = (
-                    "Неделя закрыта не полностью в книге"
-                    if book and period.start in book.incomplete
-                    else "В книге нет данных за неделю"
+                    "Книга Раска не покрывает точно выбранные дни месяца"
+                    if isinstance(period, MonthPeriod)
+                    else (
+                        "Неделя закрыта не полностью в книге"
+                        if book and period.start in book.incomplete
+                        else "В книге нет данных за неделю"
+                    )
                 )
                 notes = (error or absent,)
             source = SourceRef(
@@ -164,7 +189,9 @@ async def read_rask_sources(
                 period=period,
                 retrieved_at=checked_at,
                 adapter_version=binding.provider,
-                methodology_version=RASK_VERSION,
+                methodology_version=f"rask-month-{month.basis}-v1"
+                if month
+                else RASK_VERSION,
                 data_status="complete" if ready else "unavailable",
                 limitations=notes,
             )

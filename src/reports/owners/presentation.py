@@ -63,7 +63,7 @@ def limitation_label(reason: str, *, fallback: str | None = None) -> str:
         "manual_units_mismatch": "Количество в файле расходится со снимком",
         "profit_expenses_incomplete": "Нет полного реестра расходов площадки и налогов",
         "full_pnl_unavailable": "Нет согласованной базы для расчёта прибыли",
-        "weekly_revenue_scope_incomplete": "Не все каналы предоставили выручку в принятой денежной базе за эту неделю",
+        "weekly_revenue_scope_incomplete": "Не все каналы предоставили выручку в принятой денежной базе за этот период",
     }.get(reason, reason if fallback is None else fallback)
 
 

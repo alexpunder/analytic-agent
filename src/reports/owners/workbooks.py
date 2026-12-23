@@ -21,7 +21,7 @@ from pydantic import Field, field_validator
 from src.core.config import AppSettings
 from src.reports.owners.base import Contract, Date, Exact, Text
 from src.reports.owners.constants import ChannelId
-from src.reports.owners.models import WeekPeriod
+from src.reports.owners.models import ReportPeriod
 
 TAB_VERSION = "owners-production-timesheet-v2"
 COST_VERSION = "owners-cost-calculator-v1"
@@ -205,7 +205,7 @@ def _employees(sheet, year, month):
 
 
 def read_labor_hours(
-    file: WorkbookFile, periods: tuple[WeekPeriod, ...]
+    file: WorkbookFile, periods: tuple[ReportPeriod, ...]
 ) -> dict[date, LaborHours]:
     """Использовать заголовки участков и точное совпадение сотрудника внутри книги."""
     workbook = _book(file)
@@ -229,7 +229,7 @@ def read_labor_hours(
             unallocated = Decimal(0)
             unknown_count = 0
             missing = []
-            for offset in range(7):
+            for offset in range((period.end - period.start).days + 1):
                 day = period.start + timedelta(days=offset)
                 if data := months.get((day.year, day.month)):
                     columns, entries = data

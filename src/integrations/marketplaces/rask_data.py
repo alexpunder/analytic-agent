@@ -41,6 +41,7 @@ class RaskValues(Contract):
     vat: Exact | None = None
     cost: Exact | None = None
     profit: Exact | None = None
+    ebitda: Exact | None = None
 
 
 class RaskWeek(Contract):

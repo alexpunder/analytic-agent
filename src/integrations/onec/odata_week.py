@@ -39,6 +39,7 @@ MAX_BATCH_LINES = 1000
 MAX_WEEK_LINES_PER_KIND = 50_000
 MAX_REGISTER_ROWS_PER_DAY = 2000
 WEEK_TIMEOUT = 90
+MONTH_TIMEOUT = 270
 STOCK = "Запас"
 SERVICE = "Услуга"
 GIFT_CERTIFICATE = "ПодарочныйСертификат"
@@ -195,6 +196,7 @@ async def _read_kind(
     resource: str,
     start: date,
     *,
+    days: int = 7,
     line_type: type[_StockLine] = _StockLine,
     line_fields: tuple[str, ...] = LINE_FIELDS,
     items: frozenset[UUID] = frozenset(),
@@ -205,7 +207,7 @@ async def _read_kind(
     item_filter = " or ".join(
         f"Номенклатура_Key eq guid'{key}'" for key in sorted(items)
     )
-    for offset in range(7):
+    for offset in range(days):
         day = start + timedelta(days=offset)
         raw = await _counted_rows(
             client,
@@ -235,7 +237,7 @@ async def _read_kind(
                 MAX_BATCH_LINES,
             )
             line_count += len(raw)
-            if line_count > MAX_WEEK_LINES_PER_KIND:
+            if line_count > MAX_WEEK_LINES_PER_KIND * ((days + 6) // 7):
                 raise ODataIssue("week_line_limit")
             seen = set()
             for record in raw:
@@ -496,16 +498,43 @@ async def read_odata_week_snapshot(
         or week_start > today - timedelta(days=7)
     ):
         raise ODataIssue("week_not_enabled")
+    return await _read_retail_snapshot(
+        settings,
+        week_start,
+        7,
+        transport=transport,
+        check_register=check_register,
+    )
+
+
+async def read_odata_report_snapshot(
+    settings: ODataSettings, start: date, end: date, *, transport=None
+) -> ODataWeekSnapshot:
+    """Собрать сверяемую розницу по дням разрешённого отчётного интервала."""
+    if not settings.permits_report(start, end) or end >= datetime.now(MOSCOW).date():
+        raise ODataIssue("report_period_not_enabled")
+    return await _read_retail_snapshot(
+        settings,
+        start,
+        (end - start).days + 1,
+        transport=transport,
+        check_register=False,
+    )
+
+
+async def _read_retail_snapshot(
+    settings: ODataSettings, start: date, days: int, *, transport, check_register: bool
+) -> ODataWeekSnapshot:
     base = settings.endpoint()
     try:
         async with (
-            asyncio.timeout(WEEK_TIMEOUT),
+            asyncio.timeout(WEEK_TIMEOUT if days <= 7 else MONTH_TIMEOUT),
             open_odata_client(
                 settings, base, transport, weekly=True, register=check_register
             ) as client,
         ):
-            sales = await _read_kind(client, base, RECEIPTS[0], week_start)
-            returns = await _read_kind(client, base, RECEIPTS[1], week_start)
+            sales = await _read_kind(client, base, RECEIPTS[0], start, days=days)
+            returns = await _read_kind(client, base, RECEIPTS[1], start, days=days)
             groups = (sales, returns)
             rub = await is_rub(
                 client,
@@ -534,16 +563,16 @@ async def read_odata_week_snapshot(
                 )
             ):
                 sale_check = await _compare_sales_register(
-                    client, base, RECEIPTS[0], week_start, sales[1], item_types, 1
+                    client, base, RECEIPTS[0], start, sales[1], item_types, 1
                 )
                 return_check = await _compare_sales_register(
-                    client, base, RECEIPTS[1], week_start, returns[1], item_types, -1
+                    client, base, RECEIPTS[1], start, returns[1], item_types, -1
                 )
                 register_result = ODataSalesRegisterCheck(
                     status="matched"
                     if sale_check.matched and return_check.matched
                     else "mismatch",
-                    week_start=week_start,
+                    week_start=start,
                     sales=sale_check,
                     returns=return_check,
                 )
@@ -578,8 +607,8 @@ async def read_odata_week_snapshot(
     )
     return ODataWeekSnapshot(
         audit=ODataWeekAudit(
-            week_start=week_start,
-            week_end_exclusive=week_start + timedelta(days=7),
+            week_start=start,
+            week_end_exclusive=start + timedelta(days=days),
             currency="RUB" if rub else None,
             sales=sale_audit,
             returns=return_audit,

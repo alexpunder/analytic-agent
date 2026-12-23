@@ -15,6 +15,8 @@ from src.reports.owners.models import (
     CommercialChannelsPayload,
     MarketplacesPayload,
     MethodologyPayload,
+    MonthlyOwnerReportRequest,
+    MonthPeriod,
     OwnerReport,
     OwnerReportRequest,
     ProductionProductsPayload,
@@ -65,6 +67,27 @@ def build_periods(request: OwnerReportRequest, *, as_of: date) -> ReportPeriods:
             reason = None
     return ReportPeriods(
         current=current, previous=previous, year_ago=year_ago, year_ago_reason=reason
+    )
+
+
+def build_monthly_periods(
+    request: MonthlyOwnerReportRequest, *, as_of: date
+) -> ReportPeriods:
+    """Разрешить открытый месяц по последний завершённый день включительно."""
+    current = MonthPeriod(kind="month", start=request.month_start, end=request.through)
+    if current.end >= as_of:
+        raise ValueError("Граница месяца должна приходиться на завершённый день")
+    previous_start = (current.start - timedelta(days=1)).replace(day=1)
+    year_ago = (
+        current.comparable(current.start.replace(year=current.start.year - 1))
+        if request.include_yoy
+        else None
+    )
+    return ReportPeriods(
+        current=current,
+        previous=current.comparable(previous_start),
+        year_ago=year_ago,
+        year_ago_reason=None if year_ago else "Годовое сравнение не запрошено",
     )
 
 

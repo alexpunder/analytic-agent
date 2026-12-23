@@ -1,12 +1,12 @@
 """Сверка REST и XLSX в недельной сводке, включая разрывы календаря."""
 
 import json
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import httpx
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.marketplaces.rask_api import (
@@ -27,7 +27,11 @@ from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import _demo_facts
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
-from src.reports.owners.models import OwnerReportRequest
+from src.reports.owners.models import (
+    MonthlyOwnerReportRequest,
+    MonthPeriod,
+    OwnerReportRequest,
+)
 from src.storage.sqlite import SQLiteDatabase
 
 START = date(2026, 11, 30)
@@ -256,3 +260,65 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         for item in summary.series
         if item.current.definition_id == "covered_revenue"
     ) == Decimal("124.90")
+
+
+@pytest.mark.anyio
+async def test_month_uses_exact_fragments_and_yandex_monthly_cutoff(manifest, tmp_path):
+    # У Яндекс Маркета первая неделя декабря вместе с 30 ноября.
+    path = manifest.parent / "yandex.xlsx"
+    mixed = (49, "49 (30.11-06.12)", 130, 12, 12, 7, 9, 100, -4, 0)
+    _write_book(path, "yandex", (YIELDS[0], mixed, YIELDS[-1]))
+    book = load_workbook(path)
+    params = book.create_sheet("Параметры")
+    params["I5"] = "Последняя_дата_продаж"
+    params["I6"] = datetime(2026, 12, 6)
+    income = book.create_sheet("ОПиУ - месяцы")
+    income["D2"], income["G2"] = "2026 ИТОГО", "декабрь"
+    income["C3"], income["G3"] = "Реализация до СПП", 91
+    income["C55"], income["G55"] = "Итого количество реализованного товара, шт", 11
+    income["C40"], income["G40"] = "Операционная прибыль (EBITDA)", 21
+    book.save(path)
+
+    archive = hybrid_archive(tmp_path / "monthly.sqlite3", "fixture")
+    service = HybridWeekService(
+        archive,
+        ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
+        onec=ODataSettings(_env_file=None, enabled=False),
+        wb=WBSettings(_env_file=None),
+        marketplace=MarketplaceSettings(
+            _env_file=None, rask_mode="api_mock", rask_manifest_path=manifest
+        ),
+    )
+    month = date(2026, 12, 1)
+    run = await service.create(
+        MonthlyOwnerReportRequest(month_start=month, through=END)
+    )
+    assert run.status == "ready", run.error
+    saved = await archive.get(run.id)
+    assert saved.context.periods.current == MonthPeriod(
+        kind="month", start=month, end=END
+    )
+    assert saved.context.periods.current.partial
+    marketplace = next(
+        s.payload for s in saved.sections if s.id == SectionId.MARKETPLACES
+    )
+    amounts = {
+        row.channel: {
+            metric.current.definition_id: metric.current.value for metric in row.series
+        }
+        for row in marketplace.rows
+    }
+    assert amounts["wb"]["revenue"] == amounts["ozon"]["revenue"] == Decimal("50.10")
+    assert amounts["yandex"]["revenue"] == Decimal("91")
+    assert amounts["yandex"]["rask_ebitda"] == Decimal("21")
+    assert amounts["yandex"]["rask_operating_profit"] is None
+    later_run = await service.create(
+        MonthlyOwnerReportRequest(month_start=month, through=date(2026, 12, 10))
+    )
+    later = await archive.get(later_run.id)
+    source = next(
+        s
+        for s in later.sources
+        if s.binding_key == "rask-yandex" and s.period.start == month
+    )
+    assert source.data_status == "unavailable"

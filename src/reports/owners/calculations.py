@@ -4,7 +4,12 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from src.reports.owners.constants import CALCULATION_PRECISION, RATIO_PLACES
-from src.reports.owners.models import MetricChange, MetricSeries, ReportMetric
+from src.reports.owners.models import (
+    MetricChange,
+    MetricSeries,
+    MonthPeriod,
+    ReportMetric,
+)
 
 
 @dataclass(frozen=True)
@@ -77,11 +82,12 @@ def compare(current: ReportMetric, reference: ReportMetric) -> MetricChange:
         отсутствие годовой пары представляется отсутствием сравнения в ряду.
     """
     # Повторно используем проверку совместимости DTO, не принимаем голые числа.
-    role = (
-        "previous"
-        if (current.period.start - reference.period.start).days == 7
-        else "year_ago"
+    previous = (
+        (current.period.start - reference.period.start).days <= 31
+        if isinstance(current.period, MonthPeriod)
+        else (current.period.start - reference.period.start).days == 7
     )
+    role = "previous" if previous else "year_ago"
     MetricSeries(current=current, **{role: reference})
     values = {"current_id": current.id, "reference_id": reference.id}
     if current.value is None or reference.value is None:

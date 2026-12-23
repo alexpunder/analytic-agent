@@ -2,9 +2,10 @@
 
 import re
 import warnings
+from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from hashlib import sha256
 from io import BytesIO
@@ -13,6 +14,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import Field, StrictBool
 
@@ -120,6 +122,16 @@ class RaskBook:
     weeks: tuple[RaskWeek, ...]
     ranges: dict[date, tuple[int, ...]]
     incomplete: frozenset[date]
+    fragments: tuple[tuple[date, date, int, RaskValues], ...]
+    monthly: dict[date, "RaskMonth"]
+
+
+@dataclass(frozen=True)
+class RaskMonth:
+    end: date
+    values: RaskValues
+    evidence: str
+    basis: str
 
 
 @dataclass(frozen=True)
@@ -260,7 +272,134 @@ def _read_weekly_sheet(workbook, market: Marketplace, digest: str) -> RaskBook:
         )
     if not groups:
         raise RaskError("Недельный лист Раска не содержит данных")
-    return RaskBook(digest, name, tuple(complete), ranges, frozenset(incomplete))
+    fragments = tuple(row for group in groups.values() for row in group)
+    return RaskBook(
+        digest,
+        name,
+        tuple(complete),
+        ranges,
+        frozenset(incomplete),
+        fragments,
+        _yandex_months(workbook) if market == "yandex" else {},
+    )
+
+
+def rask_month(book: RaskBook, start: date, end: date) -> RaskMonth | None:
+    """Взять точные дневные границы фрагментов или сохранённый месячный ОПиУ."""
+    rows = sorted(row for row in book.fragments if start <= row[0] <= row[1] <= end)
+    if (
+        sum((last - first).days + 1 for first, last, _, _ in rows)
+        == (end - start).days + 1
+    ):
+        values = sum_values([row[3] for row in rows])
+        line_ids = ", ".join(str(row[2]) for row in rows)
+        return RaskMonth(
+            end, values, f"лист «{book.sheet}», строки {line_ids}", "intervals"
+        )
+    income = book.monthly.get(start)
+    if income is None or income.end != end:
+        return None
+    days_in_book = sum(
+        (min(end, last) - max(start, first)).days + 1
+        for first, last, _, _ in book.fragments
+        if first <= end and last >= start
+    )
+    if days_in_book != (end - start).days + 1:
+        return None
+    # Остаток относится к дате конца, даже если продажи взяты из ОПиУ.
+    stock = next((values.stock for _, last, _, values in rows if last == end), None)
+    return RaskMonth(
+        end,
+        income.values.model_copy(update={"stock": stock}),
+        income.evidence,
+        income.basis,
+    )
+
+
+_MONTH_NAMES = (
+    "январь",
+    "февраль",
+    "март",
+    "апрель",
+    "май",
+    "июнь",
+    "июль",
+    "август",
+    "сентябрь",
+    "октябрь",
+    "ноябрь",
+    "декабрь",
+)
+_YANDEX_INCOME_FIELDS = {
+    "revenue": "Реализация до СПП",
+    "after_spp": "Реализация после СПП",
+    "cost": "Себестоимость реализованного товара",
+    "logistics": "Стоимость услуг логистики",
+    "commission": "Размещение товара на витрине (комиссия)",
+    "storage": "Стоимость услуг склада (хранение)",
+    "advertising": "Стоимость услуг продвижения (реклама)",
+    "tax": "Налоги (кроме зарплатных)",
+    "vat": "НДС",
+    "ebitda": "Операционная прибыль (EBITDA)",
+    "sold_units": "Продано, шт",
+    "returned_units": "Возвращено, шт",
+    "realized_units": "Итого количество реализованного товара, шт",
+}
+
+
+def _yandex_months(workbook) -> dict[date, RaskMonth]:
+    name = "ОПиУ - месяцы"
+    if name not in workbook or "Параметры" not in workbook:
+        return {}
+    marker, through = (
+        row[0]
+        for row in workbook["Параметры"].iter_rows(
+            min_row=5,
+            max_row=6,
+            min_col=9,
+            max_col=9,
+            values_only=True,
+        )
+    )
+    if marker != "Последняя_дата_продаж" or not isinstance(through, datetime):
+        return {}
+    cutoff = through.date()
+    rows = list(
+        workbook[name].iter_rows(min_row=2, max_row=70, max_col=40, values_only=True)
+    )
+    header = rows[0]
+    if header[3] != f"{cutoff.year} ИТОГО":
+        return {}
+    data = {
+        " ".join(row[2].split()): row for row in rows[1:] if isinstance(row[2], str)
+    }
+    result = {}
+    for column in range(6, 40, 3):
+        label = header[column]
+        if label not in _MONTH_NAMES:
+            continue
+        start = date(cutoff.year, _MONTH_NAMES.index(label) + 1, 1)
+        if start > cutoff:
+            continue
+        through = min(cutoff, start.replace(day=monthrange(start.year, start.month)[1]))
+        try:
+            values = RaskValues(
+                **{
+                    field: _number(field, data[label][column])
+                    for field, label in _YANDEX_INCOME_FIELDS.items()
+                    if label in data
+                }
+            )
+        except (ArithmeticError, ValueError):
+            continue
+        if values.revenue is not None and values.realized_units is not None:
+            result[start] = RaskMonth(
+                through,
+                values,
+                f"лист «{name}», колонка {get_column_letter(column + 1)}",
+                "opiu",
+            )
+    return result
 
 
 def _interval(start: date, label: object) -> tuple[date, date]:
