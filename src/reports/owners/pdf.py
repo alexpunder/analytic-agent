@@ -8,8 +8,9 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from reportlab.graphics.shapes import Drawing, Line, Rect, String
+from reportlab.graphics.shapes import Circle, Drawing, Line, Polygon, Rect, String
 from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
@@ -25,7 +26,7 @@ from reportlab.platypus import (
 
 from src.reports.formatting import exact_label, unit_label
 from src.reports.owners.calculations import rounded
-from src.reports.owners.constants import METRIC_SPECS, SectionId
+from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.html import period_label
 from src.reports.owners.models import MetricSeries, MonthPeriod, OwnerReport
 from src.reports.owners.presentation import (
@@ -43,7 +44,22 @@ PAST = colors.HexColor("#A8C4D3")
 YEAR = colors.HexColor("#D0CCC0")
 LINE = colors.HexColor("#D7D4CA")
 CARD = colors.HexColor("#EEEBE1")
+GAIN = colors.HexColor("#15613A")
+LOSS = colors.HexColor("#A43724")
+GAIN_BG = colors.HexColor("#E8F0E7")
+LOSS_BG = colors.HexColor("#F5E9E1")
 WIDTH = A4[0] - 76
+PERIODS = (
+    ("current", "Эта неделя"),
+    ("previous", "Прошлая"),
+    ("year_ago", "Прошлый год"),
+)
+SHORT_CHANNEL = {
+    ChannelId.ONLINE: "ИМ",
+    ChannelId.GOLDEN_APPLE: "ЗЯ",
+    ChannelId.WB: "WB",
+    ChannelId.YANDEX: "ЯМ",
+}
 
 
 @lru_cache(maxsize=1)
@@ -74,39 +90,82 @@ def _fonts() -> None:
     )
 
 
-def _paragraph(text, *, size=9, bold=False, color=INK):
+def _paragraph(text, *, size=9, bold=False, color=INK, align=TA_LEFT):
     style = ParagraphStyle(
         "report",
         fontName=BOLD if bold else FONT,
         fontSize=size,
         leading=size * 1.24,
         textColor=color,
+        alignment=align,
     )
     return Paragraph(escape(str(text)), style)
 
 
-def _table(headers, rows, weights):
+def _table(headers, rows, weights, *, text_columns=(0,), group_starts=(), total=False):
+    rows = list(rows)
     widths = [WIDTH * weight / sum(weights) for weight in weights]
     data = [
         [
-            _paragraph(value, size=7.6, bold=True, color=colors.white)
-            for value in headers
+            _paragraph(
+                value,
+                size=8,
+                bold=True,
+                color=MUTED,
+                align=TA_LEFT if col in text_columns else TA_RIGHT,
+            )
+            for col, value in enumerate(headers)
         ]
     ]
-    data.extend([_paragraph(value, size=8) for value in row] for row in rows)
-    table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
-    table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), BLUE),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                ("LINEBELOW", (0, 1), (-1, -1), 0.3, LINE),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ]
-        )
+    data.extend(
+        [
+            value
+            if isinstance(value, Paragraph)
+            else _paragraph(
+                value,
+                size=8.5,
+                bold=total and index == len(rows) - 1,
+                color=MUTED if value == "—" else INK,
+                align=TA_LEFT if col in text_columns else TA_RIGHT,
+            )
+            for col, value in enumerate(row)
+        ]
+        for index, row in enumerate(rows)
     )
+    table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    style = [
+        ("LINEBELOW", (0, 0), (-1, 0), 0.85, MUTED),
+        ("LINEBELOW", (0, 1), (-1, -1), 0.35, LINE),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]
+    style.extend(
+        ("LINEABOVE", (0, row + 1), (-1, row + 1), 0.8, MUTED)
+        for row in group_starts
+        if row
+    )
+    if total:
+        style.extend(
+            (
+                ("BACKGROUND", (0, -1), (-1, -1), CARD),
+                ("LINEABOVE", (0, -1), (-1, -1), 0.8, MUTED),
+            )
+        )
+    style.extend(
+        (
+            "BACKGROUND",
+            (column, index + 1),
+            (column, index + 1),
+            GAIN_BG if value.style.textColor == GAIN else LOSS_BG,
+        )
+        for index, row in enumerate(rows)
+        for column, value in enumerate(row)
+        if isinstance(value, Paragraph) and value.style.textColor in (GAIN, LOSS)
+    )
+    table.setStyle(TableStyle(style))
     return table
 
 
@@ -137,6 +196,41 @@ def _delta(series, role="previous"):
     if change.percent is None:
         return absolute
     return f"{absolute} ({exact_label(rounded(change.percent))} %)"
+
+
+def _cell(series, *definitions, role="current", places=None, suffix=""):
+    """Компактные числа таблицы. Единицы количества вынесены в заголовок."""
+    for key in definitions:
+        point = next(
+            (getattr(row, role) for row in series if row.current.definition_id == key),
+            None,
+        )
+        if point is None or point.value is None:
+            continue
+        precision = places if places is not None else (0 if point.currency else 2)
+        value = exact_label(rounded(Decimal(point.value), precision))
+        unit = unit_label(point.unit, point.currency)
+        if point.currency and "labor_per_item" not in key:
+            unit = "₽"
+        return f"{value} {unit}{suffix}" if unit in {"₽", "%"} else f"{value}{suffix}"
+    return "—"
+
+
+def _trend(series, role="previous", *, align=TA_RIGHT, prefix=""):
+    change = getattr(series, f"{role}_change") if series else None
+    if change is None or change.percent is None:
+        return _paragraph(f"{prefix}—", size=8.5, color=MUTED, align=align)
+    percent = rounded(change.percent, 0 if abs(change.percent) >= 1 else 1)
+    sign, tint = (
+        ("+", GAIN) if percent > 0 else ("−", LOSS) if percent < 0 else ("", MUTED)
+    )
+    return _paragraph(
+        f"{prefix}{sign}{exact_label(abs(percent))}%",
+        size=8.5,
+        color=tint,
+        bold=bool(sign),
+        align=align,
+    )
 
 
 def _chart(rows):
@@ -212,35 +306,670 @@ def _chart(rows):
     return chart
 
 
+def _panels(panels):
+    """Небольшие столбчатые диаграммы с независимой шкалой для каждого показателя."""
+    panels = [(title, bars) for title, bars in panels if bars]
+    if not panels:
+        return Spacer(1, 0)
+    chart = Drawing(WIDTH, 134)
+    width = WIDTH / len(panels)
+    for i, (title, bars) in enumerate(panels):
+        x0 = i * width + 6
+        chart.add(
+            String(
+                x0 + (width - 12) / 2,
+                122,
+                title,
+                fontName=BOLD,
+                fontSize=8,
+                fillColor=INK,
+                textAnchor="middle",
+            )
+        )
+        low = min(0, *(number for _, number, _ in bars))
+        high = max(0, *(number for _, number, _ in bars))
+        scale = 77 / (high - low or 1)
+        base = 17 - low * scale
+        chart.add(
+            Line(x0, base, x0 + width - 12, base, strokeColor=LINE, strokeWidth=0.55)
+        )
+        gap = (width - 12) / len(bars)
+        bar_width = min(44, gap * 0.57)
+        for j, (label, number, tint) in enumerate(bars):
+            x = x0 + gap * (j + 0.5)
+            height = number * scale
+            chart.add(
+                Rect(
+                    x - bar_width / 2,
+                    min(base, base + height),
+                    bar_width,
+                    max(0.6, abs(height)),
+                    fillColor=tint,
+                    strokeColor=None,
+                )
+            )
+            rounded_value = rounded(Decimal(str(number)), 1 if high < 20 else 0)
+            chart.add(
+                String(
+                    x,
+                    base + max(0, height) + 4,
+                    exact_label(rounded_value),
+                    fontName=FONT,
+                    fontSize=7.1,
+                    fillColor=INK,
+                    textAnchor="middle",
+                )
+            )
+            chart.add(
+                String(
+                    x,
+                    6,
+                    label,
+                    fontName=FONT,
+                    fontSize=6.9,
+                    fillColor=MUTED,
+                    textAnchor="middle",
+                )
+            )
+    return chart
+
+
+def _bars(series, periods):
+    tints = {"current": BLUE, "previous": PAST, "year_ago": YEAR}
+    return [
+        (title, float(point.value), tints[role])
+        for role, title in reversed(periods)
+        if series and (point := getattr(series, role)) and point.value is not None
+    ]
+
+
+def _mix(rows):
+    amounts = [
+        (name, item.current.value)
+        for name, item in rows
+        if item and item.current.value > 0
+    ]
+    if not amounts:
+        return Spacer(1, 0)
+    palette = (
+        BLUE,
+        colors.HexColor("#4C7993"),
+        colors.HexColor("#7DA4BB"),
+        PAST,
+        colors.HexColor("#B75C3E"),
+        colors.HexColor("#E3B595"),
+        YEAR,
+    )
+    total = sum(value for _, value in amounts)
+    drawing, x = Drawing(WIDTH, 40), 0
+    for i, (label, value) in enumerate(amounts):
+        share = float(value / total)
+        width = WIDTH * share
+        drawing.add(
+            Rect(x, 4, width, 34, fillColor=palette[i % len(palette)], strokeColor=None)
+        )
+        if width >= 35 and pdfmetrics.stringWidth(label, FONT, 7.5) <= width - 5:
+            tint = colors.white if i in (0, 1, 4) else INK
+            drawing.add(
+                String(
+                    x + width / 2,
+                    23,
+                    label,
+                    fontName=FONT,
+                    fontSize=7.5,
+                    fillColor=tint,
+                    textAnchor="middle",
+                )
+            )
+            drawing.add(
+                String(
+                    x + width / 2,
+                    12,
+                    f"{share:.0%}",
+                    fontName=BOLD,
+                    fontSize=8,
+                    fillColor=tint,
+                    textAnchor="middle",
+                )
+            )
+        x += width
+    return drawing
+
+
+def _amount(item, role="current"):
+    point = getattr(item, role) if item else None
+    return float(point.value) if point and point.value is not None else None
+
+
+def _finance_chart(rows):
+    data = []
+    for row in rows:
+        series = row.series
+        revenue = _amount(_find(series, "revenue"))
+        if revenue is not None:
+            data.append(
+                (
+                    _channel(row.channel),
+                    revenue,
+                    _amount(_find(series, "gross_margin", "rask_gross_margin")),
+                    _amount(_find(series, "rask_operating_profit", "operating_profit")),
+                    _cell(series, "margin_percent", "rask_margin_percent", places=0),
+                )
+            )
+    if not data:
+        return Spacer(1, 0)
+    chart = Drawing(WIDTH, 137)
+    values = [value for row in data for value in row[1:4] if value is not None]
+    low, high = min(0, *values), max(0, *values)
+    scale = 90 / (high - low or 1)
+    bottom, left = 20, 42
+    zero = bottom - low * scale
+    for step in (0, 1, 2, 3):
+        number = low + (high - low) * step / 3
+        y = bottom + step * 30
+        chart.add(Line(left, y, WIDTH - 1, y, strokeColor=LINE, strokeWidth=0.45))
+        label = f"{number / 1_000_000:.1f}".replace(".", ",") + " млн"
+        chart.add(
+            String(
+                left - 4,
+                y - 2,
+                label,
+                fontName=FONT,
+                fontSize=7,
+                fillColor=MUTED,
+                textAnchor="end",
+            )
+        )
+    for label, tint, x in (
+        ("Выручка", YEAR, 180),
+        ("Валовая маржа", BLUE, 270),
+        ("Опер. прибыль МП", LOSS, 384),
+    ):
+        chart.add(Rect(x, 125, 8, 6, fillColor=tint, strokeColor=None))
+        chart.add(
+            String(x + 12, 125, label, fontName=FONT, fontSize=7.6, fillColor=MUTED)
+        )
+    spacing = (WIDTH - left) / len(data)
+    bar = min(38, spacing * 0.61)
+    for i, (name, revenue, margin, profit, rate) in enumerate(data):
+        x = left + spacing * (i + 0.5)
+        for value, tint in ((revenue, YEAR), (margin, BLUE)):
+            if value is not None:
+                height = value * scale
+                chart.add(
+                    Rect(
+                        x - bar / 2,
+                        min(zero, zero + height),
+                        bar,
+                        max(0.6, abs(height)),
+                        fillColor=tint,
+                        strokeColor=None,
+                    )
+                )
+        if _shown(rate) and revenue > 0:
+            chart.add(
+                String(
+                    x,
+                    zero + revenue * scale + 4,
+                    rate,
+                    fontName=BOLD,
+                    fontSize=7.5,
+                    fillColor=INK,
+                    textAnchor="middle",
+                )
+            )
+        if profit is not None:
+            y = zero + profit * scale
+            chart.add(
+                Polygon(
+                    [x, y + 3.5, x + 3.5, y, x, y - 3.5, x - 3.5, y],
+                    fillColor=LOSS,
+                    strokeColor=None,
+                )
+            )
+        chart.add(
+            String(
+                x,
+                6,
+                name,
+                fontName=FONT,
+                fontSize=7.4,
+                fillColor=INK,
+                textAnchor="middle",
+            )
+        )
+    return chart
+
+
+def _retail_drivers(stores):
+    rows = []
+    for store in stores:
+        checks = _find(store.series, "sale_checks")
+        average = _find(store.series, "average_check")
+        points = []
+        for role, tint in (("previous", PAST), ("current", BLUE)):
+            a, b = _amount(checks, role), _amount(average, role)
+            if a is not None and b is not None:
+                points.append((a, b, tint))
+        rows.append(
+            (
+                _store_name(store.entity.label),
+                points,
+                _amount(_find(store.series, "items_per_check")),
+            )
+        )
+    all_points = [point for _, points, _ in rows for point in points]
+    items = sorted(((-value, name) for name, _, value in rows if value is not None))
+    if not all_points and not items:
+        return Spacer(1, 0)
+    chart = Drawing(WIDTH, max(115, 27 + 10 * len(items)))
+    half, plot_width = WIDTH / 2, WIDTH / 2 - 46
+    chart.add(
+        String(
+            0,
+            chart.height - 11,
+            "Чеки × средний чек",
+            fontName=BOLD,
+            fontSize=8.5,
+            fillColor=INK,
+        )
+    )
+    chart.add(
+        String(
+            half + 10,
+            chart.height - 11,
+            "Товаров в чеке, шт",
+            fontName=BOLD,
+            fontSize=8.5,
+            fillColor=INK,
+        )
+    )
+    if all_points:
+        left, bottom = 35, 18
+        plot_height = chart.height - 40
+        max_x = max(max(p[0] for p in all_points), 1)
+        max_y = max(max(p[1] for p in all_points), 1)
+        for step in (0, 1, 2):
+            y = bottom + plot_height * step / 2
+            chart.add(
+                Line(left, y, left + plot_width, y, strokeColor=LINE, strokeWidth=0.5)
+            )
+            chart.add(
+                String(
+                    left - 4,
+                    y - 2,
+                    exact_label(rounded(Decimal(str(max_y * step / 2)), 0)),
+                    fontName=FONT,
+                    fontSize=7,
+                    fillColor=MUTED,
+                    textAnchor="end",
+                )
+            )
+        for _, points, _ in rows:
+            positions = [
+                (left + a / max_x * plot_width, bottom + b / max_y * plot_height, tint)
+                for a, b, tint in points
+            ]
+            if len(positions) == 2:
+                chart.add(
+                    Line(
+                        *positions[0][:2],
+                        *positions[1][:2],
+                        strokeColor=PAST,
+                        strokeWidth=0.65,
+                    )
+                )
+            for x, y, tint in positions:
+                chart.add(Circle(x, y, 2.4, fillColor=tint, strokeColor=None))
+        for step in (0, 1, 2):
+            x = left + plot_width * step / 2
+            chart.add(
+                String(
+                    x,
+                    7,
+                    exact_label(rounded(Decimal(str(max_x * step / 2)), 0)),
+                    fontName=FONT,
+                    fontSize=7,
+                    fillColor=MUTED,
+                    textAnchor="middle",
+                )
+            )
+    if items:
+        maximum = max(-items[0][0], 1)
+        for i, (neg, name) in enumerate(items):
+            y = chart.height - 24 - 10 * i
+            x = half + 122
+            while pdfmetrics.stringWidth(name, FONT, 7.2) > 102:
+                name = name[:-2].rstrip() + "…"
+            chart.add(
+                String(
+                    x - 5,
+                    y - 1,
+                    name,
+                    fontName=FONT,
+                    fontSize=7.2,
+                    fillColor=INK,
+                    textAnchor="end",
+                )
+            )
+            length = min(0.98, -neg / maximum) * (half - 152)
+            chart.add(
+                Rect(x, y - 3, max(0.5, length), 5, fillColor=BLUE, strokeColor=None)
+            )
+            chart.add(
+                String(
+                    x + length + 4,
+                    y - 1,
+                    exact_label(rounded(Decimal(str(-neg)), 2)),
+                    fontName=FONT,
+                    fontSize=7,
+                    fillColor=INK,
+                )
+            )
+    return chart
+
+
 def _heading(text) -> list:
     return [Spacer(1, 11), _paragraph(text, size=10, bold=True), Spacer(1, 5)]
 
 
-def _period_rows(groups, ids, *, label=None):
-    for name, series in groups:
-        for key in ids:
-            item = _find(series, key)
-            if item is not None:
-                yield (
-                    name,
-                    (label or {}).get(key, METRIC_SPECS[key][0]),
-                    _value(item),
-                    _value(item, "previous"),
-                    _delta(item),
-                    _value(item, "year_ago"),
+def _channel(channel: ChannelId) -> str:
+    return SHORT_CHANNEL.get(channel, CHANNELS[channel])
+
+
+def _store_name(label: str) -> str:
+    prefix, _, name = label.partition(": ")
+    return name if prefix in {"ТТ СПБ", "ТТ МСК"} and name else label
+
+
+def _shown(value: str) -> bool:
+    return value != "—"
+
+
+def _economy_tables(
+    rows, company, previous, old, prior_label, current_label, delta_header
+):
+    main, history = [], []
+    for row in rows:
+        series, channel = row.series, _channel(row.channel)
+        revenue = _find(series, "revenue")
+        cost = _cell(series, "cost", "rask_cost")
+        margin = _cell(series, "gross_margin", "rask_gross_margin")
+        current_rate = _cell(series, "margin_percent", "rask_margin_percent", places=1)
+        prior_margin = _cell(
+            series, "gross_margin", "rask_gross_margin", role="previous"
+        )
+        main.append(
+            (
+                channel,
+                _cell(series, "revenue"),
+                _trend(revenue),
+                _trend(revenue, "year_ago"),
+                cost
+                if _shown(cost)
+                else _cell(series, "cost_covered_rows", suffix="*"),
+                margin
+                if _shown(margin)
+                else _cell(series, "gross_margin_covered_rows", suffix="*"),
+                current_rate,
+                _cell(series, "rask_operating_profit", "operating_profit"),
+            )
+        )
+        if revenue:
+            history.append(
+                (
+                    channel,
+                    _cell(series, "revenue", role="previous"),
+                    prior_margin
+                    if _shown(prior_margin)
+                    else _cell(
+                        series, "gross_margin_covered_rows", role="previous", suffix="*"
+                    ),
+                    _cell(
+                        series,
+                        "margin_percent",
+                        "rask_margin_percent",
+                        role="previous",
+                        places=1,
+                    ),
+                    margin
+                    if _shown(margin)
+                    else _cell(series, "gross_margin_covered_rows", suffix="*"),
+                    current_rate,
                 )
+            )
+    main.append(
+        (
+            "Итого"
+            if company and company.current.definition_id == "revenue"
+            else "Итого по охвату",
+            _cell((company,), company.current.definition_id) if company else "—",
+            _trend(previous),
+            _trend(old, "year_ago"),
+            "—",
+            "—",
+            "—",
+            "—",
+        )
+    )
+    return (
+        _table(
+            (
+                "Канал",
+                "Выручка",
+                delta_header,
+                "Δ г/г",
+                "Себестоимость",
+                "Валовая маржа",
+                "Маржа, %",
+                "Опер. прибыль МП",
+            ),
+            main,
+            (1.34, 1.14, 0.71, 0.65, 1.3, 1.15, 0.70, 1.24),
+            total=True,
+        ),
+        _table(
+            (
+                "Канал",
+                f"Выручка {prior_label}",
+                f"Маржа {prior_label}",
+                "%",
+                f"Маржа {current_label}",
+                "%",
+            ),
+            history,
+            (1.65, 1.2, 1.25, 0.6, 1.3, 0.6),
+        ),
+    )
 
 
-def _comparison_table(rows):
-    rows = list(rows)
-    if not rows:
-        return _paragraph(
-            "За выбранный период нет подтверждённых значений.", color=MUTED
+def _retail_table(stores, prior_label, prior_year, delta_header):
+    rows = []
+    for row in stores:
+        s = row.series
+        revenue = _find(s, "revenue")
+        rows.append(
+            (
+                _store_name(row.entity.label),
+                _cell(s, "revenue"),
+                _trend(revenue),
+                _trend(revenue, "year_ago"),
+                _cell(s, "sale_checks"),
+                _cell(s, "sale_checks", role="previous"),
+                _cell(s, "average_check"),
+                _cell(s, "average_check", role="previous"),
+                _cell(s, "average_check", role="year_ago"),
+                _cell(s, "items_per_check"),
+            )
         )
     return _table(
-        ("Разрез", "Показатель", "Период", "Ранее", "Изменение", "Годом ранее"),
+        (
+            "Магазин",
+            "Выручка",
+            delta_header,
+            "Δ г/г",
+            "Чеки",
+            f"Чеки {prior_label}",
+            "Ср. чек",
+            f"Ср. чек {prior_label}",
+            f"Ср. чек {prior_year}",
+            "Шт в чеке",
+        ),
         rows,
-        (1.25, 1.65, 1, 1, 1.12, 1),
+        (1.65, 1.18, 0.63, 0.63, 0.55, 0.88, 0.92, 0.95, 0.95, 0.75),
+    )
+
+
+def _market_table(rows, periods, period_header):
+    values, starts = [], []
+    keys = (
+        "orders_units",
+        "orders_value",
+        "realized_units",
+        "realization_to_orders",
+        "average_price",
+        "revenue",
+    )
+    for channel in rows:
+        starts.append(len(values))
+        for role, period in periods:
+            cells = tuple(_cell(channel.series, key, role=role) for key in keys)
+            if role == "current" or any(map(_shown, cells)):
+                values.append(
+                    (
+                        _channel(channel.channel) if len(values) == starts[-1] else "",
+                        period,
+                        *cells,
+                    )
+                )
+    return _table(
+        (
+            "Площадка",
+            period_header,
+            "Заказы, шт",
+            "Заказы, ₽",
+            "Реализация, шт",
+            "Реализ. к заказам",
+            "Ср. цена",
+            "Выручка",
+        ),
+        values,
+        (0.9, 1.04, 0.85, 1.1, 1.05, 1.1, 0.9, 1.16),
+        text_columns=(0, 1),
+        group_starts=starts,
+    )
+
+
+COMMERCIAL_DRIVERS = {
+    ChannelId.ONLINE: ("заказы", "shipment_documents", "average_shipment"),
+    ChannelId.WHOLESALE: ("клиенты", "clients", "revenue_per_client"),
+    ChannelId.GOLDEN_APPLE: ("отгрузки", "shipment_documents", "average_shipment"),
+}
+
+
+def _commercial_table(rows, periods):
+    values, starts = [], []
+    for channel in rows:
+        meaning, quantity, average = COMMERCIAL_DRIVERS[channel.channel]
+        starts.append(len(values))
+        for role, period in periods:
+            cells = tuple(
+                _cell(channel.series, key, role=role)
+                for key in (quantity, average, "revenue")
+            )
+            if role == "current" or any(map(_shown, cells)):
+                values.append(
+                    (
+                        _channel(channel.channel) if len(values) == starts[-1] else "",
+                        period,
+                        meaning,
+                        *cells,
+                    )
+                )
+    return _table(
+        ("Канал", "Период", "Что считаем", "Количество", "Средний", "Выручка"),
+        values,
+        (0.82, 1.15, 1.25, 1, 1.25, 1.3),
+        text_columns=(0, 1, 2),
+        group_starts=starts,
+    )
+
+
+def _production_table(areas, prior_label):
+    rows = []
+    for name, s in areas:
+        output = _find(s, "output_units")
+        rows.append(
+            (
+                name,
+                _cell(s, "output_units")
+                if output
+                else _cell(s, "recorded_output_units", suffix="*"),
+                _cell(s, "output_units", "recorded_output_units", role="previous"),
+                _trend(output),
+                _cell(s, "hours", "recorded_hours"),
+                _cell(s, "hours", "recorded_hours", role="previous"),
+                _cell(s, "productivity", "recorded_productivity", places=1),
+                _cell(
+                    s,
+                    "productivity",
+                    "recorded_productivity",
+                    role="previous",
+                    places=1,
+                ),
+                _cell(s, "labor_per_item", "recorded_labor_per_item", places=1),
+                _cell(
+                    s,
+                    "labor_per_item",
+                    "recorded_labor_per_item",
+                    role="previous",
+                    places=1,
+                ),
+            )
+        )
+    return _table(
+        (
+            "Цех",
+            "Выпуск, шт",
+            prior_label.capitalize(),
+            "Изм.",
+            "Часы",
+            f"Часы {prior_label}",
+            "Шт/час",
+            f"Шт/час {prior_label}",
+            "₽/шт",
+            f"₽/шт {prior_label}",
+        ),
+        rows,
+        (1.35, 1, 0.8, 0.63, 0.55, 0.92, 0.7, 0.97, 0.6, 0.9),
+    )
+
+
+def _product_table(products, prior_label):
+    return _table(
+        (
+            "#",
+            "Товар",
+            "Выручка",
+            "Шт",
+            prior_label.capitalize(),
+            f"Шт {prior_label}",
+            "Изм.",
+        ),
+        (
+            (
+                i,
+                name,
+                _cell(s, "revenue"),
+                _cell(s, "units"),
+                _cell(s, "revenue", role="previous"),
+                _cell(s, "units", role="previous"),
+                _trend(_find(s, "revenue")),
+            )
+            for i, (name, s) in enumerate(products, 1)
+        ),
+        (0.3, 2.95, 1.1, 0.58, 1.08, 0.78, 0.65),
+        text_columns=(0, 1),
     )
 
 
@@ -285,6 +1014,9 @@ def render_report_pdf(report: OwnerReport) -> bytes:
     summary = sections[SectionId.SUMMARY].payload
     economy = sections[SectionId.CHANNEL_ECONOMICS].payload
     retail = sections[SectionId.RETAIL].payload
+    stores = sorted(
+        retail.stores, key=lambda row: -(_amount(_find(row.series, "revenue")) or 0)
+    )
     markets = sections[SectionId.MARKETPLACES].payload
     commercial = sections[SectionId.COMMERCIAL_CHANNELS].payload
     production = sections[SectionId.PRODUCTION_PRODUCTS].payload
@@ -310,19 +1042,25 @@ def render_report_pdf(report: OwnerReport) -> bytes:
     story.extend((_paragraph(comparison, color=MUTED), Spacer(1, 9)))
     previous = summary.comparable_previous[0] if summary.comparable_previous else None
     old = summary.comparable_year_ago[0] if summary.comparable_year_ago else None
-    cards = [(_value(company), "Компания · выручка", _delta(previous))]
+    cards = [(company, "Компания · выручка", previous, old)]
     for name, series in groups:
         revenue = _find(series, "revenue")
         if revenue:
-            cards.append((_value(revenue), name, _delta(revenue)))
+            cards.append((revenue, name, revenue, revenue))
     card_rows = [
         [
             [
                 _paragraph(label, size=7.8, color=MUTED),
-                _paragraph(value, size=12, bold=True, color=BLUE),
-                _paragraph(detail, size=8),
+                _paragraph(
+                    _cell((value,), value.current.definition_id) if value else "—",
+                    size=12,
+                    bold=True,
+                    color=BLUE,
+                ),
+                _trend(earlier, align=TA_LEFT, prefix="К прошлому периоду: "),
+                _trend(last_year, "year_ago", align=TA_LEFT, prefix="Год к году: "),
             ]
-            for value, label, detail in cards[i : i + 4]
+            for value, label, earlier, last_year in cards[i : i + 4]
         ]
         for i in range(0, len(cards), 4)
     ]
@@ -396,254 +1134,234 @@ def render_report_pdf(report: OwnerReport) -> bytes:
             )
         )
 
+    previous_period = report.context.periods.previous
+    prior_label = (
+        "прош. мес."
+        if is_month
+        else f"нед. {previous_period.start.isocalendar().week}"
+        if previous_period
+        else "пред. нед."
+    )
+    current_label = (
+        "тек. мес." if is_month else f"нед. {current.start.isocalendar().week}"
+    )
+    prior_year = (
+        report.context.periods.year_ago.start.year
+        if report.context.periods.year_ago
+        else current.start.year - 1
+    )
+    periods = (
+        (
+            ("current", "Этот месяц"),
+            ("previous", "Прошлый"),
+            ("year_ago", "Прошлый год"),
+        )
+        if is_month
+        else PERIODS
+    )
+    graph_periods = (
+        ("current", current_label.capitalize()),
+        ("previous", prior_label.capitalize()),
+        ("year_ago", str(prior_year)),
+    )
+
     chapter("Каналы: выручка и маржа")
-    audits = {a.channel: a for a in economy.cost_audit}
-    finance_rows = []
-    for row in economy.rows:
-        revenue = _find(row.series, "revenue")
-        if revenue is None:
-            continue
-        cost = _find(row.series, "cost", "rask_cost")
-        partial = _find(row.series, "cost_covered_rows")
-        coverage = _find(row.series, "cost_revenue_coverage")
-        cost_text = _value(cost) if cost else _value(partial)
-        if not cost and partial:
-            cost_text += f" · покрытие {_value(coverage)}"
-        margin = _find(row.series, "gross_margin", "rask_gross_margin")
-        partial_margin = _find(row.series, "gross_margin_covered_rows")
-        rate = _find(row.series, "margin_percent", "rask_margin_percent")
-        net = _find(
-            row.series, "rask_operating_profit", "operating_profit", "rask_ebitda"
-        )
-        source = (
-            "Калькулятор"
-            if row.channel in audits
-            else "Раск"
-            if _find(row.series, "rask_cost")
-            else "—"
-        )
-        finance_rows.append(
-            (
-                CHANNELS[row.channel],
-                _value(revenue),
-                _delta(revenue),
-                cost_text,
-                f"{_value(margin)} ({_value(rate)})"
-                if margin
-                else f"{_value(partial_margin)} · по учтённым"
-                if partial_margin
-                else "—",
-                _value(net),
-                source,
-            )
-        )
-    story.append(
-        _table(
-            (
-                "Канал",
-                "Выручка",
-                "Изменение",
-                "Себестоимость",
-                "Валовая маржа",
-                "Опер. итог МП",
-                "База",
-            ),
-            finance_rows,
-            (1.12, 0.95, 1, 1.2, 1.12, 0.92, 0.85),
-        )
+    by_channel = [
+        (_channel(row.channel), _find(row.series, "revenue")) for row in economy.rows
+    ]
+    current_table, prior_table = _economy_tables(
+        economy.rows,
+        company,
+        previous,
+        old,
+        prior_label,
+        current_label,
+        "Δ мес." if is_month else "Δ нед.",
     )
     story.extend(
         (
-            *_heading("Себестоимость и маржа за два периода"),
-            _comparison_table(
-                _period_rows(
-                    groups,
-                    (
-                        "cost",
-                        "cost_covered_rows",
-                        "gross_margin_covered_rows",
-                        "rask_cost",
-                        "margin_percent",
-                        "rask_margin_percent",
-                    ),
-                )
-            ),
+            *_heading("Структура выручки"),
+            _mix(by_channel),
+            *_heading("Выручка, валовая маржа и операционная прибыль МП"),
+            _finance_chart(economy.rows),
+            Spacer(1, 7),
+            current_table,
         )
     )
-    for item in economy.cost_audit:
-        if item.uncovered_count:
-            names = ", ".join(gap.label for gap in item.gaps[:3])
-            story.append(
+    coverages = [
+        f"{_channel(row.channel)} {_cell(row.series, 'cost_revenue_coverage')}"
+        for row in economy.rows
+        if _find(row.series, "cost_revenue_coverage")
+    ]
+    if coverages:
+        story.extend(
+            (
+                Spacer(1, 5),
                 _paragraph(
-                    f"{CHANNELS[item.channel]} · без оценки {item.uncovered_count} SKU. Примеры: {names}.",
+                    "* Себестоимость и маржа по оценённым строкам. Покрытие выручки — "
+                    + ", ".join(coverages)
+                    + ".",
                     size=8,
                     color=MUTED,
-                )
+                ),
             )
+        )
+    story.extend(
+        (
+            Spacer(1, 4),
+            _paragraph(
+                "Себестоимость площадок и их операционная прибыль — по данным Раска. Маржа каналов 1С рассчитана по калькулятору.",
+                size=8,
+                color=MUTED,
+            ),
+            *_heading(
+                "Маржа неделей раньше" if not is_month else "Маржа месяцем раньше"
+            ),
+            prior_table,
+        )
+    )
 
     chapter("Розница по магазинам")
     story.extend(
         (
-            *_heading("Выручка торговых точек"),
+            *_heading("Выручка магазинов"),
             _chart(
-                (row.entity.label, _find(row.series, "revenue"))
-                for row in retail.stores
+                (_store_name(row.entity.label), _find(row.series, "revenue"))
+                for row in stores
             ),
-        )
-    )
-    store_rows = [
-        (
-            row.entity.label,
-            _value(revenue),
-            _delta(revenue),
-            _value(revenue, "year_ago"),
-            _value(_find(row.series, "sale_checks")),
-            _value(_find(row.series, "average_check")),
-            _value(_find(row.series, "items_per_check")),
-        )
-        for row in retail.stores
-        if (revenue := _find(row.series, "revenue"))
-    ]
-    story.append(
-        _table(
-            (
-                "Магазин",
-                "Выручка",
-                "Изменение",
-                "Год назад",
-                "Чеки",
-                "Ср. чек",
-                "Шт./чек",
-            ),
-            store_rows,
-            (1.55, 0.9, 1.2, 1, 0.6, 0.9, 0.8),
-        )
-    )
-    story.extend(
-        (
-            *_heading("Итоги розницы"),
-            _comparison_table(
-                _period_rows(
-                    (("Розница", retail.series),),
-                    ("revenue", "sale_checks", "average_check", "items_per_check"),
-                )
+            Spacer(1, 5),
+            _retail_drivers(stores),
+            Spacer(1, 7),
+            _retail_table(
+                stores, prior_label, prior_year, "Δ мес." if is_month else "Δ нед."
             ),
         )
     )
 
     chapter("Маркетплейсы")
-    market_groups = [(CHANNELS[row.channel], row.series) for row in markets.rows]
+    wb = next((row.series for row in markets.rows if row.channel == ChannelId.WB), ())
     story.extend(
         (
-            *_heading("Выручка маркетплейсов"),
-            _chart((name, _find(s, "revenue")) for name, s in market_groups),
+            *_heading("Wildberries: выручка, реализация и средняя цена"),
+            _panels(
+                [
+                    (title, _bars(_find(wb, key), graph_periods))
+                    for title, key in (
+                        ("Выручка до СПП, ₽", "revenue"),
+                        ("Реализация, шт", "realized_units"),
+                        ("Ср. цена, ₽", "average_price"),
+                    )
+                ]
+            ),
         )
     )
-    story.append(
-        _comparison_table(
-            _period_rows(
-                market_groups,
-                (
-                    "orders_units",
-                    "orders_value",
-                    "realized_units",
-                    "realization_to_orders",
-                    "average_price",
-                    "revenue",
-                    "rask_operating_profit",
-                ),
-            )
+    story.extend(
+        (
+            *_heading("Заказы и реализация по площадкам, шт"),
+            _panels(
+                [
+                    (
+                        _channel(row.channel),
+                        [
+                            (f"{label} {kind}", float(point.value), color)
+                            for role, label in (
+                                ("previous", "Пред."),
+                                ("current", "Тек."),
+                            )
+                            for key, kind, color in (
+                                ("orders_units", "зак.", PAST),
+                                ("realized_units", "реал.", BLUE),
+                            )
+                            if (item := _find(row.series, key))
+                            and (point := getattr(item, role))
+                            and point.value is not None
+                        ],
+                    )
+                    for row in markets.rows
+                ]
+            ),
+            Spacer(1, 7),
+            _market_table(markets.rows, periods, "Месяц" if is_month else "Неделя"),
+        )
+    )
+    story.extend(
+        (
+            Spacer(1, 5),
+            _paragraph(
+                "Выручка — реализация до СПП. Реализация к заказам показывает отношение показателей одного периода.",
+                size=8,
+                color=MUTED,
+            ),
         )
     )
     for note in sections[SectionId.MARKETPLACES].limitations:
-        story.append(_paragraph(limitation_label(note), size=8, color=MUTED))
+        if "Ламода" in note:
+            story.append(_paragraph(limitation_label(note), size=8, color=MUTED))
 
     chapter("Интернет-магазин, Опт и Золотое яблоко")
-    commercial_groups = [(CHANNELS[row.channel], row.series) for row in commercial.rows]
     story.extend(
         (
-            *_heading("Выручка"),
-            _chart((name, _find(s, "revenue")) for name, s in commercial_groups),
+            *_heading("Заказы ИМ, клиенты Опта и отгрузки ЗЯ"),
+            _panels(
+                [
+                    (
+                        f"{_channel(row.channel)} · {meaning}",
+                        _bars(_find(row.series, quantity), graph_periods),
+                    )
+                    for row in commercial.rows
+                    for meaning, quantity, _ in (COMMERCIAL_DRIVERS[row.channel],)
+                ]
+            ),
+            Spacer(1, 7),
+            _commercial_table(commercial.rows, periods),
         )
     )
-    story.append(
-        _comparison_table(
-            _period_rows(
-                commercial_groups,
-                (
-                    "revenue",
-                    "shipment_documents",
-                    "clients",
-                    "average_shipment",
-                    "revenue_per_client",
-                    "units",
-                    "top5_share",
+    wholesale = next(
+        (row.series for row in commercial.rows if row.channel == ChannelId.WHOLESALE),
+        (),
+    )
+    concentration = _cell(wholesale, "top5_share")
+    if _shown(concentration):
+        story.extend(
+            (
+                *_heading("Концентрация выручки Опта"),
+                _paragraph(
+                    f"На пять крупнейших клиентов приходится {concentration} выручки Опта."
                 ),
             )
         )
-    )
 
     chapter("Производство и товары")
     areas = [(row.entity.label, row.series) for row in production.areas]
     story.extend(
         (
-            *_heading("Выпуск по участкам, шт."),
+            *_heading("Выпуск, шт"),
             _chart(
                 (name, _find(s, "output_units", "recorded_output_units"))
                 for name, s in areas
             ),
-        )
-    )
-    story.append(
-        _comparison_table(
-            _period_rows(
-                areas,
-                (
-                    "output_units",
-                    "recorded_output_units",
-                    "hours",
-                    "recorded_hours",
-                    "productivity",
-                    "recorded_productivity",
-                    "estimated_labor",
-                    "recorded_labor",
-                    "labor_per_item",
-                    "recorded_labor_per_item",
-                ),
-            )
+            Spacer(1, 7),
+            _production_table(areas, prior_label),
         )
     )
     if any(_find(s, "recorded_output_units") for _, s in areas):
-        story.append(
-            _paragraph(
-                "Выпуск по учтённым строкам охватывает изделия с подтверждённым участком и количеством в штуках.",
-                size=8,
-                color=MUTED,
+        story.extend(
+            (
+                Spacer(1, 5),
+                _paragraph(
+                    "* Выпуск по учтённым строкам включает изделия с подтверждённым участком и количеством в штуках.",
+                    size=8,
+                    color=MUTED,
+                ),
             )
         )
     products = [(row.entity.label, row.series) for row in production.retail_online_top]
     story.extend(
         (
-            *_heading("Топ товаров Розницы и Интернет-магазина"),
+            *_heading("Топ-5 товаров Розницы и ИМ"),
             _chart((name, _find(s, "revenue")) for name, s in products),
-        )
-    )
-    story.append(
-        _table(
-            ("Товар", "Выручка", "Шт.", "Ранее ₽", "Ранее шт.", "Изменение"),
-            (
-                (
-                    name,
-                    _value(revenue),
-                    _value(_find(s, "units")),
-                    _value(revenue, "previous"),
-                    _value(_find(s, "units"), "previous"),
-                    _delta(revenue),
-                )
-                for name, s in products
-                if (revenue := _find(s, "revenue"))
-            ),
-            (2, 1, 0.62, 1, 0.72, 1.13),
+            Spacer(1, 7),
+            _product_table(products, prior_label),
         )
     )
 
