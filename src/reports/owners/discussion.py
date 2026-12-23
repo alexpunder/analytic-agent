@@ -25,13 +25,16 @@ from src.reports.owners.constants import (
 from src.reports.owners.html import metric_value
 from src.reports.owners.hybrid import hybrid_archive
 from src.reports.owners.models import (
+    MonthPeriod,
     OwnerReport,
     ReportRunRef,
     SummaryPayload,
     WeekPeriod,
 )
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
+from src.reports.owners.rask_source import rask_source_label
 from src.reports.owners.summary import OwnerReportView, ReportFactView
+from src.reports.owners.workbooks import COST_PILOT_VERSION
 from src.reports.report_forecast import report_forecasts
 from src.tools.registry import ToolRegistry
 
@@ -97,15 +100,30 @@ def _demo_facts(
             if label:
                 text = f"{label[:100]} · {text}"
             if report.context.mode == "hybrid" and point.value is not None:
-                text = (
-                    "Тестовые данные · "
-                    if "mock" in point_modes
-                    else "Рабочий источник · "
-                ) + text
+                rask_labels = tuple(
+                    dict.fromkeys(
+                        caption
+                        for ref in point.source_refs
+                        if (caption := rask_source_label(sources[ref]))
+                    )
+                )
+                if rask_labels and point.channel is not None:
+                    text = " / ".join(rask_labels) + " · " + text
+                else:
+                    text = (
+                        "Тестовые данные · "
+                        if "mock" in point_modes
+                        else "Рабочий источник · "
+                    ) + text
             if point.value is None:
                 text += f". {missing_reason(point)}."
             elif point.definition_id == "physical_stock" and selected.payload.stock_at:
                 text += f" на {selected.payload.stock_at:%d.%m.%Y} 00:00 МСК"
+            elif any(
+                sources[ref].methodology_version == COST_PILOT_VERSION
+                for ref in point.source_refs
+            ):
+                text = "Пилотная оценка по прежним ценам · " + text
             if isinstance(selected.payload, SummaryPayload):
                 summary = selected.payload
                 if point.definition_id == "covered_revenue" and summary.total_channels:
@@ -128,7 +146,12 @@ def _demo_facts(
                         CHANNELS[c] for c in comparable
                     )
             for change, period in (
-                (series.previous_change, "к прошлой неделе"),
+                (
+                    series.previous_change,
+                    "к прошлому месяцу"
+                    if isinstance(point.period, MonthPeriod)
+                    else "к прошлой неделе",
+                ),
                 (series.year_ago_change, "к прошлому году"),
             ):
                 if change is not None and change.absolute is not None:

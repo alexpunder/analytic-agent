@@ -16,15 +16,16 @@ from xml.etree.ElementTree import ParseError
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from src.core.config import AppSettings
 from src.reports.owners.base import Contract, Date, Exact, Text
 from src.reports.owners.constants import ChannelId
-from src.reports.owners.models import WeekPeriod
+from src.reports.owners.models import ReportPeriod
 
 TAB_VERSION = "owners-production-timesheet-v2"
 COST_VERSION = "owners-cost-calculator-v1"
+COST_PILOT_VERSION = "owners-cost-calculator-pilot-v1"
 LABOR_RATE_VERSION = "owners-labor-reference-nov-2026"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
 MONTHS = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
@@ -205,7 +206,7 @@ def _employees(sheet, year, month):
 
 
 def read_labor_hours(
-    file: WorkbookFile, periods: tuple[WeekPeriod, ...]
+    file: WorkbookFile, periods: tuple[ReportPeriod, ...]
 ) -> dict[date, LaborHours]:
     """Использовать заголовки участков и точное совпадение сотрудника внутри книги."""
     workbook = _book(file)
@@ -229,7 +230,7 @@ def read_labor_hours(
             unallocated = Decimal(0)
             unknown_count = 0
             missing = []
-            for offset in range(7):
+            for offset in range((period.end - period.start).days + 1):
                 day = period.start + timedelta(days=offset)
                 if data := months.get((day.year, day.month)):
                     columns, entries = data
@@ -299,10 +300,17 @@ class CostProfile(Contract):
     valid_from: Date
     valid_through: Date
     version: Text
+    pilot_through: Date | None = None
     links: tuple[CostLink, ...] = Field(max_length=10000)
     reseller_packs: dict[UUID, Text] = Field(default_factory=dict)
     wholesale_at_revenue: frozenset[UUID] = frozenset()
     weighted_cost_items: frozenset[UUID] = frozenset()
+
+    @model_validator(mode="after")
+    def pilot_extension(self):
+        if self.pilot_through is not None and self.pilot_through <= self.valid_through:
+            raise ValueError("Граница пилота должна быть позже срока действия цен")
+        return self
 
 
 @dataclass(frozen=True)

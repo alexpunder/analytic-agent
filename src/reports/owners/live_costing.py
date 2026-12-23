@@ -12,7 +12,7 @@ from src.reports.owners.constants import (
     MAX_ROWS,
     ChannelId,
 )
-from src.reports.owners.models import ChannelCostAudit, CostGap, WeekPeriod
+from src.reports.owners.models import ChannelCostAudit, CostGap, ReportPeriod
 from src.reports.owners.workbooks import CostBook, CostProfile, normalized
 
 ZERO = Decimal(0)
@@ -36,11 +36,12 @@ def calculate_costs(
     observed_revenue: dict[ChannelId, Decimal],
     book: CostBook,
     profile: CostProfile,
-    period: WeekPeriod,
+    period: ReportPeriod,
 ) -> dict[ChannelId, CostResult]:
     """Оценить затраты по SKU и сверить базу выручки с текущим снимком УНФ."""
-    if not profile.valid_from <= period.start <= period.end <= profile.valid_through:
-        raise ValueError("Профиль калькулятора не покрывает всю неделю")
+    through = profile.pilot_through or profile.valid_through
+    if not profile.valid_from <= period.start <= period.end <= through:
+        raise ValueError("Профиль калькулятора не покрывает весь период отчёта")
     by_id = {(link.channel, link.item): link for link in profile.links}
     if len(by_id) != len(profile.links) or any(
         normalized(link.card) not in book.cards for link in profile.links

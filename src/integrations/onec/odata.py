@@ -11,7 +11,14 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 import httpx
-from pydantic import AliasChoices, Field, SecretStr, StrictBool, ValidationError
+from pydantic import (
+    AliasChoices,
+    Field,
+    SecretStr,
+    StrictBool,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.analytics.wb_weekly import MOSCOW
@@ -127,6 +134,8 @@ class ODataSettings(BaseSettings):
     enabled: bool = False
     pilot_day: date | None = None
     pilot_week_start: date | None = None
+    report_from: date | None = None
+    report_through: date | None = None
     shipments_profile_path: Path | None = None
     production_profile_path: Path | None = None
     web_url: SecretStr = Field(
@@ -143,6 +152,22 @@ class ODataSettings(BaseSettings):
             "ONEC_ODATA_PASSWORD", "PASSWORD_1C", "PASSORD_1C"
         ),
     )
+
+    @field_validator("report_from", "report_through", mode="before")
+    @classmethod
+    def optional_report_date(cls, value):
+        return None if value == "" else value
+
+    def permits_report(self, start: date, end: date) -> bool:
+        """Разрешить ограниченный период или прежнюю явно выбранную ISO-неделю."""
+        if not self.enabled or not 0 <= (end - start).days < 31:
+            return False
+        legacy = start == self.pilot_week_start and end == start + timedelta(days=6)
+        return legacy or bool(
+            self.report_from
+            and self.report_through
+            and self.report_from <= start <= end <= self.report_through
+        )
 
     def endpoint(self) -> str:
         """Получить OData-адрес той же HTTPS-публикации без учётных данных."""

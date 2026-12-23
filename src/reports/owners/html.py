@@ -7,11 +7,12 @@ from src.reports.formatting import exact_label, unit_label
 from src.reports.owners.constants import METRIC_SPECS, TIMEZONE
 from src.reports.owners.models import (
     MethodologyPayload,
+    MonthPeriod,
     OwnerReport,
     ReportMetric,
+    ReportPeriod,
     RetailPayload,
     SummaryPayload,
-    WeekPeriod,
 )
 from src.reports.owners.presentation import (
     CHANNELS,
@@ -46,9 +47,14 @@ COVERAGE_LABELS = {
 }
 
 
-def period_label(period: WeekPeriod) -> str:
-    """Показать границы сохранённого недельного периода."""
-    return f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}"
+def period_label(period: ReportPeriod) -> str:
+    """Показать границы сохранённого периода и признак неполного месяца."""
+    label = f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}"
+    return (
+        f"{label} · неполный месяц"
+        if isinstance(period, MonthPeriod) and period.partial
+        else label
+    )
 
 
 def metric_value(metric: ReportMetric | None) -> str:
@@ -83,6 +89,7 @@ def _list(items: tuple[str, ...]) -> str:
 def render_report_html(report: OwnerReport, report_url: str) -> str:
     """Развернуть семь сохранённых разделов в локальный HTML без сборки и пересчёта."""
     sections = []
+    monthly = isinstance(report.context.periods.current, MonthPeriod)
     for section in report.sections:
         rows = []
         payload = section.payload
@@ -110,8 +117,8 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             (
                 "Разрез",
                 "Показатель",
-                "Неделя",
-                "Неделей ранее",
+                "Месяц" if monthly else "Неделя",
+                "Месяцем ранее" if monthly else "Неделей ранее",
                 "Изменение",
                 "Годом ранее",
                 "Изменение",
@@ -124,7 +131,12 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
         if isinstance(payload, SummaryPayload):
             channels = (
                 ("В итоге", payload.total_channels),
-                ("В сравнении с предыдущей неделей", payload.previous_channels),
+                (
+                    "В сравнении с предыдущим месяцем"
+                    if monthly
+                    else "В сравнении с предыдущей неделей",
+                    payload.previous_channels,
+                ),
                 ("В сравнении с прошлым годом", payload.year_ago_channels),
             )
             details = _list(
@@ -138,7 +150,9 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             stores = {row.entity.id: row.entity.label for row in payload.stores}
             groups = (
                 (
-                    "Сопоставимые магазины к предыдущей неделе",
+                    "Сопоставимые магазины к предыдущему месяцу"
+                    if monthly
+                    else "Сопоставимые магазины к предыдущей неделе",
                     payload.comparable_previous_ids,
                 ),
                 ("Сопоставимые магазины к прошлому году", payload.comparable_store_ids),
@@ -187,7 +201,7 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
         "<body><h1>Отчёт руководителя</h1>"
         f"<p>{period_label(report.context.periods.current)} · версия {report.revision}</p>"
         f"<p>Сформировано {created:%d.%m.%Y %H:%M} (Москва) · снимок {escape(report.id)}</p>"
-        f'<p class="notice">{DEMO_NOTICE} {DATA_STATES[report.data_status]}.</p>'
+        f'<p class="notice">{DEMO_NOTICE if report.context.mode == "mock" else "Сохранённый рабочий отчёт."} {DATA_STATES[report.data_status]}.</p>'
         f'<p><a href="{escape(report_url)}">Открыть отчёт в приложении и задать вопрос</a></p>'
         f"{''.join(sections)}</body></html>"
     )

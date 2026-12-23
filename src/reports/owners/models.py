@@ -1,5 +1,6 @@
 """Контракты полного отчёта. Валидация связей не заменяет расчёты и сверку источника."""
 
+from calendar import monthrange
 from datetime import date, timedelta
 from typing import Annotated, Literal
 
@@ -66,6 +67,40 @@ class WeekPeriod(DateSpan):
         return self
 
 
+class MonthPeriod(DateSpan):
+    """Календарный месяц с фактической границей данных для открытого месяца."""
+
+    kind: Literal["month"]
+
+    @model_validator(mode="after")
+    def calendar_month(self):
+        if self.start.day != 1 or (self.start.year, self.start.month) != (
+            self.end.year,
+            self.end.month,
+        ):
+            raise ValueError(
+                "Границы должны лежать в одном календарном месяце с первого числа"
+            )
+        return self
+
+    @property
+    def partial(self) -> bool:
+        return self.end.day != monthrange(self.start.year, self.start.month)[1]
+
+    def comparable(self, start: date) -> "MonthPeriod":
+        month_end = monthrange(start.year, start.month)[1]
+        return MonthPeriod(
+            kind="month",
+            start=start,
+            end=start.replace(
+                day=min(self.end.day, month_end) if self.partial else month_end
+            ),
+        )
+
+
+ReportPeriod = WeekPeriod | MonthPeriod
+
+
 class OwnerReportRequest(Contract):
     """Запрос без прав доступа: владельца и источники определяет runtime."""
 
@@ -81,16 +116,44 @@ class OwnerReportRequest(Contract):
         return self
 
 
+class MonthlyOwnerReportRequest(Contract):
+    """Запрос календарного месяца с явной датой последнего учтённого дня."""
+
+    month_start: Date
+    through: Date
+    include_yoy: StrictBool = False
+    template_version: Literal[LAYOUT_VERSION] = LAYOUT_VERSION
+
+    @model_validator(mode="after")
+    def same_month(self):
+        MonthPeriod(kind="month", start=self.month_start, end=self.through)
+        return self
+
+
 class ReportPeriods(Contract):
-    current: WeekPeriod
-    previous: WeekPeriod
-    year_ago: WeekPeriod | None = None
+    current: ReportPeriod
+    previous: ReportPeriod
+    year_ago: ReportPeriod | None = None
     year_ago_reason: Text | None = None
     timezone: Literal[TIMEZONE] = TIMEZONE
     boundaries: Literal["inclusive"] = "inclusive"
 
     @model_validator(mode="after")
     def consistent(self):
+        if isinstance(self.current, MonthPeriod):
+            last_month = (self.current.start - timedelta(days=1)).replace(day=1)
+            if self.previous != self.current.comparable(last_month):
+                raise ValueError("Несопоставимый предыдущий месяц")
+            if self.year_ago is None:
+                if not self.year_ago_reason:
+                    raise ValueError("Отсутствие годовой пары требует причины")
+            elif self.year_ago_reason or self.year_ago != self.current.comparable(
+                self.current.start.replace(year=self.current.start.year - 1)
+            ):
+                raise ValueError("Несопоставимый месяц прошлого года")
+            return self
+        if any(isinstance(p, MonthPeriod) for p in (self.previous, self.year_ago)):
+            raise ValueError("ISO-неделя сравнивается только с неделей")
         if self.previous.start != self.current.start - timedelta(days=7):
             raise ValueError("previous должна быть предыдущей неделей")
         if self.year_ago is None:
@@ -117,7 +180,7 @@ class SourceBinding(Contract):
 
 class ReportContext(Contract):
     owner_id: ID
-    request: OwnerReportRequest
+    request: OwnerReportRequest | MonthlyOwnerReportRequest
     periods: ReportPeriods
     mode: ReportMode
     policy: ReportPolicy
@@ -131,11 +194,25 @@ class ReportContext(Contract):
 
     @model_validator(mode="after")
     def consistent(self):
-        if self.request.week_start != self.periods.current.start:
+        monthly = isinstance(self.request, MonthlyOwnerReportRequest)
+        if monthly and (
+            self.mode != "hybrid"
+            or self.periods.current
+            != MonthPeriod(
+                kind="month", start=self.request.month_start, end=self.request.through
+            )
+        ):
+            raise ValueError("Месячный запрос требует рабочий отчёт за тот же период")
+        if not monthly and (
+            not isinstance(self.periods.current, WeekPeriod)
+            or self.request.week_start != self.periods.current.start
+        ):
             raise ValueError("Запрос и периоды расходятся")
         if not self.request.include_yoy and self.periods.year_ago:
             raise ValueError("Годовая пара не запрошена")
         if self.request.include_yoy and not self.periods.year_ago:
+            if monthly:
+                raise ValueError("Запрошенная годовая пара существует")
             year, week, _ = self.periods.current.start.isocalendar()
             try:
                 date.fromisocalendar(year - 1, week, 1)
@@ -229,7 +306,7 @@ class ReportMetric(Contract):
     value: Exact | None = None
     unit: Unit
     currency: Currency | None = None
-    period: WeekPeriod
+    period: ReportPeriod
     methodology_version: ID
     channel: ChannelId | None = None
     dimension: DimensionRef | None = None
@@ -302,15 +379,32 @@ class MetricSeries(Contract):
             [m.id for m in (self.current, self.previous, self.year_ago) if m],
             "series.metrics",
         )
-        if (
-            self.previous
-            and self.previous.period.start
+        if isinstance(self.current.period, MonthPeriod):
+            current = self.current.period
+            previous_start = (current.start - timedelta(days=1)).replace(day=1)
+            if self.previous and self.previous.period != current.comparable(
+                previous_start
+            ):
+                raise ValueError(
+                    "Предыдущая точка должна относиться к сопоставимому месяцу"
+                )
+            if self.year_ago and self.year_ago.period != current.comparable(
+                current.start.replace(year=current.start.year - 1)
+            ):
+                raise ValueError(
+                    "Годовая точка должна относиться к сопоставимому месяцу прошлого года"
+                )
+        elif self.previous and (
+            not isinstance(self.previous.period, WeekPeriod)
+            or self.previous.period.start
             != self.current.period.start - timedelta(days=7)
         ):
             raise ValueError("Предыдущая точка должна относиться к предыдущей неделе")
-        if self.year_ago:
+        if self.year_ago and isinstance(self.current.period, WeekPeriod):
             year, week, _ = self.current.period.start.isocalendar()
-            if self.year_ago.period.start.isocalendar()[:2] != (year - 1, week):
+            if not isinstance(
+                self.year_ago.period, WeekPeriod
+            ) or self.year_ago.period.start.isocalendar()[:2] != (year - 1, week):
                 raise ValueError(
                     "Годовая точка должна относиться к той же ISO-неделе прошлого года"
                 )
@@ -693,4 +787,4 @@ class ReportRunRef(Contract):
     status: RunStatus
     data_status: DataStatus
     mode: ReportMode
-    period: WeekPeriod
+    period: ReportPeriod

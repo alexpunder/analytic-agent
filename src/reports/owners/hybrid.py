@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from src.analytics.wb_weekly import MetricValue, WeekSummary
+from src.core.config import PROJECT_ROOT
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.marketplaces.mock import OzonAnalyticsMock, YandexReportsMock
 from src.integrations.marketplaces.models import NativeAnalytics, Window
@@ -27,6 +28,8 @@ from src.integrations.marketplaces.ozon_realization import (
     OZON_REALIZATION_VERSION,
     collect_ozon_realization,
 )
+from src.integrations.marketplaces.rask_data import RaskError
+from src.integrations.marketplaces.rask_xlsm import RaskInput, load_rask_inputs
 from src.integrations.marketplaces.yandex_realization import (
     YANDEX_FINANCIAL_VERSION,
     collect_yandex_realization,
@@ -46,12 +49,17 @@ from src.integrations.onec.odata_shipments import (
     load_shipment_profile,
     read_shipment_totals,
 )
+from src.integrations.onec.odata_week import read_odata_report_snapshot
 from src.integrations.wildberries.client import WBError
 from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
 from src.integrations.wildberries.summary import WBWeeklySummaryService
-from src.reports.onec_odata import ODataWeekReports, odata_report_scope_key
-from src.reports.owners.blueprint import build_periods
+from src.reports.onec_odata import (
+    ODataWeekReports,
+    odata_report_scope_key,
+    retail_drivers,
+)
+from src.reports.owners.blueprint import build_monthly_periods, build_periods
 from src.reports.owners.calculations import rounded
 from src.reports.owners.constants import (
     COST_LIMITATIONS,
@@ -69,6 +77,8 @@ from src.reports.owners.hybrid_sections import (
 from src.reports.owners.live_costing import calculate_costs
 from src.reports.owners.models import (
     DimensionRef,
+    MonthlyOwnerReportRequest,
+    MonthPeriod,
     OwnerReportRequest,
     ReportContext,
     SourceBinding,
@@ -76,8 +86,10 @@ from src.reports.owners.models import (
     WeekPeriod,
 )
 from src.reports.owners.policies import ReportPolicy
+from src.reports.owners.rask_source import rask_bindings, read_rask_sources
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
 from src.reports.owners.workbooks import (
+    COST_PILOT_VERSION,
     COST_VERSION,
     LABOR_RATE_VERSION,
     MONTH_REFERENCE_RATES,
@@ -122,22 +134,27 @@ class HybridWeekService:
 
     def _context(
         self,
-        request: OwnerReportRequest,
+        request: OwnerReportRequest | MonthlyOwnerReportRequest,
         profile_id: str | None,
         production_id: str | None = None,
         inventory_id: str | None = None,
+        rask_inputs: tuple[RaskInput, ...] = (),
     ) -> ReportContext:
         try:
             retail_scope = odata_report_scope_key(self.onec)
         except ODataIssue:
             retail_scope = "unconfigured"
         market = self.marketplace
-        periods = build_periods(request, as_of=datetime.now(ZoneInfo(TIMEZONE)).date())
-        on_demand = (
-            self.onec.enabled
-            and self.onec.pilot_week_start == periods.current.start
-            and bool(self.onec.password.get_secret_value())
+        as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
+        monthly = isinstance(request, MonthlyOwnerReportRequest)
+        periods = (
+            build_monthly_periods(request, as_of=as_of)
+            if monthly
+            else build_periods(request, as_of=as_of)
         )
+        on_demand = self.onec.permits_report(
+            periods.current.start, periods.current.end
+        ) and bool(self.onec.password.get_secret_value())
         onec_route = "read" if on_demand else "archive"
         wb_route = self.wb.mode
         if wb_route == "live" and not (
@@ -272,13 +289,8 @@ class HybridWeekService:
                     mode="live",
                 ),
             )
-        return ReportContext(
-            owner_id=self.retail.owner_id,
-            request=request,
-            periods=periods,
-            mode="hybrid",
-            methodology_version=HYBRID_VERSION,
-            bindings=bindings
+        bindings = (
+            bindings
             + commercial
             + financial
             + (
@@ -298,7 +310,30 @@ class HybridWeekService:
                     mode="live",
                 ),
             )
-            + workbooks,
+            + workbooks
+        )
+        selected = {item.marketplace for item in rask_inputs}
+        if monthly:
+            selected.update((ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX))
+            bindings += (
+                SourceBinding(
+                    key="onec-lamoda-month",
+                    provider="onec-commission-report-v1",
+                    scope_id=retail_scope,
+                    mode="live",
+                    domain=ChannelId.LAMODA,
+                ),
+            )
+        return ReportContext(
+            owner_id=self.retail.owner_id,
+            request=request,
+            periods=periods,
+            mode="hybrid",
+            methodology_version=HYBRID_VERSION,
+            bindings=tuple(
+                binding for binding in bindings if binding.domain not in selected
+            )
+            + rask_bindings(rask_inputs, "workbook" if monthly else market.rask_mode),
             timeout_seconds=500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
@@ -310,7 +345,10 @@ class HybridWeekService:
         )
 
     async def create(
-        self, request: OwnerReportRequest, *, refresh_id: str | None = None
+        self,
+        request: OwnerReportRequest | MonthlyOwnerReportRequest,
+        *,
+        refresh_id: str | None = None,
     ) -> OwnerReportRun:
         """Собрать снимок или вернуть прежний ID. Обновление сохраняет новую ревизию."""
         profile, profile_issue = None, None
@@ -352,7 +390,15 @@ class HybridWeekService:
             if inventory_profile
             else None
         )
-        context = self._context(request, profile_id, production_id, inventory_id)
+        rask_inputs = ()
+        if self.marketplace.rask_mode != "disabled":
+            path = self.marketplace.rask_manifest_path
+            if path is None:
+                raise RaskError("Для режима Раска укажите RASK_MANIFEST_PATH")
+            rask_inputs = await asyncio.to_thread(load_rask_inputs, PROJECT_ROOT / path)
+        context = self._context(
+            request, profile_id, production_id, inventory_id, rask_inputs
+        )
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
@@ -366,32 +412,23 @@ class HybridWeekService:
             # не отменяет готовые данные остальных.
             (
                 retail,
-                wb,
-                ozon,
-                yandex,
+                marketplaces,
                 shipments,
-                ozon_finance,
                 production,
                 products,
                 inventory,
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
-                self._wb(context),
-                self._market(context, ChannelId.OZON),
-                self._yandex_sources(context),
+                self._marketplaces(context, rask_inputs),
                 self._shipments(context, profile, profile_issue),
-                self._ozon_finance_sources(context),
                 self._production(context, production_profile, production_issue),
                 self._products(context, profile),
                 self._inventory(context, inventory_profile),
             )
             parts = (
                 retail,
-                wb,
-                ozon,
-                yandex,
+                *marketplaces,
                 shipments,
-                ozon_finance,
                 production,
                 products[:2],
                 inventory,
@@ -423,10 +460,39 @@ class HybridWeekService:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
 
+    async def _marketplaces(self, context, rask_inputs):
+        if isinstance(context.periods.current, MonthPeriod):
+            lamoda = self._source(
+                context,
+                "onec-lamoda-month",
+                context.periods.current,
+                note=(
+                    f"Ламода · за {context.periods.current.start:%d.%m.%Y}–{context.periods.current.end:%d.%m.%Y} нет данных из проведённого отчёта комиссионера 1С.",
+                ),
+            )
+            return await read_rask_sources(context, rask_inputs, "workbook"), (
+                [lamoda],
+                [],
+            )
+        selected = {item.marketplace for item in rask_inputs}
+        tasks = [read_rask_sources(context, rask_inputs, self.marketplace.rask_mode)]
+        if ChannelId.WB not in selected:
+            tasks.append(self._wb(context))
+        if ChannelId.OZON not in selected:
+            tasks.extend(
+                (
+                    self._market(context, ChannelId.OZON),
+                    self._ozon_finance_sources(context),
+                )
+            )
+        if ChannelId.YANDEX not in selected:
+            tasks.append(self._yandex_sources(context))
+        return await asyncio.gather(*tasks)
+
     async def _inventory(self, context, profile):
         period, key = context.periods.current, "onec-inventory"
         issue = "Укажите проверенный профиль товаров, организаций и складов"
-        if profile is not None and self.onec.pilot_week_start == period.start:
+        if profile is not None and self.onec.permits_report(period.start, period.end):
             as_of = period.end + timedelta(days=1)
             try:
                 async with asyncio.timeout(30):
@@ -479,7 +545,9 @@ class HybridWeekService:
         issue = "Профиль каналов 1С не задан"
         if profile:
             try:
-                async with asyncio.timeout(90):
+                async with asyncio.timeout(
+                    240 if isinstance(period, MonthPeriod) else 90
+                ):
                     result = await read_weekly_products(self.onec, period, profile)
             except (ODataIssue, TimeoutError) as exc:
                 issue = (
@@ -744,9 +812,16 @@ class HybridWeekService:
                 else "Локальная карта SKU и карточек имеет неверный формат"
             )
             return [self._source(context, key, period, note=(note[:500],))], [], ()
+        extended = period.end > profile.valid_through
         notes = [
-            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through}). Суммы площадок за ноябрь не используются в недельном расчёте."
+            f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through})."
         ]
+        if extended:
+            start = max(period.start, profile.valid_through + timedelta(days=1))
+            notes.insert(
+                0,
+                f"Пилотная оценка за {start:%d.%m.%Y}–{period.end:%d.%m.%Y} по ценам калькулятора, действовавшим до {profile.valid_through:%d.%m.%Y}.",
+            )
         notes.extend(
             f"{channel}: {COST_LIMITATIONS[result.reason]}; неоценённых SKU: {result.missing_count}."
             for channel, result in values.items()
@@ -756,8 +831,10 @@ class HybridWeekService:
             context,
             key,
             period,
-            snapshot_id=context.bindings[-1].scope_id,
-            version=COST_VERSION,
+            snapshot_id=next(
+                binding.scope_id for binding in context.bindings if binding.key == key
+            ),
+            version=COST_PILOT_VERSION if extended else COST_VERSION,
             note=tuple(notes),
         )
         product_ref = products[0][0]
@@ -783,7 +860,7 @@ class HybridWeekService:
     async def _production(self, context, profile, profile_issue):
         period, key = context.periods.current, "onec-assemblies"
         try:
-            async with asyncio.timeout(25):
+            async with asyncio.timeout(100 if isinstance(period, MonthPeriod) else 25):
                 if profile is not None:
                     try:
                         assemblies = await read_assembly_count(
@@ -858,7 +935,9 @@ class HybridWeekService:
             issue = profile_issue or "Нет подтверждённого правила выбора контрагентов"
             if rule is not None:
                 try:
-                    async with asyncio.timeout(45):
+                    async with asyncio.timeout(
+                        90 if isinstance(period, MonthPeriod) else 45
+                    ):
                         data = await read_shipment_totals(self.onec, period, rule)
                 except (ODataIssue, TimeoutError) as exc:
                     issue = (
@@ -961,6 +1040,8 @@ class HybridWeekService:
 
     async def _retail(self, context, refresh):
         periods = context.periods
+        if isinstance(periods.current, MonthPeriod):
+            return await self._monthly_retail(context)
         key = "retail-odata"
         results, rows = [], []
         try:
@@ -980,11 +1061,8 @@ class HybridWeekService:
             issue = None
             week = await self.retail.ready_for_week(scope, period.start)
             if (
-                (refresh or week is None)
-                and period == periods.current
-                and self.onec.enabled
-                and self.onec.pilot_week_start == period.start
-            ):
+                week is None or (refresh and period == periods.current)
+            ) and self.onec.permits_report(period.start, period.end):
                 try:
                     async with asyncio.timeout(100):
                         result = await self.retail.collect(self.onec, period.start)
@@ -1030,6 +1108,63 @@ class HybridWeekService:
                 )
                 rows.extend(
                     _retail_points(source, store.candidate, store.drivers, dimension)
+                )
+        return results, rows
+
+    async def _monthly_retail(self, context):
+        key = "retail-odata"
+        results, rows = [], []
+        for period in (
+            context.periods.current,
+            context.periods.previous,
+            context.periods.year_ago,
+        ):
+            if period is None:
+                continue
+            try:
+                snapshot = await read_odata_report_snapshot(
+                    self.onec, period.start, period.end
+                )
+                if snapshot.audit.candidate is None:
+                    raise ODataIssue(
+                        ", ".join(snapshot.audit.candidate_issues)
+                        or "retail_incomplete"
+                    )
+            except ODataIssue as exc:
+                results.append(
+                    self._source(
+                        context,
+                        key,
+                        period,
+                        note=(f"Розница 1С за период недоступна: {exc.code}.",),
+                    )
+                )
+                continue
+            source = self._source(
+                context,
+                key,
+                period,
+                snapshot_id=hashlib.sha256(
+                    snapshot.model_dump_json().encode()
+                ).hexdigest(),
+                version="onec-odata-retail-pilot-v1",
+            )
+            results.append(source)
+            candidate = snapshot.audit.candidate
+            rows.extend(_retail_points(source, candidate, retail_drivers(candidate)))
+            for store in snapshot.stores or ():
+                dimension = DimensionRef(
+                    id=str(store.store_id),
+                    kind="store",
+                    label=store.label or "Торговая точка",
+                )
+                rows.extend(
+                    _retail_points(
+                        source,
+                        store.candidate,
+                        retail_drivers(store.candidate),
+                        dimension,
+                    )
                 )
         return results, rows
 

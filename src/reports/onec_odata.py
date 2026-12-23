@@ -192,7 +192,7 @@ class ODataWeekReports:
         save_guard: Callable[[Connection], Awaitable[bool]] | None = None,
     ) -> ODataWeekResult:
         """Прочитать одобренную неделю и атомарно сохранить агрегаты в SQLite."""
-        if not settings.enabled or week_start != settings.pilot_week_start:
+        if not settings.permits_report(week_start, week_start + timedelta(days=6)):
             return ODataWeekResult(issue="week_not_enabled")
         try:
             scope_key = odata_report_scope_key(settings)

@@ -16,6 +16,7 @@ from src.integrations.onec.odata_planning import PlanningProfile
 from src.reports.onec_odata import odata_report_scope_key
 from src.reports.owners.base import ID, Contract
 from src.reports.owners.hybrid import hybrid_archive
+from src.reports.owners.models import WeekPeriod
 from src.storage.sqlite import SQLiteDatabase
 
 QUERY_KEY = "forecast_report"
@@ -104,7 +105,11 @@ class ReportForecasts:
     ) -> ReportDemandForecast:
         """По явному запросу прочитать закрытые продажи, построить и сохранить прогноз."""
         report = await self.archive.get(report_id)
-        if report is None or report.status != "ready":
+        if (
+            report is None
+            or report.status != "ready"
+            or not isinstance(report.context.periods.current, WeekPeriod)
+        ):
             raise ValueError("Нужен готовый недельный отчёт")
         retail = next(
             (b for b in report.context.bindings if b.key == "retail-odata"), None

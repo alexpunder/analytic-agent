@@ -14,6 +14,7 @@ from src.reports.owners.constants import (
     METRIC_SPECS,
     MONETARY_UNITS,
     PRODUCTION_METRICS,
+    RASK_METRICS,
     RETAIL_METRICS,
     SECTION_TITLES,
     ChannelId,
@@ -29,6 +30,7 @@ from src.reports.owners.models import (
     MarketplacesPayload,
     MethodologyPayload,
     MetricSeries,
+    MonthPeriod,
     OwnerReport,
     ProductionProductsPayload,
     ReportContext,
@@ -40,6 +42,7 @@ from src.reports.owners.models import (
     SummaryPayload,
     WeekPeriod,
 )
+from src.reports.owners.workbooks import COST_PILOT_VERSION
 
 HYBRID_VERSION = "owners-weekly-sources-v8"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
@@ -107,6 +110,16 @@ def build_hybrid_report(
     stock_items = {}
     expenses = []
     current_period = context.periods.current
+    scope = (
+        (*REVENUE_SCOPE, ChannelId.LAMODA)
+        if isinstance(current_period, MonthPeriod)
+        else REVENUE_SCOPE
+    )
+    report_periods = (
+        current_period,
+        context.periods.previous,
+        context.periods.year_ago,
+    )
     revenues = {}
     for row in observations:
         if row.source.period is None or any(
@@ -121,9 +134,13 @@ def build_hybrid_report(
         available[key] = row
         if (
             row.primary_revenue
-            and row.channel in REVENUE_SCOPE
+            and row.channel in scope
             and row.source.mode == "live"
-            and row.source.period.end == row.source.period.start + timedelta(days=6)
+            and any(
+                p
+                and (p.start, p.end) == (row.source.period.start, row.source.period.end)
+                for p in report_periods
+            )
             and row.dimension is None
         ):
             revenues[row.channel, row.source.period.start] = row
@@ -133,7 +150,7 @@ def build_hybrid_report(
             and row.source.period.start == current_period.start
         ):
             stores[dim] = row.dimension
-        if row.metric.startswith("expense_"):
+        if row.metric.startswith("expense_") and row.source.period == current_period:
             expenses.append(row)
         if (
             row.dimension
@@ -212,6 +229,12 @@ def build_hybrid_report(
             period = getattr(context.periods, role)
             if period is None:
                 continue
+            if (
+                isinstance(current_period, MonthPeriod)
+                and current_period.partial
+                and period.end.day != current_period.end.day
+            ):
+                continue
             historical = point(section, metric, period, channel, dimension)
             if historical.value is None or current.value is None:
                 continue
@@ -247,15 +270,19 @@ def build_hybrid_report(
         )
 
     included = tuple(
-        channel
-        for channel in REVENUE_SCOPE
-        if (channel, current_period.start) in revenues
+        channel for channel in scope if (channel, current_period.start) in revenues
     )
-    missing = tuple(channel for channel in REVENUE_SCOPE if channel not in included)
+    missing = tuple(channel for channel in scope if channel not in included)
     comparable = {}
     for role in ("previous", "year_ago"):
         old_period = getattr(context.periods, role)
         if old_period is None:
+            continue
+        if (
+            isinstance(current_period, MonthPeriod)
+            and current_period.partial
+            and old_period.end.day != current_period.end.day
+        ):
             continue
         matching = tuple(
             channel
@@ -280,6 +307,26 @@ def build_hybrid_report(
             )
 
     cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
+    pilot_cost_notes = tuple(
+        source.limitations[0]
+        for source in sources
+        if source.binding_key == "owner-calculator"
+        and source.methodology_version == COST_PILOT_VERSION
+        and source.limitations
+    )
+    lamoda_notes = tuple(
+        note
+        for source in sources
+        if source.binding_key == "onec-lamoda-month"
+        and source.period == current_period
+        and source.data_status == "unavailable"
+        for note in source.limitations
+    )
+    rask_channels = {
+        binding.domain
+        for binding in context.bindings
+        if binding.key.startswith("rask-")
+    }
 
     def channels(section, scope, metrics):
         return tuple(
@@ -290,19 +337,24 @@ def build_hybrid_report(
                     if channel in cost_reasons
                     and key in {"cost", "gross_margin", "margin_percent"}
                     else series(section, key, channel)
-                    for key in metrics
+                    for key in (
+                        (*metrics, *RASK_METRICS)
+                        if section == SectionId.MARKETPLACES
+                        and channel in rask_channels
+                        else metrics
+                    )
                 ),
             )
             for channel in ChannelId
             if channel in scope
         )
 
-    def section(id_: SectionId, payload: SectionPayload, limit: str) -> SectionResult:
+    def section(id_: SectionId, payload: SectionPayload, *limits: str) -> SectionResult:
         block = SectionResult(
             id=id_,
             title=SECTION_TITLES[id_],
             payload=payload,
-            limitations=(limit,),
+            limitations=limits,
         )
         metrics = tuple(
             item
@@ -348,7 +400,7 @@ def build_hybrid_report(
                 series=(
                     MetricSeries(
                         current=revenue_point(
-                            current_period, REVENUE_SCOPE if not missing else ()
+                            current_period, scope if not missing else ()
                         )
                     ),
                     MetricSeries(
@@ -390,6 +442,7 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
+            *pilot_cost_notes,
         ),
         section(
             SectionId.RETAIL,
@@ -434,6 +487,7 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
+            *lamoda_notes,
         ),
         section(
             SectionId.COMMERCIAL_CHANNELS,
