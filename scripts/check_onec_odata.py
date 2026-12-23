@@ -37,6 +37,7 @@ async def check(args: argparse.Namespace) -> int:
     if args.agent:
         settings = ChatSettings(
             _env_file=None,
+            provider="compatible",
             base_url=f"http://127.0.0.1:{args.port}/v1",
             api_key="local",
             model=args.model,

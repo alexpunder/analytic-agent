@@ -7,11 +7,12 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
 
 from src.analytics.wb_grounding import GroundedAnswer
 from src.reports.owners.discussion import DISCUSSION_TOOL
-from src.reports.owners.models import InsightSelection
+from src.reports.owners.models import InsightSelection, MonthPeriod
 from src.reports.owners.summary import OwnerReportView
 from src.tools.owners import OWNER_TOOLS
 
 POLICY = "owners-grounded-v1"
+_JSON_BLOCK = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL | re.I)
 
 
 def is_owner_request(prompt: str) -> bool:
@@ -85,9 +86,9 @@ def owner_answer(
     run = view.run
     if run.status != "ready":
         text = (
-            "Демонстрационный отчёт ещё собирается."
+            "Отчёт ещё собирается."
             if run.status in {"running", "pending"}
-            else "Сборка демонстрационного отчёта завершилась с ошибкой."
+            else "Сборка отчёта завершилась с ошибкой."
         )
         return GroundedAnswer(
             f"{text} ID: `{run.id}`.", "source_based", 0, POLICY
@@ -95,7 +96,9 @@ def owner_answer(
 
     facts = {fact.id: fact for fact in view.facts}
     try:
-        choice = InsightSelection.model_validate_json(draft)
+        clean = draft.strip()
+        fenced = _JSON_BLOCK.fullmatch(clean)
+        choice = InsightSelection.model_validate_json(fenced[1] if fenced else clean)
         ids = choice.fact_ids
         if len(ids) > 3 or (not ids and not discussion) or not set(ids) <= facts.keys():
             raise ValueError("Недопустимый выбор фактов")
@@ -116,7 +119,9 @@ def owner_answer(
     label = {
         "live": "Пилотный отчёт по рознице 1С",
         "mock": "Демонстрационный отчёт",
-        "hybrid": "Недельный отчёт по подключённым источникам",
+        "hybrid": "Месячный отчёт по подключённым источникам"
+        if isinstance(run.period, MonthPeriod)
+        else "Недельный отчёт по подключённым источникам",
     }[run.mode]
     text = f"{label} за **{period}**, версия {run.revision}.{completeness[run.data_status]} ID: `{run.id}`."
     if run.mode == "live":

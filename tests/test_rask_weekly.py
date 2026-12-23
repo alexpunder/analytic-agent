@@ -28,7 +28,7 @@ from src.integrations.onec.odata import ODataSettings
 from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.constants import SectionId
-from src.reports.owners.discussion import _demo_facts
+from src.reports.owners.discussion import snapshot_facts
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.models import (
     MonthlyOwnerReportRequest,
@@ -232,7 +232,7 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
 
     assert reports[0].id != reports[1].id
     assert amounts(reports[0]) == amounts(reports[1])
-    view = _demo_facts(
+    view = snapshot_facts(
         reports[1], SectionId.MARKETPLACES, "rask_operating_profit", "ozon"
     )
     assert len(view.facts) == 1

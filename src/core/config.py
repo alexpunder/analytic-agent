@@ -1,6 +1,5 @@
 """Настройки приложения, не зависящие от интерфейса."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -9,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RESOURCE_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = (
-    Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Svodka"
+    Path(sys.executable).resolve().parent
     if getattr(sys, "frozen", False)
     else RESOURCE_ROOT
 )

@@ -6,11 +6,14 @@ import sys
 from pathlib import Path
 from shutil import copyfile
 
+from deploy.windows.profile import migrate_profile
 from src.core.config import PROJECT_ROOT, RESOURCE_ROOT
 
 
 def prepare_profile() -> None:
     """Создать папки пользователя при первом запуске."""
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    migrate_profile(local / "Svodka", PROJECT_ROOT)
     for folder in ("data", "inputs"):
         (PROJECT_ROOT / folder).mkdir(parents=True, exist_ok=True)
     example = PROJECT_ROOT / ".env.example"
@@ -21,6 +24,7 @@ def prepare_profile() -> None:
 def main() -> int:
     action, *args = sys.argv[1:] or ["open"]
     prepare_profile()
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     if action == "report":
         from scripts.weekly_owner_report import main as run_report
 

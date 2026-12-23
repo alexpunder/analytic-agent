@@ -11,34 +11,14 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from src.core.config import AppSettings
-from src.integrations.marketplaces.config import MarketplaceSettings
-from src.integrations.onec.odata import ODataSettings
-from src.integrations.wildberries.config import WBSettings
-from src.reports.onec_odata import ODataWeekReports
-from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
+from src.reports.owners.hybrid import hybrid_archive, working_report_service
 from src.reports.owners.models import MonthlyOwnerReportRequest, OwnerReportRequest
 from src.reports.owners.pdf_exports import available_pdf_renderers, export_report_pdf
 from src.reports.owners.smtp import SmtpSettings, deliver_working_report, smtp_address
-from src.reports.owners.workbooks import WeeklyWorkbookFiles
-from src.storage.sqlite import SQLiteDatabase
 
 
 async def _collect(args, app, store):
-    service = HybridWeekService(
-        store,
-        ODataWeekReports(
-            SQLiteDatabase(app.resolve_path(app.memory_db_path)), app.owner_id
-        ),
-        onec=ODataSettings(),
-        wb=WBSettings(),
-        marketplace=MarketplaceSettings(),
-        workbooks=WeeklyWorkbookFiles.from_settings(app),
-        inventory_profile_path=(
-            app.resolve_path(app.production_profile_path)
-            if app.production_profile_path
-            else None
-        ),
-    )
+    service = working_report_service(app, store)
     if args.action == "refresh":
         parent = await store.get(args.id)
         if parent is None:

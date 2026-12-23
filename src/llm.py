@@ -1,9 +1,11 @@
-"""Настройки и потоковый обмен с локальным сервером модели."""
+"""Настройки чата и проверенная публикация ответов по результатам инструментов."""
 
 import asyncio
+import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, replace
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx2
@@ -19,10 +21,12 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.usage import UsageLimits
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.agent.factory import build_agent
 from src.agent.runtime import create_runtime
+from src.agent.yandex import BASE_URL, YandexSettings, request_settings, yandex_provider
 from src.analytics.onec_grounding import POLICY as ONEC_POLICY
 from src.analytics.onec_grounding import (
     build_onec_answer,
@@ -68,7 +72,9 @@ from src.reports.owners.grounding import (
     owner_parts,
 )
 from src.reports.production_plan import is_plan_request
+from src.tools.owners import OWNER_TOOLS
 from src.tools.production_plan import verified_plan_reply
+from src.tools.working_owners import working_chat_tools
 
 
 @dataclass
@@ -81,6 +87,7 @@ class ReplyStatus:
     model_draft: str | None = None
     owner_report_id: str | None = None
     onec_odata_report_id: str | None = None
+    model_usage: dict[str, int] | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -91,6 +98,7 @@ class ChatSettings(BaseSettings):
         extra="ignore",
     )
 
+    provider: Literal["yandex", "compatible"] = "yandex"
     base_url: HttpUrl | None = None
     port: int = Field(default=8080, ge=1, le=65535)
     model: str = Field(default="qwen3.6-35b-a3b", min_length=1)
@@ -99,7 +107,13 @@ class ChatSettings(BaseSettings):
     max_tokens: int = Field(default=2048, ge=1)
 
     @property
+    def uses_yandex(self) -> bool:
+        return bool(getattr(sys, "frozen", False) or self.provider == "yandex")
+
+    @property
     def api_url(self) -> str:
+        if self.uses_yandex:
+            return BASE_URL
         if self.base_url is not None:
             return str(self.base_url).rstrip("/")
         return f"http://127.0.0.1:{self.port}/v1"
@@ -120,7 +134,7 @@ async def stream_reply(
         prompt: Новый вопрос пользователя.
         history: Полная история; изменяется только после успешного ответа.
             Окно для модели ограничено целыми ходами, исходная история не обрезается.
-        settings: Настройки совместимого API локальной модели и лимитов.
+        settings: Выбор API модели и лимиты запроса.
         status: При передаче получает причину завершения, версию WB-политики
             и исходный черновик. Вызывающий код сохраняет аудит отдельно от
             показанного пользователю текста; здесь нет записи в SQLite.
@@ -144,6 +158,8 @@ async def stream_reply(
         runtime = replace(
             runtime, tools=discussion_tools(runtime, report_id, forecast_id)
         )
+    elif settings.uses_yandex:
+        runtime = replace(runtime, tools=working_chat_tools(runtime))
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
@@ -194,29 +210,35 @@ async def stream_reply(
         or plan_available
         or bool(forecast_parts(history))
     )
-    if private_data and urlsplit(settings.api_url).hostname not in {
+    if not settings.uses_yandex and urlsplit(settings.api_url).hostname not in {
         "127.0.0.1",
         "::1",
         "localhost",
     }:
         if private_discussion:
             raise ValueError("Обсуждение отчёта доступно только с локальной моделью")
+        if not private_data:
+            raise ValueError("Для рабочего чата используйте Yandex AI Studio.")
         raise ValueError(
             "Рабочий пилот 1С разрешён только с локальной моделью"
             if private_onec
             else "Сохранённый прогноз разрешён только с локальной моделью"
         )
-    provider = OpenAIProvider(
-        base_url=settings.api_url,
-        api_key=settings.api_key.get_secret_value(),
-        http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False)
-        if private_data
-        else None,
-    )
+    if settings.uses_yandex:
+        provider, model = yandex_provider(YandexSettings())
+    else:
+        provider = OpenAIProvider(
+            base_url=settings.api_url,
+            api_key=settings.api_key.get_secret_value(),
+            http_client=httpx2.AsyncClient(trust_env=False, follow_redirects=False)
+            if private_data
+            else None,
+        )
+        model = settings.model
 
     async with provider.client:
         agent = build_agent(
-            OpenAIChatModel(settings.model, provider=provider),
+            OpenAIChatModel(model, provider=provider),
             runtime,
             max_tokens=settings.max_tokens,
             timeout_seconds=settings.timeout_seconds,
@@ -229,7 +251,13 @@ async def stream_reply(
             else None,
         )
 
-        context = recent_turns(history, runtime.settings.history_turns)
+        context = recent_turns(
+            history,
+            runtime.settings.history_turns,
+            exclude_tool_returns=frozenset({"search_memory"})
+            if settings.uses_yandex
+            else frozenset(),
+        )
         prior_wb = has_wb_context(context)
         requested_wb = is_wb_data_request(prompt)
         prior_onec = has_onec_context(context)
@@ -260,33 +288,60 @@ async def stream_reply(
         chunks = []
         with capture_run_messages() as captured:
             try:
-                async with agent.run_stream(
-                    prompt,
-                    message_history=context,
-                    timeout=settings.timeout_seconds,
-                ) as result:
-                    owner_scope = owner_scope or bool(
-                        owner_parts(result.new_messages())
+                if settings.uses_yandex:
+                    result = await agent.run(
+                        prompt,
+                        message_history=context,
+                        timeout=settings.timeout_seconds,
+                        model_settings=request_settings,
+                        usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
                     )
+                    new_messages = list(result.new_messages())
+                    finish_reason = result.response.finish_reason
+                    chunks.append(result.output)
+                    if status is not None:
+                        usage = result.usage
+                        status.model_usage = {
+                            "input_tokens": usage.input_tokens,
+                            "output_tokens": usage.output_tokens,
+                            "requests": usage.requests,
+                        }
+                    owner_scope = owner_scope or bool(owner_parts(new_messages))
                     forecast_scope = forecast_scope or bool(
-                        forecast_parts(result.new_messages())
+                        forecast_parts(new_messages)
                     )
                     guarded = (
                         guarded
                         or owner_scope
                         or forecast_scope
-                        or bool(
-                            wb_parts(result.new_messages())
-                            or onec_parts(result.new_messages())
-                        )
+                        or bool(wb_parts(new_messages) or onec_parts(new_messages))
                     )
-                    async for chunk in result.stream_text(delta=True):
-                        if chunk:
-                            chunks.append(chunk)
-                            if not guarded:
-                                yield chunk
-                    new_messages = list(result.new_messages())
-                    finish_reason = result.response.finish_reason
+                    if not guarded and result.output.strip():
+                        yield result.output
+                else:
+                    async with agent.run_stream(
+                        prompt,
+                        message_history=context,
+                        timeout=settings.timeout_seconds,
+                    ) as result:
+                        completed = result.new_messages()
+                        owner_scope = owner_scope or bool(owner_parts(completed))
+                        forecast_scope = forecast_scope or bool(
+                            forecast_parts(completed)
+                        )
+                        guarded = (
+                            guarded
+                            or owner_scope
+                            or forecast_scope
+                            or bool(wb_parts(completed) or onec_parts(completed))
+                        )
+                        async for chunk in result.stream_text(delta=True):
+                            if chunk:
+                                chunks.append(chunk)
+                                if not guarded:
+                                    yield chunk
+                        new_messages = list(result.new_messages())
+                        finish_reason = result.response.finish_reason
             except (AgentRunError, TimeoutError) as exc:
                 # После успешного инструмента есть факты даже без текста модели.
                 # Восстанавливаем только законченные пары, не незавершённые вызовы.
@@ -318,7 +373,8 @@ async def stream_reply(
                 answer, owner_report_id = owner_answer(
                     new_messages,
                     draft if finish_reason in (None, "stop") else "",
-                    enabled=report_id is not None or runtime.owner_reports is not None,
+                    enabled=report_id is not None
+                    or bool(OWNER_TOOLS.intersection(runtime.tools.names)),
                     model_failed=finish_reason not in (None, "stop"),
                     discussion=report_id is not None,
                 )

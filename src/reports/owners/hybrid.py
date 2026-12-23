@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from src.analytics.wb_weekly import MetricValue, WeekSummary
-from src.core.config import PROJECT_ROOT
+from src.core.config import PROJECT_ROOT, AppSettings
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.marketplaces.mock import OzonAnalyticsMock, YandexReportsMock
 from src.integrations.marketplaces.models import NativeAnalytics, Window
@@ -83,7 +83,6 @@ from src.reports.owners.models import (
     ReportContext,
     SourceBinding,
     SourceRef,
-    WeekPeriod,
 )
 from src.reports.owners.policies import ReportPolicy
 from src.reports.owners.rask_source import rask_bindings, read_rask_sources
@@ -100,6 +99,7 @@ from src.reports.owners.workbooks import (
     read_cost_book,
     read_labor_hours,
 )
+from src.storage.sqlite import SQLiteDatabase
 
 
 def hybrid_archive(path: Path, owner_id: str) -> OwnerReportStore:
@@ -110,6 +110,31 @@ def hybrid_archive(path: Path, owner_id: str) -> OwnerReportStore:
         wb_account="weekly",
         onec_database="weekly",
         mode="hybrid",
+    )
+
+
+def working_report_service(
+    settings: AppSettings,
+    archive: OwnerReportStore,
+    *,
+    database: SQLiteDatabase | None = None,
+) -> "HybridWeekService":
+    """Один рабочий выпуск для интерфейса, агента и командной строки."""
+    return HybridWeekService(
+        archive,
+        ODataWeekReports(
+            database or SQLiteDatabase(settings.resolve_path(settings.memory_db_path)),
+            settings.owner_id,
+        ),
+        onec=ODataSettings(),
+        wb=WBSettings(),
+        marketplace=MarketplaceSettings(),
+        workbooks=WeeklyWorkbookFiles.from_settings(settings),
+        inventory_profile_path=(
+            settings.resolve_path(settings.production_profile_path)
+            if settings.production_profile_path
+            else None
+        ),
     )
 
 

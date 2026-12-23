@@ -8,12 +8,14 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 
 from src.agent.runtime import AgentRuntime
-from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.onec.odata import ODataSettings
-from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataReportStore, ODataWeekReport, ODataWeekReports
-from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, ChannelId, SectionId
-from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
+from src.reports.owners.constants import METRIC_SPECS, TIMEZONE, SectionId
+from src.reports.owners.hybrid import (
+    HybridWeekService,
+    hybrid_archive,
+    working_report_service,
+)
 from src.reports.owners.hybrid_sections import TIMESHEET_COMPARISON_METRICS
 from src.reports.owners.inputs import MANUAL_BINDING
 from src.reports.owners.models import (
@@ -44,7 +46,6 @@ from src.reports.owners.presentation import (
 )
 from src.reports.owners.rask_source import rask_source_label
 from src.reports.owners.store import OwnerReportBusy, OwnerReportStore
-from src.reports.owners.workbooks import WeeklyWorkbookFiles
 from src.reports.wb import ChartPoint, ReportChart
 from src.ui.charts import exact_label, render_chart, render_metric, unit_label
 from src.ui.demand_forecast import open_report_forecast
@@ -668,18 +669,8 @@ def _render_working_retail(
 def _hybrid_service(
     runtime: AgentRuntime, archive: OwnerReportStore
 ) -> HybridWeekService:
-    return HybridWeekService(
-        archive,
-        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
-        onec=ODataSettings(),
-        wb=WBSettings(),
-        marketplace=MarketplaceSettings(),
-        workbooks=WeeklyWorkbookFiles.from_settings(runtime.settings),
-        inventory_profile_path=(
-            runtime.settings.resolve_path(runtime.settings.production_profile_path)
-            if runtime.settings.production_profile_path
-            else None
-        ),
+    return working_report_service(
+        runtime.settings, archive, database=runtime.memory.database
     )
 
 

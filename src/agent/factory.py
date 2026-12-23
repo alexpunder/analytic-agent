@@ -5,6 +5,7 @@ from pydantic_ai.models import Model
 
 from src.agent.presentation import PRESENTATION_INSTRUCTIONS
 from src.agent.runtime import AgentRuntime
+from src.tools.owners import OWNER_TOOLS
 
 SYSTEM_INSTRUCTIONS = """
 Отвечай по-русски, ясно и по существу. Если данных недостаточно, скажи об этом.
@@ -31,10 +32,17 @@ def build_agent(
     timeout_seconds: float,
     instructions: str | None = None,
 ) -> Agent:
+    if instructions is None:
+        instructions = f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}"
+        if OWNER_TOOLS.intersection(runtime.tools.names):
+            instructions += (
+                "\nПри запросе отчёта сразу используй create_owner_report или get_owner_report. "
+                "После получения результата верни только JSON "
+                '{"fact_ids":[...]} с максимум тремя ID инструментальных фактов.'
+            )
     return Agent(
         model,
-        instructions=instructions
-        or f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}",
+        instructions=instructions,
         tools=runtime.tools.agent_tools(),
         retries=0,
         model_settings={
