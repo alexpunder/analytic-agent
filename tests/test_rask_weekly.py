@@ -161,8 +161,8 @@ async def test_rask_mock_routes_and_contract_match_weekly_book(manifest):
         assert banner.profit == expected.values.profit
         assert [r.url.path for r in requested] == [SELLERS, WEEKLY, GENERAL]
         assert requested[1].url.params.get_list("dateEndWeekWb") == [
-            "2026-12-06T00:00:00+03:00",
-            "2026-12-13T00:00:00+03:00",
+            "2026-12-06T00:00:00Z",
+            "2026-12-13T00:00:00Z",
         ]
         assert requested[2].url.params["deliveryMethod"] == GENERAL_DELIVERY
         assert all(req.headers["X-API-Key"] == MOCK_KEY for req in requested)

@@ -682,6 +682,7 @@ class SectionResult(Contract):
 
 
 class OwnerReport(Contract):
+    revenue_trend: dict[ChannelId, dict[Date, Exact]] = Field(default_factory=dict)
     id: ID
     revision: StrictInt = Field(default=1, ge=1)
     parent_id: ID | None = None

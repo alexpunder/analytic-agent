@@ -29,6 +29,7 @@ from src.integrations.marketplaces.ozon_realization import (
     collect_ozon_realization,
 )
 from src.integrations.marketplaces.rask_data import RaskError
+from src.integrations.marketplaces.rask_live import LiveRask
 from src.integrations.marketplaces.rask_xlsm import RaskInput, load_rask_inputs
 from src.integrations.marketplaces.yandex_realization import (
     YANDEX_FINANCIAL_VERSION,
@@ -85,7 +86,12 @@ from src.reports.owners.models import (
     SourceRef,
 )
 from src.reports.owners.policies import ReportPolicy
-from src.reports.owners.rask_source import rask_bindings, read_rask_sources
+from src.reports.owners.rask_source import (
+    live_bindings,
+    rask_bindings,
+    read_live_sources,
+    read_rask_sources,
+)
 from src.reports.owners.store import OwnerReportRun, OwnerReportStore
 from src.reports.owners.workbooks import (
     COST_PILOT_VERSION,
@@ -337,8 +343,9 @@ class HybridWeekService:
             )
             + workbooks
         )
-        selected = {item.marketplace for item in rask_inputs}
-        if monthly:
+        live = market.rask_mode == "live"
+        selected = set() if live else {item.marketplace for item in rask_inputs}
+        if monthly or live:
             selected.update((ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX))
         return ReportContext(
             owner_id=self.retail.owner_id,
@@ -349,7 +356,13 @@ class HybridWeekService:
             bindings=tuple(
                 binding for binding in bindings if binding.domain not in selected
             )
-            + rask_bindings(rask_inputs, "workbook" if monthly else market.rask_mode),
+            + (
+                live_bindings(rask_inputs)
+                if live
+                else rask_bindings(
+                    rask_inputs, "workbook" if monthly else market.rask_mode
+                )
+            ),
             timeout_seconds=500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
@@ -407,7 +420,10 @@ class HybridWeekService:
             else None
         )
         rask_inputs = ()
-        if self.marketplace.rask_mode != "disabled":
+        if self.marketplace.rask_mode == "live":
+            async with LiveRask(self.marketplace.rask_api_key) as api:
+                rask_inputs = await api.sellers()
+        elif self.marketplace.rask_mode != "disabled":
             path = self.marketplace.rask_manifest_path
             if path is None:
                 raise RaskError("Для режима Раска укажите RASK_MANIFEST_PATH")
@@ -425,6 +441,7 @@ class HybridWeekService:
             return claim.run
         try:
             period = context.periods.current
+            trend = {}
             # У каждого коннектора собственный дедлайн. Сбой одного источника
             # не отменяет готовые данные остальных.
             (
@@ -436,7 +453,7 @@ class HybridWeekService:
                 inventory,
             ) = await asyncio.gather(
                 self._retail(context, bool(refresh_id)),
-                self._marketplaces(context, rask_inputs),
+                self._marketplaces(context, rask_inputs, trend),
                 self._shipments(context, profile, profile_issue, period),
                 self._production(context, production_profile, production_issue, period),
                 self._products(context, profile, period),
@@ -506,6 +523,7 @@ class HybridWeekService:
                 observations=tuple(row for _, rows in parts for row in rows),
                 cost_audit=cost_audit,
             )
+            report = report.model_copy(update={"revenue_trend": trend})
             await self.store.finish(claim.run, report)
         except asyncio.CancelledError:
             await self.store.fail(claim.run, "cancelled")
@@ -517,7 +535,9 @@ class HybridWeekService:
             raise RuntimeError("Состояние недельного отчёта недоступно")
         return status
 
-    async def _marketplaces(self, context, rask_inputs):
+    async def _marketplaces(self, context, rask_inputs, trend):
+        if self.marketplace.rask_mode == "live":
+            return (await read_live_sources(context, self.marketplace, trend),)
         if isinstance(context.periods.current, MonthPeriod):
             return (await read_rask_sources(context, rask_inputs, "workbook"),)
         selected = {item.marketplace for item in rask_inputs}

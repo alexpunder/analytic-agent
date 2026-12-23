@@ -14,7 +14,8 @@ class MarketplaceSettings(BaseSettings):
         env_file=PROJECT_ROOT / ".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    rask_mode: Literal["disabled", "workbook", "api_mock"] = "disabled"
+    rask_api_key: SecretStr = SecretStr("")
+    rask_mode: Literal["disabled", "workbook", "api_mock", "live"] = "disabled"
     rask_manifest_path: Path | None = None
     ozon_mode: Literal["mock", "live", "disabled"] = "mock"
     ozon_client_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")

@@ -1,5 +1,6 @@
 """Подключение книг Раска к штатной недельной сводке."""
 
+import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from src.integrations.marketplaces.rask_api import (
     RaskMock,
 )
 from src.integrations.marketplaces.rask_data import RASK_VERSION, RaskError, RaskValues
+from src.integrations.marketplaces.rask_live import LiveRask
 from src.integrations.marketplaces.rask_xlsm import RaskInput, rask_month
 from src.reports.owners.calculations import Point, difference, ratio, rounded
 from src.reports.owners.constants import ChannelId
@@ -50,7 +52,9 @@ def rask_source_label(source: SourceRef) -> str | None:
     if not source.binding_key.startswith("rask-") or source.snapshot_id is None:
         return None
     route = (
-        "локальный mock REST"
+        "API"
+        if source.adapter_version.endswith("-live")
+        else "локальный mock REST"
         if source.adapter_version.endswith("-api_mock")
         else "книга"
     )
@@ -211,12 +215,16 @@ async def read_rask_sources(
     return sources, rows
 
 
-def _metrics(values: RaskValues, market: str) -> dict[str, Decimal | int]:
+def _metrics(
+    values: RaskValues, market: str, *, live=False
+) -> dict[str, Decimal | int]:
     result = {key: getattr(values, field) for field, key in METRICS.items()}
     for field, key in EXPENSES.items():
         value = getattr(values, field)
         result[key] = (
-            value.copy_negate() if value is not None and market != "wb" else value
+            value.copy_negate()
+            if value is not None and not live and market != "wb"
+            else value
         )
     revenue = Point(values.revenue)
     gross = difference(revenue, Point(result["rask_cost"]))
@@ -236,3 +244,82 @@ def _metrics(values: RaskValues, market: str) -> dict[str, Decimal | int]:
         if point.value is not None:
             result[key] = rounded(point.value)
     return {key: value for key, value in result.items() if value is not None}
+
+
+def live_bindings(sellers):
+    return tuple(
+        SourceBinding(
+            key=f"rask-{market}",
+            provider="rask-rest-v1-live",
+            scope_id=f"{sellers.get(market, 'missing')}/primary",
+            mode="live",
+            domain=ChannelId(market),
+        )
+        for market in MARKET_IDS
+    )
+
+
+async def read_live_sources(context, settings, trend):
+    sources, rows = [], []
+    async with LiveRask(settings.rask_api_key) as api:
+        for binding in context.bindings:
+            if not binding.key.startswith("rask-"):
+                continue
+            seller = binding.scope_id.split("/")[0]
+            market = binding.domain
+            periods = context.periods
+            for period in (periods.current, periods.previous, periods.year_ago):
+                if not period:
+                    continue
+                values = None
+                digest = None
+                try:
+                    if seller == "missing":
+                        raise RaskError("Нет доступа к кабинету")
+                    values, basis, points = await api.period(
+                        market,
+                        seller,
+                        period.start,
+                        period.end,
+                        calendar=isinstance(period, MonthPeriod),
+                    )
+                    digest = hashlib.sha256(
+                        "".join(
+                            f"{d}/{v.model_dump_json()}" for d, v in points
+                        ).encode()
+                    ).hexdigest()
+                    note = f"РАСК API · {basis}. Реализация до СПП. Затраты и прибыль в базе РАСК."
+                    if period == periods.current:
+                        trend[market] = {d: v.revenue for d, v in points}
+                except (ValueError, TypeError, KeyError) as exc:
+                    note = (
+                        str(exc)
+                        if isinstance(exc, RaskError)
+                        else "Неподдерживаемая схема ответа РАСК"
+                    )
+                source = SourceRef(
+                    id=f"{binding.key}/{period.start}",
+                    binding_key=binding.key,
+                    owner_id=context.owner_id,
+                    scope_id=binding.scope_id,
+                    mode="live",
+                    origin="computed_from_live" if values else "unavailable",
+                    snapshot_id=digest,
+                    period=period,
+                    retrieved_at=datetime.now(UTC),
+                    adapter_version=binding.provider,
+                    methodology_version="rask-calendar-v1"
+                    if isinstance(period, MonthPeriod)
+                    else "rask-week-v2",
+                    data_status="complete" if values else "unavailable",
+                    limitations=(note,),
+                )
+                sources.append(source)
+                if values:
+                    rows.extend(
+                        WeeklyObservation(
+                            market, key, value, source, primary_revenue=key == "revenue"
+                        )
+                        for key, value in _metrics(values, market, live=True).items()
+                    )
+    return sources, rows
