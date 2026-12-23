@@ -180,6 +180,46 @@ class OwnerReportStore:
             exists = await _one(db, HAS_SCHEMA, ())
             yield db if exists else None
 
+    async def save_products(self, report_id, rows):
+        from pydantic import TypeAdapter
+
+        from src.integrations.onec.odata_products import CostSale
+
+        async with self._connect() as db:
+            await db.execute(
+                "CREATE TABLE IF NOT EXISTS owner_product_rows(scope TEXT,report_id TEXT,payload BLOB,PRIMARY KEY(scope,report_id))"
+            )
+            await db.execute(
+                "INSERT INTO owner_product_rows VALUES(?,?,?)",
+                (
+                    self.scope,
+                    report_id,
+                    TypeAdapter(tuple[CostSale, ...]).dump_json(rows),
+                ),
+            )
+            await db.commit()
+
+    async def products(self, report_id):
+        from pydantic import TypeAdapter
+
+        from src.integrations.onec.odata_products import CostSale
+
+        async with self._connect() as db:
+            if not await _one(
+                db, "SELECT 1 FROM sqlite_master WHERE name='owner_product_rows'", ()
+            ):
+                return ()
+            row = await _one(
+                db,
+                "SELECT payload FROM owner_product_rows WHERE scope=? AND report_id=?",
+                (self.scope, report_id),
+            )
+        return (
+            TypeAdapter(tuple[CostSale, ...]).validate_json(row["payload"])
+            if row
+            else ()
+        )
+
     async def claim(
         self,
         context: ReportContext,

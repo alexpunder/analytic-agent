@@ -54,6 +54,7 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         week_start: Date | None = None,
         period: Literal["last_closed"] | None = None,
         month_start: Date | None = None,
+        calendar_kind: Literal["month", "half_year", "year"] = "month",
         through: Date | None = None,
         include_yoy: bool = False,
     ) -> OwnerReportView:
@@ -65,7 +66,8 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         Args:
             week_start: Понедельник конкретной закрытой недели.
             period: last_closed для последней закрытой недели по Москве.
-            month_start: Первое число месяца для месячного отчёта.
+            month_start: Начало календарного периода. Для полугодия 1 января или 1 июля, для года 1 января.
+            calendar_kind: month, half_year или year. Для недели оставь month.
             through: Последний включаемый день месячного отчёта. По умолчанию
                 последний доступный день месяца.
             include_yoy: Включить сравнение с прошлым годом по явному запросу.
@@ -75,7 +77,9 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         """
         if sum(
             value is not None for value in (week_start, period, month_start)
-        ) != 1 or (through is not None and month_start is None):
+        ) != 1 or (
+            (through is not None or calendar_kind != "month") and month_start is None
+        ):
             return OwnerReportView(notice="Укажите одну неделю или первый день месяца.")
         try:
             service = working_report_service(
@@ -91,8 +95,12 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
                 )
             if month_start is not None:
                 today = datetime.now(ZoneInfo(TIMEZONE)).date()
+                stop = (
+                    month_start.month
+                    + {"month": 0, "half_year": 5, "year": 11}[calendar_kind]
+                )
                 month_end = month_start.replace(
-                    day=calendar.monthrange(month_start.year, month_start.month)[1]
+                    month=stop, day=calendar.monthrange(month_start.year, stop)[1]
                 )
                 cutoff = through or min(
                     month_end,
@@ -100,7 +108,10 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
                     service.onec.report_through or month_end,
                 )
                 request = MonthlyOwnerReportRequest(
-                    month_start=month_start, through=cutoff, include_yoy=include_yoy
+                    kind=calendar_kind,
+                    month_start=month_start,
+                    through=cutoff,
+                    include_yoy=include_yoy and calendar_kind != "year",
                 )
             else:
                 request = weekly_request(

@@ -32,6 +32,7 @@ from src.reports.owners.models import (
     RetailPayload,
     SourceRef,
     SummaryPayload,
+    calendar_start,
 )
 from src.reports.owners.pdf import report_pdf_filename
 from src.reports.owners.pdf_exports import available_pdf_renderers, export_report_pdf
@@ -115,7 +116,7 @@ def _trend(series: MetricSeries, title: str, *, key: str) -> None:
             label=title, period=period, value=metric.value, exact=str(metric.value)
         )
         for period, metric in zip(
-            MONTH_LABELS
+            (series.current.period.title, "Предыдущий период", "Год назад")
             if isinstance(series.current.period, MonthPeriod)
             else PERIOD_LABELS,
             (series.current, series.previous, series.year_ago),
@@ -146,7 +147,7 @@ def _breakdown(
     points = [
         ChartPoint(
             label=_label(m),
-            period=MONTH_LABELS[0]
+            period=m.period.title
             if isinstance(m.period, MonthPeriod)
             else PERIOD_LABELS[0],
             value=m.value,
@@ -177,7 +178,7 @@ def _coverage(payload: SummaryPayload | RetailPayload, *, key: str) -> None:
             tuple(stores[id_] for id_ in payload.comparable_store_ids),
         )
     for label, series, members in zip(
-        ("Сравнение с предыдущей неделей", "Сравнение с прошлым годом"),
+        ("Сравнение с предыдущим периодом", "Сравнение с прошлым годом"),
         (payload.comparable_previous, payload.comparable_year_ago),
         coverage,
         strict=True,
@@ -215,7 +216,7 @@ def _render_summary(
     comparisons = []
     for label, series, coverage, is_year in (
         (
-            "Изменение к прошлому месяцу"
+            "Изменение к предыдущему периоду"
             if current and isinstance(current.period, MonthPeriod)
             else "Изменение к прошлой неделе",
             payload.comparable_previous,
@@ -299,7 +300,7 @@ def _render_summary(
                     st.caption(ORIGINS[sources[metric.source_refs[0]].origin])
                 if series is not None and series.previous is not None:
                     reference = (
-                        "К прошлому месяцу"
+                        "К предыдущему периоду"
                         if isinstance(metric.period, MonthPeriod)
                         else "К прошлой неделе"
                     )
@@ -376,12 +377,27 @@ def render_owner_snapshot(report: OwnerReport) -> None:
     st.subheader(f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}")
     if isinstance(period, MonthPeriod) and period.partial:
         st.caption(
-            f"Неполный месяц. Данные за период по {period.end:%d.%m.%Y} включительно."
+            f"{period.title} · неполный период. Данные за период по {period.end:%d.%m.%Y} включительно."
         )
     st.caption(
         f"Версия {report.revision} · {DATA_STATES[report.data_status]} · "
         f"создано {report.created_at.astimezone(ZoneInfo(TIMEZONE)):%d.%m.%Y %H:%M} (Москва)"
     )
+    if report.revenue_trend:
+        import pandas as pd
+
+        frame = pd.DataFrame(
+            {
+                CHANNELS[k]: {d: float(v) for d, v in sorted(values.items())}
+                for k, values in report.revenue_trend.items()
+                if len(values) > 1
+            }
+        )
+        if not frame.empty:
+            st.caption(
+                "Выручка по каналам, ₽ · дневные данные РАСК из отчёта «Общий» могут отличаться от итогов"
+            )
+            st.line_chart(frame.sort_index())
     if report.context.mode == "hybrid":
         renderers = available_pdf_renderers()
         for renderer in renderers:
@@ -691,37 +707,52 @@ def _render_hybrid_create(runtime: AgentRuntime, archive: OwnerReportStore) -> N
     today = datetime.now(ZoneInfo(TIMEZONE)).date()
     latest = today - timedelta(days=today.weekday() + 7)
     settings = ODataSettings()
-    monthly = st.radio("Период отчёта", ("Неделя", "Месяц"), horizontal=True) == "Месяц"
+    choice = st.radio(
+        "Период отчёта", ("Неделя", "Месяц", "Полугодие", "Год"), horizontal=True
+    )
+    monthly = choice != "Неделя"
+    kind = {"Месяц": "month", "Полугодие": "half_year", "Год": "year"}.get(choice)
+    if monthly:
+        cutoff = min(
+            settings.report_through or today - timedelta(days=1),
+            today - timedelta(days=1),
+        )
+        through = st.date_input(
+            "Учесть дни по дату включительно",
+            value=cutoff,
+            max_value=today - timedelta(days=1),
+            key=f"through_{kind}",
+        )
+        start = calendar_start(through, kind)
+        st.caption(f"С {start:%d.%m.%Y} по {through:%d.%m.%Y} включительно.")
     with st.form("hybrid_week_create"):
-        if monthly:
-            cutoff = min(
-                settings.report_through or (latest + timedelta(days=6)),
-                today - timedelta(days=1),
-            )
-            start = st.date_input("Первое число месяца", value=cutoff.replace(day=1))
-            through = st.date_input(
-                "Учесть дни по дату включительно",
-                value=cutoff,
-                max_value=today - timedelta(days=1),
-            )
-        else:
+        if not monthly:
             start = st.date_input(
                 "Начало закрытой недели",
                 value=latest
                 if settings.report_through
                 else settings.pilot_week_start or latest,
             )
-        yoy = st.checkbox("Включить годовое сравнение", value=False)
+        yoy = kind != "year" and st.checkbox("Включить годовое сравнение", value=False)
         create = st.form_submit_button(
-            "Собрать месячный отчёт" if monthly else "Собрать недельный отчёт"
+            {
+                "Месяц": "Собрать месячный отчёт",
+                "Неделя": "Собрать недельный отчёт",
+            }.get(choice, "Собрать отчёт")
         )
     if create:
         try:
             with st.spinner("Читаем разрешённые источники…"):
+                progress = st.empty()
+                service = _hybrid_service(runtime, archive)
+                service.progress = progress.caption
                 run = asyncio.run(
-                    _hybrid_service(runtime, archive).create(
+                    service.create(
                         MonthlyOwnerReportRequest(
-                            month_start=start, through=through, include_yoy=yoy
+                            kind=kind,
+                            month_start=start,
+                            through=through,
+                            include_yoy=yoy,
                         )
                         if monthly
                         else OwnerReportRequest(week_start=start, include_yoy=yoy)

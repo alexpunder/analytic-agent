@@ -160,13 +160,17 @@ class ODataSettings(BaseSettings):
 
     def permits_report(self, start: date, end: date) -> bool:
         """Разрешить ограниченный период или прежнюю явно выбранную ISO-неделю."""
-        if not self.enabled or not 0 <= (end - start).days < 31:
+        if (
+            not self.enabled
+            or end >= datetime.now(MOSCOW).date()
+            or not 0 <= (end - start).days < 366
+        ):
             return False
         legacy = start == self.pilot_week_start and end == start + timedelta(days=6)
         return legacy or bool(
             self.report_from
-            and self.report_through
-            and self.report_from <= start <= end <= self.report_through
+            and self.report_from <= start <= end
+            and (self.report_through is None or end <= self.report_through)
         )
 
     def endpoint(self) -> str:

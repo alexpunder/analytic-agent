@@ -2,6 +2,7 @@
 
 import hashlib
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, localcontext
 from itertools import batched
 from uuid import UUID
@@ -68,6 +69,10 @@ class CostSale(Contract):
     item: UUID
     label: str
     kind: str
+    group: str = ""
+    returned: Exact | None = None
+    daily: dict[date, Exact] = Field(default_factory=dict)
+    daily_units: dict[date, Exact] = Field(default_factory=dict)
     coffee: bool
     revenue: Exact
     units: Exact | None
@@ -85,7 +90,23 @@ class WeeklyProducts(Contract):
 async def _by_key(client, base, resource, projection, keys, limit):
     for batch in batched(sorted(keys), DOCUMENT_BATCH):
         condition = " or ".join(f"Ref_Key eq guid'{key}'" for key in batch)
-        rows = await _counted_rows(client, base, resource, projection, condition, limit)
+        try:
+            rows = await _counted_rows(
+                client, base, resource, projection, condition, limit
+            )
+        except ODataIssue as exc:
+            if len(batch) < 2 or exc.code not in {
+                "byte_limit",
+                "incomplete_collection",
+            }:
+                raise
+            mid = len(batch) // 2
+            for half in (batch[:mid], batch[mid:]):
+                async for row in _by_key(
+                    client, base, resource, projection, half, limit
+                ):
+                    yield row
+            continue
         for row in rows:
             if UUID(row["Ref_Key"]) not in batch:
                 raise ODataIssue("product_rows_outside_scope")
@@ -161,7 +182,7 @@ async def _invoice_lines(client, base, period, rule):
         invoice.amount and id_ not in covered for id_, invoice in invoices.items()
     ) or len({(r.reference, r.number) for r in lines}) != len(lines):
         raise ODataIssue("shipment_product_coverage")
-    return lines
+    return lines, {k: v.date.date() for k, v in invoices.items()}
 
 
 async def read_weekly_products(
@@ -182,6 +203,10 @@ async def read_weekly_products(
     sales_units = defaultdict(Decimal)
     non_piece = set()
     groups = []
+    dates = {}
+    daily = defaultdict(lambda: defaultdict(Decimal))
+    daily_units = defaultdict(lambda: defaultdict(Decimal))
+    returned = defaultdict(Decimal)
     try:
         async with open_odata_client(
             settings, base, transport, weekly=True, shipments=True, products=True
@@ -203,6 +228,7 @@ async def read_weekly_products(
                     )
                 ):
                     raise ODataIssue("receipt_product_coverage")
+                dates.update({k: v.timestamp.date() for k, v in headers.items()})
                 groups.append(
                     (
                         ChannelId.RETAIL,
@@ -211,11 +237,13 @@ async def read_weekly_products(
                     )
                 )
             for rule in profile.rules:
+                lines, invoice_dates = await _invoice_lines(client, base, period, rule)
+                dates.update(invoice_dates)
                 groups.append(
                     (
                         ChannelId(rule.domain),
                         1,
-                        await _invoice_lines(client, base, period, rule),
+                        lines,
                     )
                 )
             items = await _catalog(
@@ -250,6 +278,7 @@ async def read_weekly_products(
                 key = (channel, item.id)
                 if channel != ChannelId.RETAIL or item.kind in {STOCK, SERVICE}:
                     sales_money[key] += sign * row.total
+                    daily[key][dates[row.reference]] += sign * row.total
                 if item.kind != STOCK:
                     non_piece.add(key)
                     continue
@@ -262,6 +291,9 @@ async def read_weekly_products(
                     raise ODataIssue("product_unit_conversion_required")
                 quantities[channel] += sign * row.quantity
                 sales_units[key] += sign * row.quantity
+                daily_units[key][dates[row.reference]] += sign * row.quantity
+                if sign < 0:
+                    returned[key] += row.quantity
                 if channel in (ChannelId.RETAIL, ChannelId.ONLINE):
                     if item.id not in eligibility:
                         eligibility[item.id] = _rankable(
@@ -292,6 +324,12 @@ async def read_weekly_products(
                 channel=channel,
                 item=id_,
                 label=items[id_].label,
+                group=next((x.label for x in _ancestors(items[id_], items)), ""),
+                daily=dict(daily[channel, id_]),
+                daily_units=dict(daily_units[channel, id_]),
+                returned=returned[channel, id_]
+                if channel == ChannelId.RETAIL and (channel, id_) not in non_piece
+                else None,
                 kind=items[id_].kind or "",
                 coffee=any(
                     folder.label.strip().casefold()

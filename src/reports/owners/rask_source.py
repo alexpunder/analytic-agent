@@ -291,6 +291,27 @@ async def read_live_sources(context, settings, trend):
                     note = f"РАСК API · {basis}. Реализация до СПП. Затраты и прибыль в базе РАСК."
                     if period == periods.current:
                         trend[market] = {d: v.revenue for d, v in points}
+                        if len(points) == 1:
+                            try:
+                                day_total, days = await api.general(
+                                    market, seller, period.start, period.end
+                                )
+                                daily = {
+                                    d: Decimal(
+                                        str(
+                                            v["details"][
+                                                "vsyaStoimostRealizovannogoTovaraDoSppSum"
+                                            ]
+                                        )
+                                    )
+                                    for d, v in days.items()
+                                }
+                                if all(v.is_finite() for v in daily.values()):
+                                    trend[market] = daily
+                                    if day_total.revenue != values.revenue:
+                                        note += f" Дневная детализация «Общий» отличается на {day_total.revenue - values.revenue:+.2f} ₽."
+                            except (ValueError, TypeError, KeyError, ArithmeticError):
+                                note += " Нет полного дневного ряда."
                 except (ValueError, TypeError, KeyError) as exc:
                     note = (
                         str(exc)

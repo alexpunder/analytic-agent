@@ -163,7 +163,7 @@ def snapshot_facts(
             for change, period in (
                 (
                     series.previous_change,
-                    "к прошлому месяцу"
+                    "к предыдущему периоду"
                     if isinstance(point.period, MonthPeriod)
                     else "к прошлой неделе",
                 ),

@@ -1160,7 +1160,7 @@ def render_report_pdf(report: OwnerReport) -> bytes:
 
 def _report_title(report: OwnerReport) -> str:
     if isinstance(report.context.periods.current, MonthPeriod):
-        return "Отчёт руководителя за месяц"
+        return "Отчёт руководителя за " + report.context.periods.current.title.lower()
     return "Еженедельный отчёт для ЛПР"
 
 
@@ -1169,6 +1169,11 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     _fonts()
     current = report.context.periods.current
     is_month = isinstance(current, MonthPeriod)
+    short = (
+        {"month": "мес.", "half_year": "полуг.", "year": "год"}[current.kind]
+        if is_month
+        else ""
+    )
     sections = {section.id: section for section in report.sections}
     summary = sections[SectionId.SUMMARY].payload
     economy = sections[SectionId.CHANNEL_ECONOMICS].payload
@@ -1265,14 +1270,14 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
 
     previous_period = report.context.periods.previous
     prior_label = (
-        "прош. мес."
+        f"прош. {short}"
         if is_month
         else f"нед. {previous_period.start.isocalendar().week}"
         if previous_period
         else "пред. нед."
     )
     current_label = (
-        "тек. мес." if is_month else f"нед. {current.start.isocalendar().week}"
+        f"тек. {short}" if is_month else f"нед. {current.start.isocalendar().week}"
     )
     prior_year = (
         report.context.periods.year_ago.start.year
@@ -1281,7 +1286,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     )
     periods = (
         (
-            ("current", "Этот месяц"),
+            ("current", current.title),
             ("previous", "Прошлый"),
             ("year_ago", "Прошлый год"),
         )
@@ -1305,7 +1310,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
         old,
         prior_label,
         current_label,
-        "Δ мес." if is_month else "Δ нед.",
+        f"Δ {short}" if is_month else "Δ нед.",
     )
     story.extend(
         (
@@ -1337,7 +1342,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             Spacer(1, 6),
             _callout(*cost_notes, size=8),
             *_heading(
-                "Маржа неделей раньше" if not is_month else "Маржа месяцем раньше"
+                "Маржа неделей раньше" if not is_month else "Маржа за прошлый период"
             ),
             prior_table,
         )
@@ -1364,7 +1369,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             _retail_drivers(stores),
             Spacer(1, 7),
             _retail_table(
-                stores, prior_label, prior_year, "Δ мес." if is_month else "Δ нед."
+                stores, prior_label, prior_year, f"Δ {short}" if is_month else "Δ нед."
             ),
         )
     )
@@ -1425,7 +1430,9 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
                 ]
             ),
             Spacer(1, 7),
-            _market_table(markets.rows, periods, "Месяц" if is_month else "Неделя"),
+            _market_table(
+                markets.rows, periods, current.title if is_month else "Неделя"
+            ),
         )
     )
     story.extend(
@@ -1509,7 +1516,7 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     ):
         production_notes.append(
             "* Показатель рассчитан по учтённым строкам выпуска или часам табеля. "
-            "Изменение выпуска показывается при полном покрытии обеих недель."
+            "Изменение выпуска показывается при полном покрытии обоих периодов."
         )
     if any(
         source.binding_key == "production-labor-rate" and source.snapshot_id

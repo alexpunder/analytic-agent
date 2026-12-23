@@ -44,13 +44,20 @@ from src.integrations.onec.odata_production import (
     load_production_profile,
     read_assembly_count,
 )
-from src.integrations.onec.odata_products import PRODUCTS_VERSION, read_weekly_products
+from src.integrations.onec.odata_products import (
+    PRODUCTS_VERSION,
+    WeeklyProducts,
+    read_weekly_products,
+)
 from src.integrations.onec.odata_shipments import (
     SHIPMENTS_VERSION,
     load_shipment_profile,
     read_shipment_totals,
 )
-from src.integrations.onec.odata_week import read_odata_report_snapshot
+from src.integrations.onec.odata_week import (
+    ODataWeekSnapshot,
+    read_odata_report_snapshot,
+)
 from src.integrations.wildberries.client import WBError
 from src.integrations.wildberries.config import WBSettings
 from src.integrations.wildberries.service import WBService
@@ -62,6 +69,12 @@ from src.reports.onec_odata import (
 )
 from src.reports.owners.blueprint import build_monthly_periods, build_periods
 from src.reports.owners.calculations import rounded
+from src.reports.owners.calendar_data import (
+    aggregate_products,
+    aggregate_retail,
+    cached,
+    chunks,
+)
 from src.reports.owners.constants import (
     COST_LIMITATIONS,
     COST_REVENUE_MISMATCH,
@@ -162,6 +175,8 @@ class HybridWeekService:
         self.onec, self.wb, self.marketplace = onec, wb, marketplace
         self.workbooks = workbooks
         self.inventory_profile_path = inventory_profile_path
+        self.progress = lambda text: None
+        self.refresh = False
 
     def _context(
         self,
@@ -363,7 +378,7 @@ class HybridWeekService:
                     rask_inputs, "workbook" if monthly else market.rask_mode
                 )
             ),
-            timeout_seconds=500,
+            timeout_seconds=3600 if monthly else 500,
             policy=ReportPolicy(
                 id=HYBRID_VERSION,
                 version="1",
@@ -442,6 +457,8 @@ class HybridWeekService:
         try:
             period = context.periods.current
             trend = {}
+            self.refresh = bool(refresh_id)
+            self.progress("Загружаем данные 1С и площадок")
             # У каждого коннектора собственный дедлайн. Сбой одного источника
             # не отменяет готовые данные остальных.
             (
@@ -474,10 +491,8 @@ class HybridWeekService:
                 row.dimension.id: row.dimension for row in products[1] if row.dimension
             }
             for historical in (context.periods.previous, context.periods.year_ago):
-                if (
-                    historical is None
-                    or isinstance(period, MonthPeriod)
-                    or not self.onec.permits_report(historical.start, historical.end)
+                if historical is None or not self.onec.permits_report(
+                    historical.start, historical.end
                 ):
                     continue
                 (
@@ -523,7 +538,17 @@ class HybridWeekService:
                 observations=tuple(row for _, rows in parts for row in rows),
                 cost_audit=cost_audit,
             )
+            for sale in products[2]:
+                series = trend.setdefault(sale.channel, {})
+                for d, v in sale.daily.items():
+                    label = (
+                        d.replace(day=1)
+                        if isinstance(period, MonthPeriod) and period.kind != "month"
+                        else d
+                    )
+                    series[label] = series.get(label, Decimal(0)) + v
             report = report.model_copy(update={"revenue_trend": trend})
+            await self.store.save_products(report.id, products[2])
             await self.store.finish(claim.run, report)
         except asyncio.CancelledError:
             await self.store.fail(claim.run, "cancelled")
@@ -609,12 +634,33 @@ class HybridWeekService:
     async def _products(self, context, profile, period, *, top_dimensions=None):
         key = "onec-product-lines"
         issue = "Профиль каналов 1С не задан"
-        if profile:
+        if profile and self.onec.permits_report(period.start, period.end):
             try:
                 async with asyncio.timeout(
-                    240 if isinstance(period, MonthPeriod) else 90
+                    3000 if isinstance(period, MonthPeriod) else 90
                 ):
-                    result = await read_weekly_products(self.onec, period, profile)
+                    parts = []
+                    for piece in chunks(period):
+                        self.progress(
+                            f"Товары 1С · {piece.start:%d.%m.%Y} — {piece.end:%d.%m.%Y}"
+                        )
+
+                        async def collect(chunk=piece):
+                            return await read_weekly_products(self.onec, chunk, profile)
+
+                        parts.append(
+                            await cached(
+                                self.store.path,
+                                context.owner_id + profile.model_dump_json(),
+                                piece,
+                                WeeklyProducts,
+                                collect,
+                                refresh=self.refresh,
+                            )
+                            if isinstance(period, MonthPeriod)
+                            else await collect()
+                        )
+                    result = aggregate_products(parts)
             except (ODataIssue, TimeoutError) as exc:
                 issue = (
                     exc.code if isinstance(exc, ODataIssue) else "время чтения истекло"
@@ -937,7 +983,7 @@ class HybridWeekService:
     async def _production(self, context, profile, profile_issue, period):
         key = "onec-assemblies"
         try:
-            async with asyncio.timeout(100 if isinstance(period, MonthPeriod) else 25):
+            async with asyncio.timeout(900 if isinstance(period, MonthPeriod) else 25):
                 if profile is not None:
                     try:
                         assemblies = await read_assembly_count(
@@ -1025,7 +1071,7 @@ class HybridWeekService:
             if rule is not None:
                 try:
                     async with asyncio.timeout(
-                        90 if isinstance(period, MonthPeriod) else 45
+                        1200 if isinstance(period, MonthPeriod) else 45
                     ):
                         data = await read_shipment_totals(self.onec, period, rule)
                 except (ODataIssue, TimeoutError) as exc:
@@ -1211,14 +1257,30 @@ class HybridWeekService:
             if period is None:
                 continue
             try:
-                snapshot = await read_odata_report_snapshot(
-                    self.onec, period.start, period.end
-                )
-                if snapshot.audit.candidate is None:
-                    raise ODataIssue(
-                        ", ".join(snapshot.audit.candidate_issues)
-                        or "retail_incomplete"
+                if not self.onec.permits_report(period.start, period.end):
+                    raise ODataIssue("report_period_not_enabled")
+                pieces = []
+                for piece in chunks(period):
+                    self.progress(
+                        f"Розница 1С · {piece.start:%d.%m.%Y} — {piece.end:%d.%m.%Y}"
                     )
+
+                    async def collect(chunk=piece):
+                        return await read_odata_report_snapshot(
+                            self.onec, chunk.start, chunk.end
+                        )
+
+                    pieces.append(
+                        await cached(
+                            self.store.path,
+                            context.owner_id + odata_report_scope_key(self.onec),
+                            piece,
+                            ODataWeekSnapshot,
+                            collect,
+                            refresh=self.refresh,
+                        )
+                    )
+                candidate, stores = aggregate_retail(pieces)
             except ODataIssue as exc:
                 results.append(
                     self._source(
@@ -1234,14 +1296,13 @@ class HybridWeekService:
                 key,
                 period,
                 snapshot_id=hashlib.sha256(
-                    snapshot.model_dump_json().encode()
+                    "".join(x.model_dump_json() for x in pieces).encode()
                 ).hexdigest(),
                 version="onec-odata-retail-pilot-v1",
             )
             results.append(source)
-            candidate = snapshot.audit.candidate
             rows.extend(_retail_points(source, candidate, retail_drivers(candidate)))
-            for store in snapshot.stores or ():
+            for store in stores:
                 dimension = DimensionRef(
                     id=str(store.store_id),
                     kind="store",

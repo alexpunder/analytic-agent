@@ -27,6 +27,7 @@ async def _collect(args, app, store):
     if args.action == "create-month":
         return await service.create(
             MonthlyOwnerReportRequest(
+                kind=args.kind,
                 month_start=args.month_start,
                 through=args.through,
                 include_yoy=args.yoy,
@@ -86,6 +87,9 @@ def main() -> int:
     month = commands.add_parser("create-month")
     month.add_argument("month_start", type=date.fromisoformat)
     month.add_argument("--through", required=True, type=date.fromisoformat)
+    month.add_argument(
+        "--kind", choices=("month", "half_year", "year"), default="month"
+    )
     month.add_argument("--yoy", action="store_true")
     for action in ("get", "status"):
         commands.add_parser(action).add_argument("id")

@@ -153,9 +153,10 @@ async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRu
     )
     buyer_filter = f"({inclusion})" if inclusion else f"({exclusion})"
     invoices = {}
-    for offset in range((period.end - period.start).days + 1):
+    step = 7 if (period.end - period.start).days > 7 else 1
+    for offset in range(0, (period.end - period.start).days + 1, step):
         day = period.start + timedelta(days=offset)
-        end = day + timedelta(days=1)
+        end = min(day + timedelta(days=step), period.end + timedelta(days=1))
         filter_text = (
             f"Posted eq true and DeletionMark eq false and Date ge datetime'{day}T00:00:00'"
             f" and Date lt datetime'{end}T00:00:00' and Организация_Key eq guid'{rule.organization}'"
@@ -176,7 +177,7 @@ async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRu
                     row.id in invoices
                     or not row.posted
                     or row.deleted
-                    or row.date.date() != day
+                    or not day <= row.date.date() < end
                     or row.organization != rule.organization
                     or row.operation != rule.operation
                     or row.buyer.int == 0

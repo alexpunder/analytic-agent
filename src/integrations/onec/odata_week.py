@@ -513,6 +513,8 @@ async def read_odata_report_snapshot(
     """Собрать сверяемую розницу по дням разрешённого отчётного интервала."""
     if not settings.permits_report(start, end) or end >= datetime.now(MOSCOW).date():
         raise ODataIssue("report_period_not_enabled")
+    if (end - start).days >= 31:
+        raise ODataIssue("report_chunk_too_large")
     return await _read_retail_snapshot(
         settings,
         start,

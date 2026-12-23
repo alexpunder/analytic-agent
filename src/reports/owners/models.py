@@ -67,34 +67,46 @@ class WeekPeriod(DateSpan):
         return self
 
 
-class MonthPeriod(DateSpan):
-    """Календарный месяц с фактической границей данных для открытого месяца."""
+CalendarKind = Literal["month", "half_year", "year"]
 
-    kind: Literal["month"]
+
+def calendar_start(day: date, kind: CalendarKind):
+    span = {"month": 1, "half_year": 6, "year": 12}[kind]
+    return day.replace(month=1 + (day.month - 1) // span * span, day=1)
+
+
+class MonthPeriod(DateSpan):
+    """Один, шесть или двенадцать календарных месяцев, включая текущий период."""
+
+    kind: CalendarKind
 
     @model_validator(mode="after")
     def calendar_month(self):
-        if self.start.day != 1 or (self.start.year, self.start.month) != (
-            self.end.year,
-            self.end.month,
-        ):
+        if self.start != calendar_start(self.end, self.kind):
             raise ValueError(
-                "Границы должны лежать в одном календарном месяце с первого числа"
+                "Границы должны лежать в одном календарном периоде с первого числа"
             )
         return self
 
     @property
-    def partial(self) -> bool:
-        return self.end.day != monthrange(self.start.year, self.start.month)[1]
+    def title(self):
+        return {"month": "Месяц", "half_year": "Полугодие", "year": "Год"}[self.kind]
+
+    @property
+    def previous_start(self):
+        return calendar_start(self.start - timedelta(days=1), self.kind)
+
+    @property
+    def partial(self):
+        return calendar_start(self.end + timedelta(days=1), self.kind) == self.start
 
     def comparable(self, start: date) -> "MonthPeriod":
-        month_end = monthrange(start.year, start.month)[1]
+        final = start.replace(month=start.month + self.end.month - self.start.month)
+        last = monthrange(final.year, final.month)[1]
         return MonthPeriod(
-            kind="month",
+            kind=self.kind,
             start=start,
-            end=start.replace(
-                day=min(self.end.day, month_end) if self.partial else month_end
-            ),
+            end=final.replace(day=min(self.end.day, last) if self.partial else last),
         )
 
 
@@ -119,6 +131,7 @@ class OwnerReportRequest(Contract):
 class MonthlyOwnerReportRequest(Contract):
     """Запрос календарного месяца с явной датой последнего учтённого дня."""
 
+    kind: CalendarKind = "month"
     month_start: Date
     through: Date
     include_yoy: StrictBool = False
@@ -126,7 +139,7 @@ class MonthlyOwnerReportRequest(Contract):
 
     @model_validator(mode="after")
     def same_month(self):
-        MonthPeriod(kind="month", start=self.month_start, end=self.through)
+        MonthPeriod(kind=self.kind, start=self.month_start, end=self.through)
         return self
 
 
@@ -141,7 +154,7 @@ class ReportPeriods(Contract):
     @model_validator(mode="after")
     def consistent(self):
         if isinstance(self.current, MonthPeriod):
-            last_month = (self.current.start - timedelta(days=1)).replace(day=1)
+            last_month = self.current.previous_start
             if self.previous != self.current.comparable(last_month):
                 raise ValueError("Несопоставимый предыдущий месяц")
             if self.year_ago is None:
@@ -199,7 +212,9 @@ class ReportContext(Contract):
             self.mode != "hybrid"
             or self.periods.current
             != MonthPeriod(
-                kind="month", start=self.request.month_start, end=self.request.through
+                kind=self.request.kind,
+                start=self.request.month_start,
+                end=self.request.through,
             )
         ):
             raise ValueError("Месячный запрос требует рабочий отчёт за тот же период")
@@ -210,7 +225,11 @@ class ReportContext(Contract):
             raise ValueError("Запрос и периоды расходятся")
         if not self.request.include_yoy and self.periods.year_ago:
             raise ValueError("Годовая пара не запрошена")
-        if self.request.include_yoy and not self.periods.year_ago:
+        if (
+            self.request.include_yoy
+            and not self.periods.year_ago
+            and not (monthly and self.request.kind == "year")
+        ):
             if monthly:
                 raise ValueError("Запрошенная годовая пара существует")
             year, week, _ = self.periods.current.start.isocalendar()
@@ -381,7 +400,7 @@ class MetricSeries(Contract):
         )
         if isinstance(self.current.period, MonthPeriod):
             current = self.current.period
-            previous_start = (current.start - timedelta(days=1)).replace(day=1)
+            previous_start = current.previous_start
             if self.previous and self.previous.period != current.comparable(
                 previous_start
             ):

@@ -52,6 +52,8 @@ def period_label(period: ReportPeriod) -> str:
     label = f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}"
     return (
         f"{label} · неполный месяц"
+        if isinstance(period, MonthPeriod) and period.kind == "month" and period.partial
+        else f"{label} · неполный период"
         if isinstance(period, MonthPeriod) and period.partial
         else label
     )
@@ -117,8 +119,8 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             (
                 "Разрез",
                 "Показатель",
-                "Месяц" if monthly else "Неделя",
-                "Месяцем ранее" if monthly else "Неделей ранее",
+                report.context.periods.current.title if monthly else "Неделя",
+                "Ранее" if monthly else "Неделей ранее",
                 "Изменение",
                 "Годом ранее",
                 "Изменение",
