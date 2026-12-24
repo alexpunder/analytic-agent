@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--paid", action="store_true")
+    parser.add_argument("--cases", type=int, nargs="+")
     args = parser.parse_args()
     base = args.folder.resolve()
     lib = base / "lib"
@@ -52,7 +53,7 @@ def main():
         values = dotenv_values(root / ".env")
         for key in ("YANDEX_AISTUDIO_API_KEY", "YANDEX_AISTUDIO_FOLDER_ID"):
             os.environ[key] = values.get(key) or os.getenv(key, "")
-        asyncio.run(run(range(1, 31)))
+        asyncio.run(run(args.cases or range(1, 31)))
     for handle in dll:
         handle.close()
 

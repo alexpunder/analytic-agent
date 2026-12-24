@@ -262,3 +262,24 @@ async def test_ambiguity_stops_even_a_second_call_with_a_guessed_sku():
     assert (await invoke("Чай")).clarification_required
     assert (await invoke("Чай 0")).clarification_required
     assert trace == ["Чай"]
+
+
+@pytest.mark.anyio
+async def test_synthetic_yoy_matches_explicit_dates():
+    from datetime import date
+
+    from scripts.desktop_cases import synthetic
+
+    with synthetic():
+        tools = working_chat_tools(create_runtime())
+        compare = next(
+            d.function for d in tools.definitions if d.name == "compare_revenue"
+        )
+        embedded = await compare(
+            kind="month", start=date(2026, 11, 1), baseline="year_ago"
+        )
+        explicit = await compare(
+            kind="month", start=date(2026, 11, 1), reference_start=date(2025, 11, 1)
+        )
+        assert embedded.facts[0].text == explicit.facts[0].text
+        assert "400 → 300" in explicit.facts[0].text

@@ -65,6 +65,14 @@ CASES = (
 )
 
 
+def month_delta(span, index):
+    # Один и тот же ноябрь при прямом выборе и при сравнении из другого месяца.
+    if span.start.day == 1 and span.end.month == span.start.month and span.end.day > 7:
+        calendar = {(2026, 12): 0, (2026, 11): 0, (2026, 10): 25, (2025, 11): 50}
+        return calendar.get((span.start.year, span.start.month), index * 25)
+    return index * 25
+
+
 @contextmanager
 def synthetic():
     with TemporaryDirectory() as temp, ExitStack() as stack:
@@ -119,14 +127,7 @@ def synthetic():
                             WeeklyObservation(
                                 channel,
                                 "revenue",
-                                amount
-                                + (
-                                    25
-                                    if ctx.periods.current.start.isoformat()
-                                    == "2026-10-01"
-                                    else 0
-                                )
-                                + i * 25,
+                                amount + month_delta(s.period, i),
                                 s,
                                 primary_revenue=True,
                             )
