@@ -44,6 +44,11 @@ def bind(intent, messages, focus):
         return intent
     prior = prior_choice(messages, focus[0])
     text = intent.prompt.lower().replace("ё", "е")
+    if prior.get("rows") and re.fullmatch(
+        r"(?:(?:а|нет|теперь|тогда)[ ,]+)*(?:перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)\w*[.?!]?",
+        text,
+    ):
+        text = text.rstrip(".?!") + " товар"
     revisit = bool(
         prior.get("scenario")
         and not intent.article

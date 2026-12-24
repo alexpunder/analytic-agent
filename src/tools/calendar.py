@@ -196,7 +196,7 @@ def parse_period(
     for i, stem in enumerate(MONTHS, 1):
         for m in re.finditer(
             r"\b"
-            + (r"ма[йея]" if stem == "ма" else stem + r"(?:ь|я|е|а|у|ом|ю)?")
+            + (r"ма(?:[йея]|ем)" if stem == "ма" else stem + r"(?:ь|я|е|а|у|ом|ю|ем)?")
             + r"\b(?: (\d{4}))?",
             s,
         ):

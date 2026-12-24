@@ -47,6 +47,21 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
     if (
         prior
         and prior.pending == "retry"
+        and old.drill
+        and task.channel
+        and not task.period
+        and not task.metrics
+        and not task.actions
+    ):
+        return replace(
+            old,
+            period=None,
+            channels=task.channels,
+            resume_after=prior.steps[: prior.completed],
+        ), ("goal", "baseline")
+    if (
+        prior
+        and prior.pending == "retry"
         and re.fullmatch(r"(?:продолжай|продолжи|повтори|попробуй снова)[.!]?", s)
     ):
         return replace(

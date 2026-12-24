@@ -105,3 +105,59 @@ def test_plan_has_no_cycles_or_unregistered_actions():
     ):
         with pytest.raises(ValueError):
             TaskPlan(steps=jobs)
+
+
+@pytest.mark.anyio
+async def test_tied_channel_pauses_and_reuses_comparison(local, monkeypatch):
+    from datetime import UTC, datetime
+
+    from src.reports.assortment import Catalog, Product
+    from src.tools import products
+
+    async def paired(store, ident, *, progress):
+        run = await store.status(ident)
+        amounts = (50, 50, 50, 50) if run.period.start.day == 14 else (90, 60, 55, 20)
+        return Catalog(
+            id="products-" + str(run.period.start.day),
+            report_id=ident,
+            captured=datetime.now(UTC),
+            rows=tuple(
+                Product(label=f"Чай {i}", key=str(i), channel="wb", revenue=v)
+                for i, v in enumerate(amounts)
+            ),
+        )
+
+    monkeypatch.setattr(products, "collect_catalog", paired)
+    a = await local.ask(
+        "Сравни выручку за прошлую неделю, найди самый просевший канал, покажи три товара с наибольшим падением и объясни, что проверить."
+    )
+    assert a.execution["completed"] == 1 and "Уточните один канал" in a.content, (
+        a.content
+    )
+    b = await local.ask("Только WB")
+    assert b.owner_report_id == a.owner_report_id
+    assert b.execution["completed"] == 2, b.content
+    assert "Чай 0 — вклад -40 ₽" in b.content and "Чай 3" not in b.content
+    assert "Рекомендация" in b.content and "не установлена" in b.content
+    assert {e["tool"] for e in b.evidence if "tool" in e} == {"product_contributions"}
+
+
+def test_drilldown_tool_contract():
+    from src.chat.intents import current, understand
+    from src.tools.working_owners import working_chat_tools
+
+    task = understand(
+        "Сравни выручку за июнь с маем, найди самый просевший канал и три товара с наибольшим падением"
+    )
+    assert task.reference.start.month == 5
+    token = current.set(task)
+    try:
+        tool = next(
+            t
+            for t in working_chat_tools(create_runtime()).agent_tools()
+            if t.name == "product_contributions"
+        )
+        assert "равенстве" in tool.description and "каталог" in tool.description
+        assert tool.function_schema.json_schema.get("properties", {}) == {}
+    finally:
+        current.reset(token)

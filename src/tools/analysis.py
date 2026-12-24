@@ -39,6 +39,8 @@ TITLES = {
 def tasks(intent):
     if not intent:
         return []
+    if getattr(intent, "drill", None):
+        return ["product_contributions"]
     if getattr(intent, "proposed", ()):
         return [
             {
@@ -379,6 +381,10 @@ class Analysis:
                     raise PeriodIssue("Прогноз относится к другой позиции.")
             lines = [f.label + " · " + anomaly(f.history)]
             refs = (f.id,)
+        elif name == "product_contributions" and i.drill:
+            from src.reports.product_drilldown import drilldown
+
+            lines, refs = await drilldown(self)
         elif name == "product_contributions":
             from src.reports.owners.comparison import _points
 
@@ -569,7 +575,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "classify_products": "Рассчитать концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
                 "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
                 "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений.",
-                "product_contributions": "Найти вклад товаров по двум сохранённым полным каталогам. Новые и отсутствующие позиции учитываются отдельно.",
+                "product_contributions": "Найти вклад товаров в рублях по двум полным каталогам отчётов. Для детализации лидера после compare_revenue выбрать один сопоставимый канал по абсолютной сумме роста или снижения. При равенстве запросить канал. Новые и отсутствующие позиции учитывать отдельно. Без покрытия сообщить ограничение, причина изменения не установлена. Для недостающего каталога возможны чтение источников и локальное сохранение.",
                 "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
             }
         )

@@ -71,6 +71,7 @@ class Intent:
     group: str = ""
     proposed: tuple[str, ...] = ()
     resume_after: tuple[str, ...] = ()
+    drill: Literal["up", "down"] | None = None
 
     @property
     def channel(self):
@@ -321,6 +322,14 @@ def understand(prompt, anchor=None):
         detail=detail,
         channel_contribution=contribution and delivery != "pdf",
         relative=relative,
+        drill=("down" if has("просев|просел|паден|снижен|упал|худш") else "up")
+        if (
+            "revenue" in metrics
+            and has("канал")
+            and has(r"товар|артикул|sku")
+            and has("просев|просел|паден|снижен|упал|худш|вырос|рост|лучш")
+        )
+        else None,
         direction="down"
         if has("снижен|упал|паден|снизил")
         else "up"

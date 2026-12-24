@@ -195,6 +195,7 @@ class Chat:
                     pending="object"
                     if issue
                     and issue.clarification_required
+                    and not intent.drill
                     and intent.subject in ("forecast", "product")
                     and not issue.period_required
                     else None,

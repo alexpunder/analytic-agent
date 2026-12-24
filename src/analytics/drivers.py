@@ -87,7 +87,9 @@ def breakdown(report, intent):
     return lines, tuple(dict.fromkeys(refs))
 
 
-def product_changes(before, after):
+def product_changes(before, after, *, direction=None, limit=10):
+    """Сверить полный вклад по UID, затем выбрать до десяти изменений в рублях."""
+
     def index(rows):
         result = {r.uid: r for r in rows}
         if len(result) != len(rows):
@@ -111,11 +113,16 @@ def product_changes(before, after):
     total = sum(r.revenue for r in after) - sum(r.revenue for r in before)
     if total != sum(groups.values()):
         raise PeriodIssue("Не сошлась сумма изменений.")
-    top = sorted(deltas, key=lambda x: -abs(x[1]))[:10]
+    if direction:
+        deltas = [
+            (r, v) for r, v in deltas if (v < 0 if direction == "down" else v > 0)
+        ]
+    top = sorted(deltas, key=lambda x: -abs(x[1]))[:limit]
     return [
         f"Изменение {number(total)} ₽. "
         + ", ".join(f"{k} {number(v)} ₽" for k, v in groups.items())
         + ".",
+        *([] if top else ["Позиций с таким направлением изменения нет."]),
         *(
             f"{r.channel} · {r.article or r.label} — вклад {number(v)} ₽"
             for r, v in top

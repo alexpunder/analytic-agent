@@ -43,6 +43,8 @@ def build(task, available, forecast):
     if not task:
         return None
     jobs = tasks(task)
+    if task.drill:
+        jobs.insert(0, "compare_revenue")
     s = task.prompt.casefold().replace("ё", "е")
     if task.channel_contribution and not jobs:
         jobs = ["compare_revenue"]
