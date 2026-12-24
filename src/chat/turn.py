@@ -117,7 +117,7 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
-                capture(answer, view, intent, focus, history)
+                capture(answer, view, intent, focus, history, self.dialog.messages)
                 parts = owner_parts(history[first:])
                 from src.chat.evidence import trace
 

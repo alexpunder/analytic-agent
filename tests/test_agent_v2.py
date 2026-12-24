@@ -38,3 +38,32 @@ def test_calendar_and_delivery():
     )
     assert understand("заказы WB в штуках").metrics == ("orders_units",)
     assert understand("валовая маржа в рублях").metrics == ("gross_margin",)
+
+
+def test_restored_selection_cannot_cross_versions():
+    from src.chat.intents import understand
+    from src.chat.messages import Message
+    from src.chat.selection import bind, capture
+
+    msg = Message(
+        role="assistant",
+        owner_report_id="v",
+        selection={
+            "catalog": "c",
+            "scenario": "s",
+            "channel": "wb",
+            "rows": [{"uid": "u", "article": "T5", "channel": "wb"}],
+        },
+    )
+    mid = Message(role="assistant", owner_report_id="v")
+    capture(
+        mid, None, understand("Почему данные частичные?"), ("v",), [], [msg.saved()]
+    )
+    history = [msg.saved(), mid.saved()]
+    question = understand("А какая у него маржинальность?")
+    assert bind(question, history, ("v",)).uid == "u"
+    assert bind(
+        understand("Если ничего больше не менять?"), history, ("v",)
+    ).revisit_scenario
+    assert not bind(question, history, ("v2",)).uid
+    assert not bind(question, [*history, {"owner_report_id": "v2"}], ("v",)).uid

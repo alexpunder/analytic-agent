@@ -59,6 +59,7 @@ class Intent:
     relative: bool = False
     direction: Literal["up", "down"] | None = None
     plan_id: str | None = None
+    revisit_scenario: bool = False
 
     @property
     def channel(self):

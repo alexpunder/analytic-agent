@@ -4,7 +4,37 @@ import re
 from contextvars import ContextVar
 from dataclasses import replace
 
+from pydantic import BaseModel, Field, ValidationError
+
 from src.tools.calendar import PeriodIssue
+
+
+class Choice(BaseModel):
+    """Только однозначные ссылки, реально сохранённые в этой беседе."""
+
+    catalog: str | None = None
+    rows: list[dict[str, str]] = Field(default_factory=list, max_length=10)
+    channel: str | None = None
+    forecast: str | None = None
+    plan: str | None = None
+    scenario: str | None = None
+
+
+def prior_choice(messages, ident):
+    """После смены сводки не переносить объекты из другой версии."""
+    for msg in reversed(messages):
+        if msg.get("failed") or not msg.get("owner_report_id"):
+            continue
+        if msg["owner_report_id"] != ident:
+            break
+        if msg.get("selection"):
+            try:
+                choice = Choice.model_validate(msg["selection"])
+            except ValidationError:
+                return {}
+            return choice.model_dump(exclude_none=True)
+    return {}
+
 
 selection: ContextVar[dict | None] = ContextVar("selection", default=None)
 
@@ -12,33 +42,39 @@ selection: ContextVar[dict | None] = ContextVar("selection", default=None)
 def bind(intent, messages, focus):
     if not focus or intent.period:
         return intent
-    prior = next(
-        (
-            m.get("selection", {})
-            for m in reversed(messages)
-            if m.get("owner_report_id") == focus[0]
-            and not m.get("failed")
-            and "selection" in m
-        ),
-        {},
-    )
-    scenario_id = next(
-        (
-            m["selection"]["scenario"]
-            for m in reversed(messages)
-            if m.get("owner_report_id") == focus[0]
-            and m.get("selection", {}).get("scenario")
-        ),
-        None,
-    )
-    intent = replace(intent, scenario_id=scenario_id)
+    prior = prior_choice(messages, focus[0])
     text = intent.prompt.lower().replace("ё", "е")
+    revisit = bool(
+        prior.get("scenario")
+        and not intent.article
+        and not intent.channels
+        and re.search(
+            r"(?:этого|этому|такого|таком|данном|этом) (?:сценари|вариант)|ничего больше не менять|услови\w* (?:те же|не менять)|при таких условиях",
+            text,
+        )
+        and not re.search(r"[+-]?\d+\s*%", text)
+    )
+    intent = replace(
+        intent,
+        scenario_id=prior.get("scenario"),
+        plan_id=prior.get("plan"),
+        revisit_scenario=revisit,
+    )
+    if revisit:
+        if not prior.get("catalog"):
+            raise PeriodIssue("Уточните вариант расчёта и товар.")
+        return replace(
+            intent,
+            subject="scenario",
+            catalog_id=prior["catalog"],
+            actions=("scenario",),
+        )
     rank = re.search(
         r"\b(перв|втор|трет|четверт|пят(?!ь)|шест|седьм|восьм|девят|десят)\w* (?:позици|товар|строк|мест)|(?:позиц\w+|строк\w+|номер|место)\s*№?\s*(\d+)",
         text,
     )
     ref = re.search(
-        r"(?:эт|данн|выбранн|того же)\w* (?:товар|артикул|позици)|\b(?:его|ему|нему|по ней|по нему|для него)\b",
+        r"(?:эт|данн|выбранн|того же)\w* (?:товар|артикул|позици)|\b(?:его|ему|нему|по ней|по нему|для него|у него|у нее|ее|этой позиции)\b",
         text,
     )
     if not rank and not ref:
@@ -73,6 +109,13 @@ def bind(intent, messages, focus):
             "Уточните номер из последней таблицы или точный артикул и канал."
         )
     row = rows[index - 1]
+    if (
+        not prior.get("catalog")
+        or not row.get("uid")
+        or not row.get("channel")
+        or not (row.get("article") or row.get("label"))
+    ):
+        raise PeriodIssue("Откройте карточку товара для уточнения версии.")
     if intent.channel and intent.channel != row["channel"]:
         raise PeriodIssue(
             "Указанный канал не совпадает с выбранной строкой. Назовите артикул."
@@ -83,6 +126,7 @@ def bind(intent, messages, focus):
         channels=(row["channel"],),
         catalog_id=prior["catalog"],
         uid=row["uid"],
+        subject="product" if intent.subject == "report" else intent.subject,
     )
 
 
@@ -103,7 +147,7 @@ def remember(catalog, rows):
         )
 
 
-def capture(answer, view, intent, focus, history):
+def capture(answer, view, intent, focus, history, messages=()):
     from src.reports.owners.focus import forecast_focus
 
     if not answer.owner_report_id:
@@ -117,12 +161,23 @@ def capture(answer, view, intent, focus, history):
             for r, f in zip(local["rows"], view.facts, strict=False)
             if f.text in answer.content
         ]
+    previous = prior_choice(messages, ident) if not intent.period else {}
+    if (
+        (intent.channels and set(intent.channels) != {previous.get("channel")})
+        or local.get("rows")
+        or intent.article
+        and not intent.uid
+    ):
+        previous = {}
     answer.selection = {
+        **previous,
         **local,
         "report": ident,
         "previous": next((v for v in focus if v != ident), None),
         "comparison": intent.baseline,
-        "channel": intent.channel,
+        "channel": intent.channel
+        or (local.get("rows") or [{}])[0].get("channel")
+        or previous.get("channel"),
         "forecast": ref.id if ref else None,
-        "plan": view.plan_id if view else None,
+        "plan": (view.plan_id if view else None) or previous.get("plan"),
     }

@@ -139,6 +139,14 @@ async def stream_reply(
         if last_response
         else None
     )
+    if (
+        report_id is None
+        and (bound := current.get())
+        and not bound.period
+        and not bound.article
+        and not bound.channels
+    ):
+        last_plan = last_plan or bound.plan_id
     plan_followup = bool(
         last_plan
         and re.search(
