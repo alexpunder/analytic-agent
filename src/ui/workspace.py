@@ -92,6 +92,9 @@ def render_workspace(runtime):
     if notice := state.pop("notice", None):
         st.warning(notice)
     if not state.dialog.messages:
+        st.caption(
+            "Например, «Собери сводку за прошлый месяц» или «Как изменилась выручка по каналам?»"
+        )
         values = DEFAULTS | Profile().values()
         missing = [
             k for k, v in overview(values).items() if v != "Указаны" and k != SMTP
@@ -108,7 +111,10 @@ def render_workspace(runtime):
         if not item.get("pending"):
             with st.chat_message(item["role"]):
                 show_message(
-                    runtime.settings, Message.model_validate(item), str(n), busy
+                    runtime.settings,
+                    Message.model_validate(item),
+                    state.dialog.id + str(n),
+                    busy,
                 )
     if busy:
         progress()
@@ -120,3 +126,63 @@ def render_workspace(runtime):
 
 def show_message(app, message, key, busy):
     st.markdown(message.content)
+
+    from src.chat.documents import document_path, open_document
+    from src.chat.mail import DELIVERY_TEXT, send_document
+    from src.ui.assortment import render_product_action
+
+    for warning in message.warnings:
+        st.warning(warning)
+    if message.failed and st.button(
+        "Проверить настройки", key="fix" + key, disabled=busy
+    ):
+        preferences(ONEC if "1С" in message.content else AI)
+    for table in message.tables:
+        st.table([dict(zip(table.headers, row, strict=True)) for row in table.rows])
+    for chart in message.plots:
+        import pandas as pd
+
+        st.caption(f"{chart.title} · {chart.unit}")
+        frame = pd.DataFrame(chart.series).astype(float)
+        if chart.forecast_label:
+            st.line_chart(frame)
+        else:
+            st.bar_chart(frame, stack=False)
+    if not message.attachment:
+        if message.product_action and message.product_action.kind == "match":
+            render_product_action(
+                app, message.owner_report_id, message.product_action.model_dump(), key
+            )
+        return
+    with st.container(border=True):
+        st.write(message.document_name or "PDF отчёта")
+        try:
+            a, b, c = st.columns(3)
+            if a.button("Открыть", key="open" + key):
+                asyncio.run(open_document(app, message))
+            b.download_button(
+                "Сохранить как",
+                lambda: asyncio.run(document_path(app, message)).read_bytes(),
+                file_name=message.document_name or "Сводка.pdf",
+                mime="application/pdf",
+                key="save" + key,
+                on_click="ignore",
+            )
+            if c.button("Отправить", key="send" + key):
+                st.session_state["to" + key] = True
+            if hasattr(message, "send_to") or st.session_state.get("to" + key):
+                address = st.text_input(
+                    "Получатель",
+                    getattr(message, "send_to", "")
+                    or Profile().values().get("SMTP_RECIPIENT", ""),
+                    key="addr" + key,
+                )
+                if st.button(
+                    "Подтвердить отправку PDF", key="yes" + key, disabled=busy
+                ):
+                    status = asyncio.run(
+                        send_document(app, message, address, confirmed=True)
+                    )
+                    st.info(DELIVERY_TEXT[status])
+        except Exception:
+            st.warning("Проверьте доступность документа и настройки почты.")
