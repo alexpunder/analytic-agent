@@ -223,6 +223,10 @@ def summarize_validation(saved):
     lines = [
         f"**Проверка плана** `{plan.id}`. Версия источника `{plan.source_revision}`."
     ]
+    from src.reports.historical_evidence import plan_evidence
+
+    if details := plan_evidence(plan):
+        lines.append(details)
     if plan.control:
         control = plan.control
         states = {

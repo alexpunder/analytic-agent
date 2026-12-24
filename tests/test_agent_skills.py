@@ -19,7 +19,8 @@ def test_bounded_skill_context():
         runtime = replace(runtime, tools=working_chat_tools(runtime))
         names, context = select(runtime, intent)
         assert len(names) == 3 and len(context) <= 2100
-        assert all(n.endswith("@2.0") for n in names)
+        expected = {f"{s.name}@{s.version}" for s in runtime.skills.list()}
+        assert set(names) <= expected
         assert "simulate_scenario" not in runtime.tools.names
     finally:
         current.reset(token)

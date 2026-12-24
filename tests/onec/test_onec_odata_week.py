@@ -339,8 +339,12 @@ def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
     sources = []
     observations = []
 
+    retrieved_at = datetime.now().astimezone()
+
     def observe(channel, key, period, metric, value, *, primary=False):
-        source = service._source(context, key, period, snapshot_id="fixture")
+        source = service._source(
+            context, key, period, snapshot_id="fixture", retrieved_at=retrieved_at
+        )
         if source not in sources:
             sources.append(source)
         observations.append(

@@ -113,6 +113,57 @@ T01–T30 запускаются только отдельной командо�
 `.\Svodka-cli.exe report --help` и `.\Svodka-cli.exe schedule --help`.
 Команда `.\Svodka-cli.exe report pdf ID report.pdf` выгружает сохранённую версию.
 
+## Историческая проверка
+
+[План HV-01…13](research/HISTORICAL_VALIDATION_PLAN.md) объединяет
+[аналитику](research/ANALYTICS_VALIDATION.md),
+[прогнозы](research/FORECAST_VALIDATION.md) и
+[производство](research/PRODUCTION_VALIDATION.md).
+Для бизнеса подготовлен [короткий лист сверки](research/COMPANY_VALIDATION_CHECKLIST.md).
+
+Инструмент разработчика работает из корня проекта в подготовленной среде.
+Для разбора PDF используется отдельный скрипт uv с закреплённым pypdf.
+Перед первым офлайн-запуском заполните кеш uv. Вторая команда ниже повторяет
+проверку уже сохранённого локального среза. Нужен сам каталог
+`data/validation/final24`, он не распространяется с исходниками или MSI.
+
+```powershell
+uv run --script scripts/inspect_validation_pdfs.py --prepare
+uv run --no-sync python scripts/validate_history.py replay --run final24
+```
+
+Первая команда подготавливает окружение чтения PDF без доступа к документам.
+Образец ЛПР из `docs/` нужен только при создании нового контроля W49.
+Повтор использует сохранённые данные и PDF без запросов к источникам и модели.
+Результат — `protocol.md` и файлы `*.result.json` в папке набора.
+
+Чтобы повторить сбор для тех же контрольных дат на другой машине,
+подготовьте разрешённый диапазон `ONEC_ODATA_*`, профиль отгрузок,
+производственные настройки, `RASK_MODE=live`, `RASK_API_KEY` и
+рабочие книги согласно [.env.example](.env.example). Для сверки старых
+версий нужны соответствующие локальные архивы, для симуляции нужен
+сохранённый план с исходными данными. Укажите новое имя набора.
+
+```powershell
+uv run --no-sync python scripts/validate_history.py collect --live --run audit01
+uv run --no-sync python scripts/validate_history.py seal --run audit01
+uv run --no-sync python scripts/validate_history.py replay --run audit01
+```
+
+Только `collect --live` обращается к 1С и РАСК. Он может выполняться долго.
+При прерывании до фиксации можно повторить команду. Проверяйте ограничения
+в `manifest.json`, пропуски в протоколе и несовпадения с книгами.
+Повторный запрос после изменения первичных данных может дать другую версию.
+Для повторной загрузки отдельного отчёта используйте новый набор и
+`--part reports --period w49`. Объединение совместимых частей описано
+в [плане](research/HISTORICAL_VALIDATION_PLAN.md).
+
+После изучения результатов команда
+`uv run --no-sync python scripts/validate_history.py activate --run final24`
+обновляет локальный индекс оценок и проверок планов в этой рабочей копии.
+Само воспроизведение не меняет индекс, установку Windows и архив приложения.
+В отсутствие индекса сохраняется штатный подбор метода.
+
 ## Справочники
 
 - [Архитектура](ARCHITECTURE.md), [инструменты](src/tools/README.md), [источники](src/integrations/README.md) и [навыки](skills/README.md)

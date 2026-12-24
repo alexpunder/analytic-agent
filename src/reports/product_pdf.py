@@ -16,13 +16,19 @@ def number(value):
     return f"{value:,.2f}".replace(",", " ").replace(".", ",").removesuffix(",00")
 
 
+def catalog_classes(rows, incomplete, assigned=None):
+    if any(r.channel in incomplete or r.coverage for r in rows):
+        return {}
+    return abc(rows) if assigned is None else assigned
+
+
 def product_html(report, catalog, rows, forecast=None, *, classes=None):
     if report.id != catalog.report_id or not rows:
         raise ValueError("Выберите непустой набор товаров из того же отчёта")
-    classes = (
-        classes
-        if classes is not None
-        else abc(catalog.rows if len(rows) == 1 else rows)
+    classes = catalog_classes(
+        catalog.rows if len(rows) == 1 and classes is None else rows,
+        catalog.incomplete,
+        classes,
     )
     title = rows[0].label if len(rows) == 1 else "Товарный отчёт"
     scope = period_label(report.context.periods.current)
@@ -46,6 +52,10 @@ def product_html(report, catalog, rows, forecast=None, *, classes=None):
         )
         + "</div>"
     )
+    if not classes:
+        body.append(
+            '<p class="callout">Показаны только доступные строки. Для этой выборки нет подтверждённой базы ABC.</p>'
+        )
     for note in catalog.warnings:
         body.append(f'<p class="callout">{escape(note)}</p>')
 
@@ -81,7 +91,7 @@ def product_html(report, catalog, rows, forecast=None, *, classes=None):
                     number(r.price),
                     number(r.cost),
                     number(r.margin_percent),
-                    "—" if r.coverage else classes[r.uid],
+                    classes.get(r.uid, "—"),
                 )
                 for r in rows
             ],
@@ -154,7 +164,7 @@ def product_html(report, catalog, rows, forecast=None, *, classes=None):
             )
         )
     body.append(
-        '<aside class="callout">1С · товарные строки в штуках, без услуг. РАСК · реализация до СПП, расходы в базе площадки. ABC рассчитан по положительной выручке выборки. Прочерк означает отсутствие подтверждённого значения.</aside>'
+        '<aside class="callout">1С · товарные строки в штуках, без услуг. РАСК · реализация до СПП, расходы в базе площадки. База ABC — положительная выручка проверенной выборки. Прочерк означает отсутствие подтверждённого значения.</aside>'
     )
     css = (
         (ASSETS / "owner_print.css").read_text(encoding="utf-8")

@@ -109,6 +109,33 @@ def scenario():
     return forecast, inputs
 
 
+def test_delivery_sensitivity_keeps_production_conditional():
+    from src.validation.production import consequences
+
+    forecast, inputs = scenario()
+    plan = build_production_plan(forecast, inputs, "mean_4")
+    observed = {PRODUCT.key: [Decimal(50), Decimal(20)]}
+    regular = consequences(plan, observed)
+    delay = consequences(plan, observed, lag=True)
+    assert regular["lost_units"] > 0
+    assert delay["material_shortage"] and not regular["material_shortage"]
+    assert delay["output"] == regular["output"]
+
+
+def test_independent_replay_catches_altered_quantity():
+    from src.validation.requirements import verify
+
+    forecast, inputs = scenario()
+    plan = build_production_plan(forecast, inputs, "mean_4")
+    assert all(c["status"] == "match" for c in verify(forecast, inputs, plan))
+    wrong = plan.rows[0].model_copy(update={"quantity": Decimal(1000)})
+    changed = plan.model_copy(update={"rows": (wrong, *plan.rows[1:])})
+    failures = [c for c in verify(forecast, inputs, changed) if c["status"] == "diff"]
+    assert len(failures) == 1 and failures[0]["metric"].endswith("/quantity")
+    with pytest.raises(ValueError):
+        verify(forecast, inputs, plan.model_copy(update={"forecast_skus": ()}))
+
+
 def test_plan_explodes_only_net_production_and_moves_planned_lots_forward():
     forecast, inputs = scenario()
     plan = build_production_plan(forecast, inputs, "mean_4")
