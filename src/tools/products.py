@@ -386,6 +386,37 @@ def register_products(
                     channel = intent.channel
                 if intent.article:
                     query = intent.article
+                    level = "product"
+                if action == "predict":
+                    import re
+
+                    s = intent.prompt.lower()
+                    if "групп" in s or "категори" in s:
+                        level = "group"
+                    elif "товар" in s or intent.article:
+                        level = "product"
+                        if not query or query.casefold() not in s and not intent.uid:
+                            return OwnerReportView(
+                                clarification_required=True,
+                                notice="Уточните один товар и канал для прогноза.",
+                            )
+                    elif level == "group" or (
+                        level == "channel" and not intent.channel
+                    ):
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="Уточните товар, группу или весь канал.",
+                        )
+                    span = re.search(r"на (\d+) недел", s)
+                    if span and int(span[1]) != horizon:
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="Уточните горизонт. Доступны 1, 4, 8, 13 и 26 недель.",
+                        )
+                if intent.uid and action == "rank":
+                    action = "read"
+                if active_report and not intent.period:
+                    start, period = None, None
                 if intent.period:
                     start, period, kind, report_id = (
                         intent.period.start,

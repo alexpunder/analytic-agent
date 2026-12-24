@@ -53,7 +53,7 @@ def build_agent(
                 "Не путай её с предыдущим календарным периодом. "
                 "Последний отчёт всего архива — только по явной просьбе selection=latest."
             )
-            instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel. Для прогноза используй action=predict. Для рейтинга товаров action=rank. Для задач с товарами и прогнозом вызывай сразу analyze_products, передавай даты в нём. Не повторяй одинаковые операции."
+            instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel. Для прогноза используй action=predict. Слово «товар» требует level=product, даже если его название похоже на категорию. Для рейтинга товаров action=rank. Для задач с товарами и прогнозом вызывай сразу analyze_products, передавай даты в нём. Не повторяй одинаковые операции."
         from src.chat.intents import current
         from src.skills.routing import select
 
@@ -72,7 +72,7 @@ def build_agent(
         tools=runtime.tools.agent_tools(
             reuse_results="analyze_products" in runtime.tools.names
         ),
-        retries=0,
+        retries={"output": 1, "tools": 0},
         model_settings={
             "max_tokens": max_tokens,
             "timeout": timeout_seconds,

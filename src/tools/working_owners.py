@@ -316,10 +316,20 @@ def register_working_owner_tools(
                     None,
                     None,
                 )
+            elif focus:
+                start, period, report_id = None, None, focus[0]
+            elif report_id and report_id not in intent.prompt:
+                return OwnerReportView(notice="Уточните период сводки.")
             if intent.reference:
                 reference_start, reference_id = intent.reference.start, None
-            elif reference_start or reference_id and reference_id not in focus[1:]:
-                return OwnerReportView(notice="Уточните базу сравнения.")
+            elif (
+                "верси" in intent.prompt.lower()
+                and baseline == "selected"
+                and len(focus) > 1
+            ):
+                reference_start, reference_id = None, focus[1]
+            else:
+                reference_start, reference_id, baseline = None, None, intent.baseline
             if intent.channel:
                 channel = intent.channel
             if intent.baseline != "previous":
@@ -372,6 +382,8 @@ def register_working_owner_tools(
             if detail != "channels":
                 return deviation_facts(current, baseline, detail, channel)
             return compare_revenue_facts(current, baseline, base)
+        except PeriodIssue as error:
+            return OwnerReportView(notice=str(error), clarification_required=True)
         except (ValueError, sqlite3.Error, OSError):
             return OwnerReportView(
                 notice="Не удалось получить сопоставимые отчёты. Проверьте периоды и подключение."

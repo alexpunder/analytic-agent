@@ -5,6 +5,7 @@ import re
 from src.tools.analysis import tasks
 
 ROUTES = {
+    "recommend_next_step": "recommendations",
     "check_coverage": "report_quality",
     "define_metric": "metric_dictionary",
     "measure_performance": "channel_economics",

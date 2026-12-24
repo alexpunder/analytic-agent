@@ -42,6 +42,7 @@ class Message(BaseModel):
     forecast_ref: ForecastRef | None = None
     attachment: bool = False
     document_name: str | None = None
+    evidence: list[dict] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     tables: list[Table] = Field(default_factory=list)
     highlights: list[Highlight] = Field(default_factory=list)
@@ -70,6 +71,7 @@ def assistant_message(answer, status, view):
         content=visible_text(answer),
         model_usage=status.model_usage,
         procedure=status.procedure,
+        corrections=status.corrections,
         model_draft=status.model_draft,
         grounding={
             "policy": status.grounding_policy,

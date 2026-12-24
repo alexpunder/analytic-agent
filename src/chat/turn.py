@@ -106,6 +106,9 @@ class Chat:
                 answer = assistant_message("".join(text), status, view)
                 capture(answer, view, intent, focus, history)
                 parts = owner_parts(history[first:])
+                from src.chat.evidence import trace
+
+                await trace(self.runtime.settings, answer, parts)
                 if (
                     answer.owner_report_id
                     and not answer.product_action

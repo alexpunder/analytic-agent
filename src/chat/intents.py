@@ -92,6 +92,12 @@ def understand(prompt, anchor=None):
         from src.tools.calendar import LIMITATION
 
         raise PeriodIssue(LIMITATION)
+    if has(
+        r"за (?:день|сутки|последн\w* \d+ недел)|(?:перв\w*|втор\w*|трет\w*|четверт\w*) квартал"
+    ):
+        raise PeriodIssue(
+            "Доступны закрытые недели, календарные месяцы, полугодия и годы."
+        )
     if has(r"ламод|lamoda|kaspi|каспи"):
         raise PeriodIssue(
             "Этот канал не входит в сводку. Из площадок доступны WB, Ozon и Яндекс Маркет."
@@ -123,6 +129,16 @@ def understand(prompt, anchor=None):
         text,
         re.I,
     )
+    if article and article[1].casefold() in {
+        "на",
+        "в",
+        "этого",
+        "товара",
+        "по",
+        "для",
+        "и",
+    }:
+        article = None
     actions = []
     for action, pattern in [
         (

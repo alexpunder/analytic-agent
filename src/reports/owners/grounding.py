@@ -58,6 +58,22 @@ def _literal(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]<>|])", r"\\\1", text)
 
 
+def valid_choice(view, draft, *, allow_empty=False):
+    clean = draft.strip()
+    fenced = _JSON_BLOCK.fullmatch(clean)
+    try:
+        ids = InsightSelection.model_validate_json(
+            fenced[1] if fenced else clean
+        ).fact_ids
+    except ValueError:
+        return False
+    return (
+        (bool(ids) or allow_empty)
+        and len(ids) <= 3
+        and set(ids) <= {f.id for f in view.facts}
+    )
+
+
 def owner_answer(
     messages: list[ModelMessage],
     draft: str,
@@ -110,12 +126,15 @@ def owner_answer(
             raise ValueError("Недопустимый выбор фактов")
         limit = ""
     except ValueError:
-        ids = () if discussion else tuple(facts)[:3]
+        ids = ()
         limit = (
             ""
             if discussion
-            else "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
+            else "\n\nВыбор показателей не подтверждён. Уточните показатель и разрез."
         )
+    if view.forecast_ref and facts:
+        ids = tuple(dict.fromkeys([next(iter(facts)), *ids]))
+        limit = ""
     if view.show_all:
         ids = tuple(facts)
         limit = ""

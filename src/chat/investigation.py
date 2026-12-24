@@ -11,7 +11,7 @@ from pydantic_ai.messages import (
 
 from src.chat.intents import current
 from src.reports.owners.grounding import POLICY, owner_answer
-from src.tools.analysis import tasks
+from src.tools.analysis import TITLES, tasks
 
 
 async def investigate(runtime, history, status):
@@ -24,7 +24,13 @@ async def investigate(runtime, history, status):
     result = []
     ident = None
     count = 0
-    for name in jobs:
+    from src.chat.events import progress
+    from src.tools.calendar import PeriodIssue
+
+    if len(jobs) > 11:
+        raise PeriodIssue("Разделите задачу на два запроса.")
+    for step, name in enumerate(jobs, 1):
+        progress.get()(f"Шаг {step} из {len(jobs)} · {TITLES[name]}")
         call = ToolCallPart(name, {})
         view = await funcs[name]()
         if view.run:
@@ -46,7 +52,12 @@ async def investigate(runtime, history, status):
             ]
         )
         answer, _ = owner_answer(messages, '{"fact_ids":[]}', enabled=True)
-        result.append(answer.text)
+        section = answer.text
+        if len(jobs) > 1:
+            if step > 1 and view.run and "\n\n" in section:
+                section = section.split("\n\n", 1)[1]
+            section = f"**{TITLES[name]}**\n\n" + section
+        result.append(section)
         count += answer.fact_count
     text = "\n\n".join(result)
     messages.append(

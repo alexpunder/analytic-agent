@@ -186,6 +186,24 @@ def bubble(win, raw):
         b.addWidget(text(body, "copy"))
     else:
         response(b, re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body), m)
+    if m.evidence and not user:
+        labels = dict.fromkeys(
+            entry["label"] for entry in m.evidence if "label" in entry
+        )
+        evidence = text("\n".join(labels), "hint")
+        evidence.hide()
+
+        def show_sources():
+            evidence.setVisible(evidence.isHidden())
+            disclosure.setText(
+                "Источники и ограничения"
+                if evidence.isHidden()
+                else "Свернуть источники"
+            )
+
+        disclosure = button("Источники и ограничения", show_sources, "flat")
+        b.addWidget(disclosure, 0, Qt.AlignLeft)
+        b.addWidget(evidence)
     for warning in m.warnings:
         b.addWidget(text(warning, "warn"))
     if m.failed or any(

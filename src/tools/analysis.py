@@ -25,6 +25,7 @@ TITLES = {
     "review_forecast": "Проверка прогноза",
     "evaluate_forecast": "Прогноз и факт",
     "simulate_scenario": "Условный вариант",
+    "recommend_next_step": "Основания и рекомендации",
     "check_coverage": "Полнота и источники",
     "define_metric": "Методика расчёта",
     "measure_performance": "Показатели и сравнение",
@@ -89,6 +90,8 @@ def tasks(intent):
         and "define_metric" not in jobs
     ):
         jobs.append("measure_performance")
+    if "recommend" in intent.actions:
+        jobs.append("recommend_next_step")
     return jobs
 
 
@@ -244,7 +247,11 @@ class Analysis:
         refs = ()
         from src.analytics.drivers import anomaly, breakdown, product_changes
 
-        if name == "simulate_scenario":
+        if name == "recommend_next_step":
+            from src.reports.recommendations import advise
+
+            lines, refs = await advise(self)
+        elif name == "simulate_scenario":
             from src.reports.scenario import scenario
 
             lines, refs = await scenario(self)
@@ -358,7 +365,12 @@ class Analysis:
             )
         else:
             raise PeriodIssue("Уточните задачу.")
-        return evidence(r, name, lines, refs or self.refs)
+        view = evidence(r, name, lines, refs or self.refs)
+        if name == "classify_products":
+            from src.chat.visuals import product_ranking, with_chart
+
+            return with_chart(view, lambda: product_ranking(top, "revenue"))
+        return view
 
 
 def evidence(report, name, lines, refs):
