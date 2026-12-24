@@ -1,0 +1,75 @@
+"""Выполнение хода независимо от графического интерфейса."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from src.agent.runtime import AgentRuntime
+from src.chat.events import progress
+from src.chat.messages import Message, assistant_message
+from src.llm import ChatSettings, ReplyStatus, stream_reply
+from src.memory.models import Conversation
+from src.reports.owners.focus import last_view
+
+
+@dataclass
+class Chat:
+    runtime: AgentRuntime
+    dialog: Conversation
+
+    async def ask(self, prompt: str, notify=lambda _: None, chunk=lambda _: None):
+        prompt = prompt.strip()
+        if not prompt or (
+            self.dialog.messages and self.dialog.messages[-1].get("pending")
+        ):
+            raise ValueError("Уже выполняется запрос или сообщение пустое.")
+        if not self.dialog.messages:
+            self.dialog.title = prompt[:80]
+        history = list(self.dialog.history)
+        first = len(history)
+        self.dialog.messages.extend(
+            [
+                Message(role="user", content=prompt).saved(),
+                Message(role="assistant", pending=True).saved(),
+            ]
+        )
+        await self.runtime.memory.save_conversation(self.dialog)
+        token = progress.set(notify)
+        try:
+            notify("Анализирую запрос…")
+            status = ReplyStatus()
+            text = []
+            async for part in stream_reply(
+                prompt, history, ChatSettings(), status=status
+            ):
+                chunk(part)
+                text.append(part)
+            view = last_view(history[first:])
+            answer = assistant_message("".join(text), status, view)
+            self.dialog.history = history
+        except asyncio.CancelledError:
+            answer = Message(
+                role="assistant", failed=True, content="Выполнение отменено."
+            )
+        except Exception:
+            answer = Message(
+                role="assistant",
+                failed=True,
+                content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
+            )
+        finally:
+            progress.reset(token)
+        self.dialog.messages[-1] = answer.saved()
+        await self.runtime.memory.save_conversation(self.dialog)
+        return answer
+
+
+def recover_interrupted(dialog):
+    if dialog.messages and dialog.messages[-1].get("pending"):
+        dialog.messages[-1] = Message(
+            role="assistant",
+            failed=True,
+            content="Предыдущий запрос был прерван. Можно повторить.",
+        ).saved()
+        return True
+    return False

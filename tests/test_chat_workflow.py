@@ -35,3 +35,53 @@ async def test_roundtrip_chat_without_model():
         == "12.10"
     )
     assert visible_text("Итог. ID: `internal`.") == "Итог."
+
+
+@pytest.mark.anyio
+async def test_chat_progress_cancel_and_recover(monkeypatch):
+    import asyncio
+
+    from src.chat.turn import Chat, progress, recover_interrupted
+
+    started = asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        progress.get()("Получаю данные")
+        started.set()
+        await asyncio.sleep(10)
+        yield "Ответ"
+
+    monkeypatch.setattr("src.chat.turn.stream_reply", stream)
+    chat = Chat(create_runtime(), new_dialog())
+    notices = []
+    task = asyncio.create_task(chat.ask("Продажи", notices.append))
+    await started.wait()
+    with pytest.raises(ValueError):
+        await chat.ask("Повтор")
+    saved = await chat.runtime.memory.load_conversation(chat.dialog.id)
+    assert recover_interrupted(saved) and not recover_interrupted(saved)
+    task.cancel()
+    assert (await task).failed
+    assert "Получаю данные" in notices
+    saved = await chat.runtime.memory.load_conversation(chat.dialog.id)
+    assert "отменено" in saved.messages[-1]["content"] and not saved.history
+
+
+def test_worker_cancel_without_interface():
+    import asyncio
+    from threading import Event
+
+    from src.chat.worker import Job
+
+    ready = Event()
+
+    async def work(update):
+        update("Выполняется")
+        ready.set()
+        await asyncio.sleep(30)
+
+    job = Job(work)
+    assert ready.wait(3) and job.status == "Выполняется"
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        job.result.result(timeout=3)

@@ -177,7 +177,9 @@ class HybridWeekService:
         self.onec, self.wb, self.marketplace = onec, wb, marketplace
         self.workbooks = workbooks
         self.inventory_profile_path = inventory_profile_path
-        self.progress = lambda text: None
+        from src.chat.events import progress
+
+        self.progress = progress.get()
         self.refresh = False
 
     def _context(
@@ -597,6 +599,7 @@ class HybridWeekService:
                 parts = (*parts, labor, costing[:2])
                 cost_audit = costing[2]
             parts = (*parts, *comparison_parts)
+            self.progress("Рассчитываем показатели и сравнения")
             report = build_hybrid_report(
                 context,
                 report_id=claim.run.id,
