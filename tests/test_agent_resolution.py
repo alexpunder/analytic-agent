@@ -160,3 +160,89 @@ async def test_focus_after_reload_and_failed_turn(service, monkeypatch):
     assert (await read(selection="previous")).run.id == first.id
     assert (await read(selection="latest")).run.revision == 3
     assert (await tool(())()).run is None
+
+
+async def test_reporting_dialog_with_real_store(service, monkeypatch):
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    from src.agent.runtime import create_runtime
+    from src.reports.owners.constants import ChannelId
+    from src.reports.owners.focus import report_focus
+    from src.reports.owners.hybrid_sections import WeeklyObservation
+    from src.tools.working_owners import working_chat_tools
+
+    sellers = AsyncMock(return_value={"ozon": "42"})
+    monkeypatch.setattr(LiveRask, "sellers", sellers)
+
+    async def observations(ctx, *args):
+        sources = [
+            service._source(ctx, "rask-ozon", p, snapshot_id="fixture")
+            for p in ctx.periods.distinct_periods
+        ]
+        rows = [
+            WeeklyObservation(
+                ChannelId.OZON, "revenue", 100 + i * 25, s, primary_revenue=True
+            )
+            for i, s in enumerate(sources)
+        ]
+        return ((sources, rows),)
+
+    read = AsyncMock(side_effect=observations)
+    monkeypatch.setattr(service, "_marketplaces", read)
+    monkeypatch.setattr(
+        "src.tools.working_owners.working_report_service", lambda *a, **kw: service
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.periods.moscow_today", lambda: date(2025, 12, 9)
+    )
+    app = AppSettings(
+        _env_file=None,
+        owner_id="test",
+        owner_reports_db_path=service.store.path,
+        memory_db_path=service.store.path.parent / "dialogs",
+    )
+    runtime = create_runtime(app)
+    history = []
+
+    async def ask(name, **args):
+        tool = next(
+            t.function
+            for t in working_chat_tools(runtime, report_focus(history)).definitions
+            if t.name == name
+        )
+        view = await tool(**args)
+        history.append(
+            ModelRequest(parts=[ToolReturnPart(name, view.model_dump(mode="json"))])
+        )
+        assert view.run and view.run.status == "ready", view.notice
+        return view
+
+    weekly = await ask("create_owner_report", period="last_closed")
+    assert weekly.run.period.start == week.week_start
+    revenue = await ask("get_owner_report", metric="revenue")
+    assert revenue.run.id == weekly.run.id
+    ozon = await ask("get_owner_report", metric="revenue", dimension="ozon")
+    assert any("100" in f.text and "25" in f.text for f in ozon.facts)
+    same = await ask("create_owner_report", week_start=week.week_start)
+    assert same.run.id == weekly.run.id
+    read.assert_awaited_once()
+    month = await ask(
+        "create_owner_report", calendar_kind="month", period="last_closed"
+    )
+    assert month.run.period.start == date(2025, 11, 1)
+    back = await ask("get_owner_report", selection="previous")
+    assert back.run.id == weekly.run.id
+    assert sellers.await_count == read.await_count == 2
+
+
+async def test_failure_is_not_a_ready_snapshot_and_retry_is_possible(
+    service, monkeypatch
+):
+    monkeypatch.setattr(LiveRask, "sellers", AsyncMock(return_value={"wb": "42"}))
+    read = AsyncMock(side_effect=[OSError("test"), (([], []),)])
+    monkeypatch.setattr(service, "_marketplaces", read)
+    broken = await service.resolve_owner_report(week)
+    assert broken.status == "failed" and await service.find(week) is None
+    retry = await service.resolve_owner_report(week)
+    assert retry.status == "ready" and retry.attempt == 2
+    assert retry.id == broken.id
