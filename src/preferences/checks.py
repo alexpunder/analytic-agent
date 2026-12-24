@@ -143,3 +143,60 @@ async def check_rask(values, *, transport=None):
         f"{name} — {'доступен' if code in sellers else 'нет доступа'}"
         for code, name in (("wb", "WB"), ("ozon", "Ozon"), ("yandex", "Яндекс Маркет"))
     )
+
+
+SMTP = "Почта"
+FIELDS[SMTP] = {
+    "SMTP_HOSTNAME": "SMTP-сервер",
+    "SMTP_PORT": "Порт",
+    "SMTP_SECURITY": "Защита соединения",
+    "SMTP_LOGIN": "Логин SMTP",
+    "SMTP_API_KEY": "Пароль SMTP",
+    "SMTP_FROM": "Отправитель",
+    "SMTP_RECIPIENT": "Получатель по умолчанию",
+}
+
+
+def smtp_settings(values):
+    from src.reports.owners.smtp import SmtpSettings, smtp_address
+
+    if values.get("SMTP_RECIPIENT"):
+        smtp_address(values["SMTP_RECIPIENT"])
+    return SmtpSettings(
+        _env_file=None,
+        hostname=values.get("SMTP_HOSTNAME", ""),
+        port=values.get("SMTP_PORT", "1127"),
+        security=values.get("SMTP_SECURITY", "ssl"),
+        login=values.get("SMTP_LOGIN", ""),
+        api_key=values.get("SMTP_API_KEY", ""),
+        SMTP_FROM=values.get("SMTP_FROM", ""),
+    )
+
+
+def check_smtp(values, *, send_test=False):
+    from uuid import uuid4
+
+    from src.reports.owners.mail import _header
+    from src.reports.owners.smtp import _submit, connect_smtp, smtp_address
+
+    settings = smtp_settings(values)
+    if send_test:
+        recipient = smtp_address(values.get("SMTP_RECIPIENT", ""))
+        message = _header(
+            "Проверка почты Сводки", uuid4().hex, settings.sender, recipient
+        )
+        message.set_content("Проверка отправки из приложения «Сводка».")
+        result = _submit(settings, recipient, message.as_bytes())
+        return (
+            "Тестовое письмо принято."
+            if result.status == "sent"
+            else "Не удалось подтвердить отправку."
+        )
+    client = connect_smtp(settings)
+    try:
+        client.login(
+            settings.login.get_secret_value(), settings.api_key.get_secret_value()
+        )
+    finally:
+        client.close()
+    return "Авторизация прошла. Письмо не отправлялось."

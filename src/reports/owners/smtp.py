@@ -8,6 +8,7 @@ from email import policy
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.parser import BytesHeaderParser
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, HttpUrl, SecretStr, field_validator
@@ -48,6 +49,7 @@ class SmtpSettings(BaseSettings):
     )
 
     hostname: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9.-]*$")
+    security: Literal["ssl", "starttls"] = "ssl"
     port: int = Field(default=1127, ge=1, le=65535)
     login: SecretStr = Field(min_length=1)
     api_key: SecretStr = Field(min_length=1)
@@ -82,16 +84,26 @@ def _mail_error(code: int) -> MailOutcome:
     return "retry" if 400 <= code < 500 else "rejected"
 
 
+def connect_smtp(settings):
+    context = ssl.create_default_context()
+    if settings.security == "ssl":
+        return smtplib.SMTP_SSL(
+            settings.hostname, settings.port, timeout=15, context=context
+        )
+    client = smtplib.SMTP(settings.hostname, settings.port, timeout=15)
+    try:
+        client.starttls(context=context)
+        return client
+    except Exception:
+        client.close()
+        raise
+
+
 def _submit(settings: SmtpSettings, recipient: str, message: bytes) -> SmtpDelivery:
     client = None
     stage = "connect"
     try:
-        client = smtplib.SMTP_SSL(
-            settings.hostname,
-            settings.port,
-            timeout=15,
-            context=ssl.create_default_context(),
-        )
+        client = connect_smtp(settings)
         stage = "auth"
         client.login(
             settings.login.get_secret_value(), settings.api_key.get_secret_value()

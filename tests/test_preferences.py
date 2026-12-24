@@ -121,3 +121,24 @@ def test_bad_workbook_never_replaces_input(tmp_path):
     with pytest.raises(ValueError):
         install_document(cfg, "AGENT_OWNER_TIMESHEET_PATH", b"bad")
     assert path.read_bytes() == b"previous"
+
+
+def test_smtp_check_does_not_send(monkeypatch):
+    from unittest.mock import Mock
+
+    from src.preferences.checks import check_smtp
+
+    server = Mock()
+    monkeypatch.setattr("src.reports.owners.smtp.smtplib.SMTP", lambda *a, **kw: server)
+    values = {
+        "SMTP_HOSTNAME": "test.local",
+        "SMTP_SECURITY": "starttls",
+        "SMTP_FROM": "x@test.local",
+        "SMTP_LOGIN": "fixture",
+        "SMTP_API_KEY": "fixture",
+    }
+    assert "не отправлялось" in check_smtp(values)
+    server.starttls.assert_called_once()
+    server.login.assert_called_once()
+    server.mail.assert_not_called()
+    server.data.assert_not_called()
