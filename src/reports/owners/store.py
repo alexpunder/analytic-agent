@@ -411,6 +411,48 @@ class OwnerReportStore:
             )
             await db.commit()
 
+    async def latest_ready(self, context: ReportContext) -> OwnerReportRun | None:
+        """Найти последнюю готовую ревизию точного рецепта без ограничения списка."""
+        async with self._read() as db:
+            if db is None:
+                return None
+            row = await _one(
+                db,
+                f"""SELECT {RUN_FIELDS} FROM owners_report_runs
+                WHERE scope=? AND context=? AND status='ready'
+                ORDER BY revision DESC, finished_at DESC LIMIT 1""",
+                (self.scope, context.model_dump_json()),
+            )
+        return _run(row, context) if row else None
+
+    async def remember_sellers(self, fingerprint: str, sellers: dict[str, str]) -> None:
+        """Запомнить последнюю подтверждённую привязку РАСК отдельно от снимков."""
+        async with self._connect() as db:
+            await db.execute("""CREATE TABLE IF NOT EXISTS owners_rask_scope(
+                scope TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, sellers TEXT NOT NULL)""")
+            await db.execute(
+                """INSERT OR REPLACE INTO owners_rask_scope
+                (scope,fingerprint,sellers) VALUES(?,?,?)""",
+                (self.scope, fingerprint, json.dumps(sellers)),
+            )
+            await db.commit()
+
+    async def known_sellers(self, fingerprint: str) -> dict[str, str] | None:
+        """До первого подтверждения ключа нельзя автоматически выбирать кабинет."""
+        async with self._read() as db:
+            if db is None or not await _one(
+                db,
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='owners_rask_scope'",
+                (),
+            ):
+                return None
+            row = await _one(
+                db,
+                "SELECT sellers FROM owners_rask_scope WHERE scope=? AND fingerprint=?",
+                (self.scope, fingerprint),
+            )
+        return json.loads(row["sellers"]) if row else None
+
     async def primary_run(self, context: ReportContext) -> OwnerReportRun | None:
         """Найти первоначальную ревизию точного запроса без запуска сборки."""
         async with self._read() as db:

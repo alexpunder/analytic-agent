@@ -392,13 +392,8 @@ class HybridWeekService:
             ),
         )
 
-    async def create(
-        self,
-        request: OwnerReportRequest | MonthlyOwnerReportRequest,
-        *,
-        refresh_id: str | None = None,
-    ) -> OwnerReportRun:
-        """Собрать снимок или вернуть прежний ID. Обновление сохраняет новую ревизию."""
+    def _local_profiles(self):
+        """Считать те же версии локальных профилей для поиска и сборки."""
         profile, profile_issue = None, None
         if self.onec.shipments_profile_path is not None:
             try:
@@ -438,18 +433,60 @@ class HybridWeekService:
             if inventory_profile
             else None
         )
-        rask_inputs = ()
-        if self.marketplace.rask_mode == "live":
-            async with LiveRask(self.marketplace.rask_api_key) as api:
-                rask_inputs = await api.sellers()
-        elif self.marketplace.rask_mode != "disabled":
-            path = self.marketplace.rask_manifest_path
-            if path is None:
-                raise RaskError("Для режима Раска укажите RASK_MANIFEST_PATH")
-            rask_inputs = await asyncio.to_thread(load_rask_inputs, PROJECT_ROOT / path)
-        context = self._context(
-            request, profile_id, production_id, inventory_id, rask_inputs
+        return (
+            profile,
+            profile_issue,
+            production_profile,
+            production_issue,
+            inventory_profile,
+            (profile_id, production_id, inventory_id),
         )
+
+    async def _inputs(self, *, offline: bool):
+        """Рабочие кабинеты подтверждаются при сборке, при поиске сеть исключена."""
+        if self.marketplace.rask_mode == "live":
+            key = self.marketplace.rask_api_key
+            fingerprint = hashlib.sha256(key.get_secret_value().encode()).hexdigest()
+            if offline:
+                return await self.store.known_sellers(fingerprint)
+            async with LiveRask(key) as api:
+                sellers = await api.sellers()
+            await self.store.remember_sellers(fingerprint, sellers)
+            return sellers
+        if self.marketplace.rask_mode == "disabled":
+            return ()
+        path = self.marketplace.rask_manifest_path
+        if path is None:
+            raise RaskError("Для режима Раска укажите RASK_MANIFEST_PATH")
+        return await asyncio.to_thread(load_rask_inputs, PROJECT_ROOT / path)
+
+    async def find(
+        self, request: OwnerReportRequest | MonthlyOwnerReportRequest
+    ) -> OwnerReportRun | None:
+        """Искать только рабочие версии того же владельца, периода, профилей и методики."""
+        inputs = await self._inputs(offline=True)
+        if inputs is None:
+            return None
+        *_, ids = await asyncio.to_thread(self._local_profiles)
+        return await self.store.latest_ready(self._context(request, *ids, inputs))
+
+    async def create(
+        self,
+        request: OwnerReportRequest | MonthlyOwnerReportRequest,
+        *,
+        refresh_id: str | None = None,
+    ) -> OwnerReportRun:
+        """Собрать снимок или вернуть прежний ID. Обновление сохраняет новую ревизию."""
+        (
+            profile,
+            profile_issue,
+            production_profile,
+            production_issue,
+            inventory_profile,
+            ids,
+        ) = await asyncio.to_thread(self._local_profiles)
+        rask_inputs = await self._inputs(offline=False)
+        context = self._context(request, *ids, rask_inputs)
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
