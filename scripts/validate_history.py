@@ -22,6 +22,12 @@ def main():
     )
     parser.add_argument("--run", required=True)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument(
+        "--part",
+        choices=("all", "controls", "sources", "stock", "samples"),
+        default="all",
+    )
+    parser.add_argument("--include", action="append", default=[])
     args = parser.parse_args()
     if args.action == "collect" and not args.live:
         parser.error("Для сбора укажите --live")
@@ -29,8 +35,10 @@ def main():
     if args.action == "collect":
         from src.validation.collect import collect
 
-        asyncio.run(collect(run))
+        asyncio.run(collect(run, args.part))
     elif args.action == "seal":
+        for other in args.include:
+            run.include(Run.open(other))
         run.seal()
     else:
         from src.validation.pipeline import execute

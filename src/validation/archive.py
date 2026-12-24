@@ -148,6 +148,22 @@ class Run:
             raise ValueError(f"Контрольная сумма {key} изменилась")
         return json.loads(raw, parse_float=Decimal)
 
+    def include(self, other):
+        if self.meta.get("sealed") or self.meta.get("scope") != other.meta.get("scope"):
+            raise ValueError("Разные профили или набор закрыт")
+        for key, entry in other.meta["files"].items():
+            if (
+                key in self.meta["files"]
+                and self.meta["files"][key]["digest"] != entry["digest"]
+            ):
+                raise ValueError("Две версии входа")
+            other.read(key)
+            filename = key + ".json"
+            (self.folder / filename).write_bytes((other.folder / filename).read_bytes())
+            self.meta["files"][key] = entry
+        self.meta["issues"].update(other.meta["issues"])
+        self.update()
+
     def seal(self):
         for k in self.meta["files"]:
             self.read(k)
