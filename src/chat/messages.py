@@ -69,6 +69,7 @@ def assistant_message(answer, status, view):
         role="assistant",
         content=visible_text(answer),
         model_usage=status.model_usage,
+        procedure=status.procedure,
         model_draft=status.model_draft,
         grounding={
             "policy": status.grounding_policy,

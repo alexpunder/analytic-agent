@@ -1,4 +1,4 @@
 name = "production_planning"
-description = "Проект выпуска и потребности в сырье"
-version = "1"
+description = "Выпуск и сырьё"
+version = "2.0"
 required_tools = ["plan_products", "analyze_products"]

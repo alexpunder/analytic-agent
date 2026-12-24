@@ -1,4 +1,4 @@
 name = "deviation_analysis"
-description = "Изменения выручки по каналам и драйверам"
-version = "1"
-required_tools = ["compare_revenue", "get_owner_report", "analyze_products"]
+description = "Вклад каналов"
+version = "2.0"
+required_tools = ["compare_revenue"]

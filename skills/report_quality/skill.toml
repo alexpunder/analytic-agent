@@ -1,0 +1,4 @@
+name = "report_quality"
+description = "Полнота источников"
+version = "2.0"
+required_tools = ["check_coverage"]

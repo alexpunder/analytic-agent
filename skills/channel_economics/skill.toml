@@ -1,0 +1,4 @@
+name = "channel_economics"
+description = "Экономика канала"
+version = "2.0"
+required_tools = ["measure_performance"]

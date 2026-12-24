@@ -1,0 +1,4 @@
+name = "price_volume"
+description = "Цена и количество"
+version = "2.0"
+required_tools = ["decompose_change"]

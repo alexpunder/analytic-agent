@@ -66,6 +66,7 @@ class ReplyStatus:
     owner_report_id: str | None = None
     product_action: dict | None = None
     model_usage: dict[str, int] | None = None
+    procedure: dict | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -112,8 +113,13 @@ async def stream_reply(
             ),
         )
     if report_id is None:
+        from src.chat.intents import current
         from src.chat.investigation import investigate
+        from src.skills.routing import select
 
+        names, content = select(runtime, current.get())
+        if status is not None:
+            status.procedure = {"versions": names, "characters": len(content)}
         if response := await investigate(runtime, history, status):
             yield response
             return

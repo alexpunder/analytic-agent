@@ -1,0 +1,4 @@
+name = "recommendations"
+description = "Проверяемые рекомендации"
+version = "2.0"
+required_tools = ["get_owner_report"]

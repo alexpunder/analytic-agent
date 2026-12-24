@@ -54,6 +54,18 @@ def build_agent(
                 "Последний отчёт всего архива — только по явной просьбе selection=latest."
             )
             instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel. Для прогноза используй action=predict. Для рейтинга товаров action=rank. Для задач с товарами и прогнозом вызывай сразу analyze_products, передавай даты в нём. Не повторяй одинаковые операции."
+        from src.chat.intents import current
+        from src.skills.routing import select
+
+        intent = current.get()
+        names, content = select(runtime, intent)
+        if names:
+            instructions += (
+                "\nДля этого запроса уже выбраны регламенты. Не запрашивай их повторно.\n"
+                + content
+            )
+        if intent and intent.period:
+            instructions += f"\nПроверенный основной период {intent.period.kind} {intent.period.label}."
     return Agent(
         model,
         instructions=instructions,

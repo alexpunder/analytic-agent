@@ -1,0 +1,4 @@
+name = "product_contribution"
+description = "Вклад ассортимента"
+version = "2.0"
+required_tools = ["product_contributions"]
