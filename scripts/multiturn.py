@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 from contextlib import ExitStack
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +24,7 @@ from src.chat.turn import Chat
 from src.reports.assortment import latest
 from src.reports.owners.focus import last_view
 from src.reports.owners.hybrid import HybridWeekService
+from src.reports.owners.periods import turn_day
 from src.reports.product_forecast import selection
 from src.tools.calendar import resolved
 from src.tools.products import archived_projection
@@ -123,8 +125,13 @@ async def run_series(folder, phase, paid=False):
     real = phase in ("before", "after", "field")
     with ExitStack() as stack:
         if paid:
+            if not JOURNAL.is_file() or not folder.name.startswith("mt-"):
+                raise ValueError(
+                    "Для платной серии нужен существующий общий журнал и префикс mt-."
+                )
             meter = Measure(stack.enter_context(evaluation(JOURNAL, folder.name)))
-            meter.usage()
+            if meter.usage()["http"]:
+                raise ValueError("Серия уже есть в журнале. Выберите новый номер.")
         else:
             stack.enter_context(
                 patch(
@@ -133,6 +140,7 @@ async def run_series(folder, phase, paid=False):
                 )
             )
         if real:
+            stack.callback(turn_day.reset, turn_day.set(date(2026, 12, 24)))
             meta, _ = copy_profile(folder.parent / "av2-field", folder)
             runtime = create_runtime(settings(folder))
 

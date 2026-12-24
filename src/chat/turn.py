@@ -129,7 +129,9 @@ class Chat:
                     notify("Возвращаюсь к выбранной задаче…")
                 else:
                     intent, decision_usage = await interpret(intent, prior)
-                    intent, inherited = resolve(intent, prior, prompt)
+                    intent, inherited = resolve(
+                        intent, prior, prompt, anchored=bool(focus)
+                    )
                 if (
                     intent.period
                     and intent.period.kind != "week"
@@ -150,6 +152,29 @@ class Chat:
                         intent = replace(intent, plan_id=target.choice.plan)
                 else:
                     intent = bind(intent, self.dialog.messages, focus)
+                if (
+                    prior
+                    and not target
+                    and prior.report
+                    and focus
+                    and prior.report == focus[0]
+                    and not prior.choice.forecast
+                    and not prior.pending
+                    and not intent.period
+                ):
+                    # При смене товара не подхватывать прежний прогноз из полной истории.
+                    if (
+                        "plan" in intent.actions
+                        and "forecast" in intent.actions
+                        and not intent.article
+                        and not intent.plan_id
+                    ):
+                        raise Missing(
+                            intent,
+                            "object",
+                            "Укажите товар и канал для прогноза перед расчётом выпуска.",
+                        )
+                    recalled.set(prior)
                 current.set(intent)
                 record("parse", start)
                 prompt = intent.prompt
@@ -226,10 +251,16 @@ class Chat:
                 if issue and issue.period_required:
                     answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
+                parts = owner_parts(history[first:])
+                from src.chat.dialogue import observed_steps
+                from src.chat.evidence import trace, verify_steps
+
+                await trace(self.runtime.settings, answer, parts)
+                verify_steps(answer, parts, intent)
                 checkpoint(
                     self.dialog.messages[:-1],
                     answer,
-                    intent,
+                    observed_steps(answer, intent),
                     view,
                     inherited=inherited,
                     previous=prior,
@@ -241,11 +272,6 @@ class Chat:
                     and not issue.period_required
                     else None,
                 )
-                parts = owner_parts(history[first:])
-                from src.chat.evidence import trace, verify_steps
-
-                await trace(self.runtime.settings, answer, parts)
-                verify_steps(answer, parts, intent)
                 if (
                     answer.owner_report_id
                     and not answer.product_action

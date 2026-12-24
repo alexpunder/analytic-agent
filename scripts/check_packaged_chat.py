@@ -16,6 +16,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--release", default="local")
     parser.add_argument("--paid", action="store_true")
+    parser.add_argument("--paid-dialogue", action="store_true")
     parser.add_argument("--cases", type=int, nargs="+")
     args = parser.parse_args()
     base = args.folder.resolve()
@@ -59,7 +60,9 @@ def main():
         ]:
             answer = await Chat(runtime, dialog).ask(query)
             if answer.failed or expected not in answer.content or not answer.evidence:
-                raise RuntimeError("Не прошла проверка инструментов из пакета.")
+                raise RuntimeError(
+                    f"Packaged tool failed ({expected!r}, failed={answer.failed}, evidence={len(answer.evidence)})"
+                )
         from src.chat.history import open_dialog
         from src.chat.intents import understand
         from src.chat.messages import new_dialog
@@ -88,6 +91,25 @@ def main():
         ):
             raise RuntimeError("Не выполнено сравнение каналов после уточнения недели.")
         print("Channel contribution verified after reopening and supplying the week")
+        for question, expected in [
+            ("А теперь только Ozon", "Ozon · Выручка"),
+            ("Топ-3 товаров WB по штукам", "TEA6"),
+            ("А второй?", "TEA5"),
+            ("Покажи выручку этого товара", "40 ₽"),
+            ("Вернёмся к анализу каналов", "01.06.2026"),
+            ("А теперь только WB", "Wildberries · Выручка"),
+        ]:
+            chat.dialog = await open_dialog(runtime.memory, chat.dialog.id)
+            answer = await chat.ask(question)
+            if (
+                answer.failed
+                or expected not in answer.content
+                or answer.model_usage
+                or not answer.evidence
+                or answer.owner_report_id != comparison.owner_report_id
+            ):
+                raise RuntimeError("Нарушена привязка диалога в поставке.")
+        print("Eight continuous turns with saved selections verified")
         anchor = parse_period("за прошлую неделю")
         intent = understand("Сравни с аналогичным периодом прошлого года", anchor)
         if intent.period is not None or intent.baseline != "year_ago":
@@ -119,6 +141,38 @@ def main():
         )
         if not any(t.name == "create_owner_report" for t in tools):
             raise RuntimeError("В пакете не найдены инструменты.")
+    if args.paid_dialogue:
+        from src.agent.budget import evaluation
+        from src.chat.messages import new_dialog
+
+        values = dotenv_values(root / ".env")
+        for key in ("YANDEX_AISTUDIO_API_KEY", "YANDEX_AISTUDIO_FOLDER_ID"):
+            os.environ[key] = values.get(key) or os.getenv(key, "")
+
+        async def paid_dialogue():
+            chat = Chat(src.agent.runtime.create_runtime(), new_dialog())
+            for question, expected in [
+                ("Сколько выручки у WB?", "период"),
+                ("За прошлую неделю", "200 ₽"),
+                ("Сколько наторговали на Озоне?", "100 ₽"),
+                ("А теперь только WB", "200 ₽"),
+                ("Покажи топ-3 товаров WB по штукам", "TEA6"),
+                ("А второй?", "TEA5"),
+            ]:
+                answer = await chat.ask(question)
+                if (
+                    answer.failed
+                    or expected not in answer.content
+                    or ("наторговали" in question and not answer.model_usage)
+                ):
+                    raise RuntimeError("Не пройдена проверка Qwen4 в пакете.")
+
+        with (
+            synthetic(fixed=True),
+            evaluation(root / "data/ag-budget.sqlite3", "mt-package-" + args.release),
+        ):
+            asyncio.run(paid_dialogue())
+        print("Packaged Qwen dialogue verified")
     if args.paid:
         values = dotenv_values(root / ".env")
         for key in ("YANDEX_AISTUDIO_API_KEY", "YANDEX_AISTUDIO_FOLDER_ID"):

@@ -182,6 +182,19 @@ def capture(answer, view, intent, focus, history, messages=()):
         ]
     previous = prior_choice(messages, ident) if not intent.period else {}
     if (
+        ref
+        and not answer.forecast_ref
+        and (
+            (previous and previous.get("forecast") != ref.id)
+            or local.get("rows")
+            or intent.article
+            or intent.channels
+            and set(intent.channels) != {previous.get("channel")}
+        )
+    ):
+        ref = None
+        previous.pop("plan", None)
+    if (
         (intent.channels and set(intent.channels) != {previous.get("channel")})
         or local.get("rows")
         or intent.article

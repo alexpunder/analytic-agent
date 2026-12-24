@@ -315,7 +315,8 @@ def test_restore_chart_bubble_and_toggle_details(qt, tmp_path):
 def test_interrupted_question_is_only_prefilled(qt):
     from types import SimpleNamespace
 
-    from PySide6.QtWidgets import QPushButton, QVBoxLayout
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
     from src.chat.messages import Message, new_dialog
     from src.chat.turn import recover_interrupted
@@ -327,7 +328,8 @@ def test_interrupted_question_is_only_prefilled(qt):
         Message(role="assistant", pending=True).saved(),
     ]
     assert recover_interrupted(dialog)
-    win = SimpleNamespace(input=Editor(), feed=QVBoxLayout(), dialog=dialog)
+    parent = QWidget()
+    win = SimpleNamespace(input=Editor(parent), feed=QVBoxLayout(parent), dialog=dialog)
     bubble(win, dialog.messages[-1])
     buttons = win.feed.itemAt(0).widget().findChildren(QPushButton)
     assert len(buttons) == 1
@@ -336,3 +338,5 @@ def test_interrupted_question_is_only_prefilled(qt):
     win.input.setPlainText("Черновик")
     buttons[0].click()
     assert win.input.toPlainText() == "Черновик" and len(dialog.messages) == 2
+    parent.deleteLater()
+    qt.sendPostedEvents(None, QEvent.DeferredDelete)

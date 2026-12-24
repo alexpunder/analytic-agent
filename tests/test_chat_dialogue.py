@@ -225,3 +225,70 @@ async def test_ask_for_metric_then_period(local):
     assert restore(local.dialog.messages).pending == "period"
     result = await local.ask("За прошлую неделю")
     assert "Wildberries" in result.content and "200 ₽" in result.content
+
+
+@pytest.mark.anyio
+async def test_no_spurious_metric_question_after_summary_card(local):
+    from src.chat.summaries import summary_cards
+
+    await local.ask("Неделя", card=summary_cards()[0])
+    assert "TEA6" in (await local.ask("Покажи ABC WB")).content
+
+
+def test_model_tools_are_limited_before_and_after_generation():
+    from src.chat.decision import schema_for
+
+    simple = schema_for("Сколько наторговали?")["properties"]["operations"]
+    extended = schema_for("Сравни и проверь полноту данных")["properties"]["operations"]
+    assert simple["maxItems"] == 1 and simple["items"]["enum"] == ["measure", "clarify"]
+    assert "coverage" in extended["items"]["enum"]
+    assert "recommend" not in extended["items"]["enum"]
+
+
+@pytest.mark.anyio
+async def test_named_group_and_product_ambiguity(local):
+    await local.ask("Выручка WB за прошлую неделю")
+    group = await local.ask("Прогноз продаж группы Чай на WB на четыре недели")
+    assert group.forecast_ref and restore(local.dialog.messages).task.group == "Чай"
+    ambiguous = await local.ask("Спрогнозируй продажи товара Чай на WB")
+    assert "Уточните" in ambiguous.content and not ambiguous.forecast_ref
+
+
+@pytest.mark.anyio
+async def test_no_production_from_different_article(local):
+    await local.ask("Выручка WB за прошлую неделю")
+    a = await local.ask("Прогноз артикула TEA5 на WB на 4 недели")
+    b = await local.ask("Покажи карточку WB по артикулу TEA4")
+    assert a.forecast_ref and not b.selection["forecast"]
+    c = await local.ask("Рассчитай план выпуска по этому прогнозу")
+    assert "Укажите товар" in c.content and "Лист" not in c.content
+
+
+@pytest.mark.anyio
+async def test_anomaly_uses_pinned_forecast_without_new_channel(local):
+    a = await local.ask("Дай прогноз продаж TEA6 для ВБ на 8 недель")
+    assert a.forecast_ref
+    result = await local.ask("Аномалии прогноза TEA6")
+    assert "MAD" in result.content and "12 недель" in result.content
+
+
+@pytest.mark.anyio
+async def test_adaptive_turns_only_answer_expected_questions(local):
+    question = "Сколько выручки у Ozon?"
+    controls = {
+        "period": "За первую неделю июня",
+        "metric": "Выручку",
+        "channel": "Ozon",
+    }
+    consumed = []
+    for _ in range(4):
+        answer = await local.ask(question)
+        if answer.owner_report_id:
+            break
+        slot = restore(local.dialog.messages).pending
+        assert slot in controls and slot not in consumed
+        consumed.append(slot)
+        question = controls[slot]
+    assert consumed == ["period"] and "100 ₽" in answer.content
+    assert "Wildberries" in (await local.ask("А теперь только WB")).content
+    assert "15.12.2025" in (await local.ask("За 14–20 декабря 2026 год к году")).content

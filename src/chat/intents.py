@@ -271,6 +271,14 @@ def understand(prompt, anchor=None):
         if not has("не обнов"):
             raise PeriodIssue("Открыть готовую версию или собрать новую?")
         actions.remove("refresh")
+    if (
+        not metrics
+        and has(r"\bканал\w*\b")
+        and has(r"\bвклад\w*\b")
+        and not article
+        and not has("прибыл|рентабельн|расход|производ|затрат")
+    ):
+        metrics = ("revenue",)
     contribution = bool(
         metrics == ("revenue",)
         and not channels

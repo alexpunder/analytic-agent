@@ -52,7 +52,9 @@ def focus_for(history):
 
     active = recalled.get()
     if active and active.report:
-        return (active.report,), active.forecast
+        return tuple(dict.fromkeys((active.report, *report_focus(history))))[
+            :2
+        ], active.forecast
     focus = report_focus(history)
     return focus, forecast_focus(history, focus[0]) if focus else None
 
@@ -156,6 +158,27 @@ def restore(messages):
         if item.get("owner_report_id") or item.get("cancelled"):
             break
     return None
+
+
+def observed_steps(answer, task):
+    """Также учитывать операции Qwen, факты которых действительно видит пользователь."""
+    if not getattr(answer, "execution", None) and answer.owner_report_id:
+        steps = tuple(
+            dict.fromkeys(
+                r["tool"]
+                for r in answer.evidence
+                if r.get("refs") and r.get("report") == answer.owner_report_id
+            )
+        )
+        if steps and len(steps) <= 8:
+            answer.execution = {"steps": list(steps), "completed": len(steps)}
+            if "compare_revenue" in steps and not task.metrics:
+                task = replace(
+                    task,
+                    metrics=("revenue",),
+                    actions=tuple(dict.fromkeys((*task.actions, "compare"))),
+                )
+    return task
 
 
 def checkpoint(

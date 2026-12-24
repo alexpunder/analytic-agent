@@ -1,6 +1,6 @@
 [project]
 name = "analytic-agent"
-version = "0.7.1"
+version = "0.8.0"
 description = "Сводка — настольный аналитический помощник для Windows"
 readme = "README.md"
 authors = [

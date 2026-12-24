@@ -39,17 +39,32 @@ def duration(text):
     return None
 
 
-def resolve(task: Intent, prior: DialogueState | None, text: str):
+def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=False):
     """Вернуть уточнённую задачу и перечень унаследованных параметров."""
     s = text.casefold().replace("ё", "е").strip()
     old = prior.task if prior else None
+    from src.tools.analysis import tasks
+
     slots = []
+    if (
+        prior
+        and prior.pending == "metric"
+        and task.channels
+        and not task.metrics
+        and not task.actions
+    ):
+        raise Missing(
+            replace(old, channels=task.channels),
+            "metric",
+            "Какой показатель посмотреть по выбранному каналу?",
+        )
     if (
         not prior
         and not task.metrics
         and not task.article
         and not task.actions
         and task.channels
+        and not tasks(task)
     ):
         raise Missing(
             task, "metric", "Какой показатель посмотреть по выбранному каналу?"
@@ -57,6 +72,8 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
     if (
         not prior
         and task.actions == ("compare",)
+        and not anchored
+        and not tasks(task)
         and not task.metrics
         and not task.article
         and not re.search("канал|магазин", s)
@@ -89,6 +106,19 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
         ), ("goal",)
     horizon = duration(s)
     group = re.search(r'(?:групп|категори)\w*\s+[«"]([^»"]{1,100})[»"]', text, re.I)
+    if "forecast" in task.actions and not task.article and not group:
+        # Название может быть без кавычек. Конец задаёт предлог канала или горизонта.
+        named = re.search(
+            r"\b(групп[аыуе]|категори[ияю]|товар[ау]?)\s+(?!на\b|по\b|для\b|с\b)([^,;!?]{1,100}?)(?=\s+(?:на|по|для|в)\s|[,.!?;]|$)",
+            text,
+            re.I,
+        )
+        if named and not re.search(r"этого товара|этот товар|по прогнозу товара", s):
+            term = named[2].strip(' «»"')
+            if named[1].casefold().startswith("товар"):
+                task = replace(task, article=term)
+            else:
+                task = replace(task, group=term)
     if group:
         task = replace(task, group=group[1])
     correction = bool(
@@ -103,7 +133,8 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
         and not re.search(r"сводк|отчет|отмен|обнови|новая задач", s)
     ):
         standalone = bool(
-            task.metrics and re.search("сколько|какая|покаж|вывед", s)
+            task.metrics
+            and re.search("сколько|как[иа]|покаж|вывед|сравни|сопоставь", s)
         ) or bool(set(task.actions) - {"product", "compare"} and not correction)
         if not standalone and (
             task.channels
@@ -229,6 +260,9 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
             slots.append("channels")
     if (
         "forecast" in task.actions
+        and not set(tasks(task)).intersection(
+            {"detect_anomaly", "check_stock", "review_forecast", "evaluate_forecast"}
+        )
         and ("plan" not in task.actions or horizon is not None)
         and not re.search(
             "метод|объясн|последн|качеств|факт|ошиб|почему|обосн|провер|исходн|wape|недел[еи] прогноз",
@@ -245,7 +279,7 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
         if (
             not task.article
             and not task.group
-            and re.search(r"\bтовар\w*", s)
+            and re.search(r"\b(?:товар|групп|категори)\w*", s)
             and not re.search(r"эт\w* товар|позици|строк", s)
         ):
             raise Missing(
