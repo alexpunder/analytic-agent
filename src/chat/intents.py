@@ -5,7 +5,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from src.tools.calendar import PeriodIssue, ResolvedPeriod, parse_period, resolved
+from src.tools.calendar import (
+    MONTHS,
+    PeriodIssue,
+    ResolvedPeriod,
+    parse_period,
+    resolved,
+)
 
 ALIASES = {
     "wb": r"\b(?:wb|вб|wildberries|вайлдберри[зс])\b",
@@ -60,6 +66,7 @@ class Intent:
     direction: Literal["up", "down"] | None = None
     plan_id: str | None = None
     revisit_scenario: bool = False
+    channel_contribution: bool = False
 
     @property
     def channel(self):
@@ -94,6 +101,38 @@ class Intent:
 
 
 current: ContextVar[Intent | None] = ContextVar("current_request", default=None)
+
+
+# Ответ на уточнение должен содержать только период. Новый вопрос, даже
+# с датой, не должен выполнять предыдущее поручение.
+_PERIOD_WORD = re.compile(
+    rf"(?:{'|'.join(MONTHS)})(?:ь|я|а|е|у|ом|ю|й)?|"
+    r"недел\w*|мес(?:яц\w*)?|полугод\w*|год\w*|г|"
+    r"перв\w*|втор\w*|трет\w*|четверт\w*|пят\w*|полн\w*|"
+    r"позапрошл\w*|прошл\w*|предыдущ\w*|минувш\w*|последн\w*|"
+    r"закрыт\w*|текущ\w*|эт(?:от|ого|ом|о|у)|вчера|начала|назад|"
+    r"на|за|в|во|с|со|по|до|и|период|пожалуйста|ю|ую|я|ой|ая|ей"
+)
+
+
+def period_question(messages, reply):
+    """Найти ожидающий даты запрос в том же диалоге, включая восстановленный."""
+    if not messages or messages[-1].get("role") != "assistant":
+        return None
+    question_id = messages[-1].get("period_question_id")
+    if not question_id or not all(
+        _PERIOD_WORD.fullmatch(word)
+        for word in re.findall(r"[^\W\d_]+", reply.casefold().replace("ё", "е"))
+    ):
+        return None
+    return next(
+        (
+            msg
+            for msg in reversed(messages)
+            if msg.get("id") == question_id and msg.get("role") == "user"
+        ),
+        None,
+    )
 
 
 def understand(prompt, anchor=None):
@@ -227,6 +266,16 @@ def understand(prompt, anchor=None):
         if not has("не обнов"):
             raise PeriodIssue("Открыть готовую версию или собрать новую?")
         actions.remove("refresh")
+    contribution = bool(
+        metrics == ("revenue",)
+        and not channels
+        and not article
+        and has(r"\bканал\w*\b")
+        and has(r"вклад|повлия|влияни")
+        and not set(actions).difference({"compare", "open", "report"})
+    )
+    if contribution and "compare" not in actions:
+        actions.append("compare")
     delivery = (
         "text"
         if has(
@@ -266,6 +315,7 @@ def understand(prompt, anchor=None):
         delivery=delivery,
         subject=subject,
         detail=detail,
+        channel_contribution=contribution and delivery != "pdf",
         relative=relative,
         direction="down"
         if has("снижен|упал|паден|снизил")

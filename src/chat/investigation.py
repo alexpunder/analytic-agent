@@ -21,6 +21,13 @@ async def investigate(runtime, history, status):
     if (
         not jobs
         and intent
+        and intent.channel_contribution
+        and "compare_revenue" in funcs
+    ):
+        jobs = ["compare_revenue"]
+    if (
+        not jobs
+        and intent
         and "plan" in intent.actions
         and "forecast" in intent.actions
         and not intent.period
@@ -66,6 +73,12 @@ async def investigate(runtime, history, status):
             if name == "analyze_products"
             else {}
         )
+        if name == "compare_revenue":
+            args = {"baseline": intent.baseline, "detail": "channels"}
+            if intent.period:
+                args.update(kind=intent.period.kind, start=intent.period.start)
+            if intent.reference:
+                args["reference_start"] = intent.reference.start
         call = ToolCallPart(name, args)
         from src.core.timing import duration
 

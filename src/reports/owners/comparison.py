@@ -78,6 +78,7 @@ def compare_revenue_facts(
     reference: OwnerReport | None = None,
     *,
     direction=None,
+    highlight=False,
 ) -> OwnerReportView:
     """Сравнить рабочие рублёвые показатели. Использовать пересечение проверенных источников."""
     current = report.context.periods.current
@@ -146,20 +147,27 @@ def compare_revenue_facts(
             + (f" Исключены {excluded}." if excluded else ""),
         )
     ]
-    ordered = sorted(
-        matched, key=lambda c: abs(difference(now[c][1], old[c][1]).value), reverse=True
-    )
+    changes = {c: difference(now[c][1], old[c][1]).value for c in matched}
+    ordered = sorted(matched, key=lambda c: abs(changes[c]), reverse=True)
     if direction:
-        ordered = [
-            c
-            for c in ordered
-            if directed(difference(now[c][1], old[c][1]).value, direction)
-        ]
+        ordered = [c for c in ordered if directed(changes[c], direction)]
         if not ordered:
             facts.append(fact("no-change", no_match("каналов", direction)))
             return OwnerReportView(
                 run=snapshot_ref(report), facts=tuple(facts), show_all=True
             )
+    if highlight:
+        largest = abs(changes[ordered[0]])
+        if largest:
+            leaders = ", ".join(
+                f"{CHANNELS[c]} ({'+' if changes[c] > 0 else ''}{number(changes[c])} ₽)"
+                for c in ordered
+                if abs(changes[c]) == largest
+            )
+            conclusion = f"Наибольший вклад в изменение выручки — {leaders}."
+        else:
+            conclusion = "Выручка сопоставимых каналов не изменилась."
+        facts.insert(0, fact("leaders", conclusion))
     for c in ordered:
         facts.append(
             fact(f"change-{c}", f"{CHANNELS[c]} · {_delta(now[c][1], old[c][1])}")

@@ -308,6 +308,9 @@ def register_working_owner_tools(
 
         Для текущей беседы параметры дат опусти. Для двух названных периодов укажи
         kind, start и reference_start. Неполные базы и отсутствующие данные не нули.
+        Вклад каналов ранжируется по модулю изменения в рублях. Без периода
+        и активного отчёта вернётся period_required, запроси даты у пользователя.
+        Может читать источники и сохранять недостающие версии в локальный архив.
 
         Args:
             detail: channels для вклада каналов, drivers для динамики канала, stores для сопоставимых магазинов с фильтром знака по вопросу или products для топа розницы и ИМ.
@@ -316,12 +319,14 @@ def register_working_owner_tools(
             report_id: Версия вместо начала периода. По умолчанию активная в чате.
             reference_id: Явная версия базы вместо reference_start.
             kind: Тип периода для обеих дат.
-            start: Начало основного периода по Москве.
+            start: Первый день периода по Москве включительно, YYYY-MM-DD. Для закрытой недели понедельник, конец — воскресенье включительно.
             reference_start: Начало сравниваемого периода.
             period: Относительный основной период вместо start.
 
         Returns:
-            Сопоставимый итог, исключения и изменения по каналам либо причина отказа.
+            Версия и полнота в run, факты со ссылками, сопоставимый итог, исключения
+            и изменения по каналам. При отсутствии общей базы или сбое — пояснение
+            в notice. Сравнение не устанавливает причину изменения.
         """
         if (
             (report_id and (start or period))
@@ -395,7 +400,15 @@ def register_working_owner_tools(
         try:
             current = await resolve(report_id, start, 0, period)
             if not current:
-                return OwnerReportView(notice="За какой период сравнить выручку?")
+                if not (report_id or start or period or focus):
+                    return OwnerReportView(
+                        notice="За какой период сравнить выручку? Например, за прошлую неделю или за июнь.",
+                        clarification_required=True,
+                        period_required=True,
+                    )
+                return OwnerReportView(
+                    notice="Не удалось открыть выбранную сводку для сравнения. Проверьте период и доступность источников."
+                )
             if reference_id or reference_start:
                 baseline = "selected"
             base = (
@@ -423,9 +436,19 @@ def register_working_owner_tools(
                 return deviation_facts(
                     current, baseline, detail, channel, direction=direction
                 )
-            return compare_revenue_facts(current, baseline, base, direction=direction)
+            return compare_revenue_facts(
+                current,
+                baseline,
+                base,
+                direction=direction,
+                highlight=bool(intent and intent.channel_contribution),
+            )
         except PeriodIssue as error:
             return OwnerReportView(notice=str(error), clarification_required=True)
+        except RaskError:
+            return OwnerReportView(
+                notice="РАСК недоступен. Сравнение не выполнено. Проверьте подключение и доступ к кабинетам в настройках."
+            )
         except (ValueError, sqlite3.Error, OSError):
             return OwnerReportView(
                 notice="Не удалось получить сопоставимые отчёты. Проверьте периоды и подключение."

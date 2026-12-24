@@ -12,7 +12,7 @@ from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
-from src.chat.intents import current, understand
+from src.chat.intents import current, period_question, understand
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
 from src.chat.selection import bind, capture, selection
@@ -47,6 +47,9 @@ class Chat:
             )
             await self.runtime.memory.save_conversation(self.dialog)
             return mail
+        previous = (
+            period_question(self.dialog.messages, prompt) if card is None else None
+        )
         history = list(self.dialog.history)
         first = len(history)
         self.dialog.messages.extend(
@@ -80,7 +83,14 @@ class Chat:
                     if focus
                     else None
                 )
-                intent = understand(prompt, active.period if active else None)
+                anchor = active.period if active else None
+                intent = understand(prompt, anchor)
+                if previous:
+                    if not intent.period:
+                        raise PeriodIssue(
+                            "Уточните неделю, месяц, полугодие или год для исходного вопроса."
+                        )
+                    intent = understand(f"{previous['content']} {prompt}", anchor)
                 if (
                     intent.period
                     and intent.period.kind != "week"
@@ -135,6 +145,8 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
+                if view and view.period_required:
+                    answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
                 parts = owner_parts(history[first:])
                 from src.chat.evidence import trace
@@ -174,7 +186,11 @@ class Chat:
                     await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
         except PeriodIssue as exc:
-            answer = Message(role="assistant", content=str(exc))
+            answer = Message(
+                role="assistant",
+                content=str(exc),
+                period_question_id=previous["id"] if previous else None,
+            )
         except asyncio.CancelledError:
             answer = Message(
                 role="assistant", failed=True, content="Выполнение отменено."

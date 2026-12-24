@@ -45,6 +45,7 @@ class OwnerReportView(Contract):
     plan_id: ID | None = None
     show_all: bool = False
     clarification_required: bool = False
+    period_required: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def report_view(run: ReportRunRef, report: OwnerReport | None) -> OwnerReportView:

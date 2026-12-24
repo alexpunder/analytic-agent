@@ -19,6 +19,7 @@ from src.tools import products
 from src.tools.calendar import PeriodIssue
 
 TITLES = {
+    "compare_revenue": "Вклад каналов в изменение выручки",
     "decompose_change": "Факторы изменения выручки",
     "detect_anomaly": "Отклонения от истории",
     "product_contributions": "Вклад товаров",
@@ -117,6 +118,7 @@ def tasks(intent):
         and (
             not compare_revenue
             or (has("по каналам") or len(intent.channels) > 1)
+            and not intent.channel_contribution
             and intent.reference is None
             and not has("вклад|почему|причин|сопоставимость")
             and not intent.direction
@@ -512,6 +514,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 if not ident or not (report := await store.get(ident)):
                     return OwnerReportView(
                         notice="Для анализа укажите период или откройте сводку.",
+                        period_required=not ident and not intent.period,
                         clarification_required=True,
                     )
                 cached = report

@@ -49,6 +49,7 @@ class Message(BaseModel):
     plots: list[Chart] = Field(default_factory=list)
     failed: bool = False
     pending: bool = False
+    period_question_id: str | None = None
     model_usage: dict[str, int] | None = None
 
     def saved(self):
