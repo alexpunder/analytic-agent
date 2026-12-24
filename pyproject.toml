@@ -1,17 +1,17 @@
 [project]
 name = "analytic-agent"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.5.0"
+description = "Сводка — настольный аналитический помощник для Windows"
 readme = "README.md"
 authors = [
     { name = "alexpunder", email = "alexpunder@yandex.ru" }
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "tzdata>=2025.2",
     "aiosqlite>=0.22.1",
     "httpx>=0.29.0",
     "httpx2>=2.18.1",
+    "openai>=3.66,<4",
     "openpyxl>=3.1.5,<4",
     "pydantic>=2.14.4",
     "pydantic-ai-slim[openai]>=2.77.0",
@@ -20,6 +20,7 @@ dependencies = [
     "pyside6-essentials>=6.8,<6.12",
     "python-dotenv>=1.2.4",
     "reportlab>=4.4,<5",
+    "tzdata>=2025.2",
 ]
 
 [project.gui-scripts]

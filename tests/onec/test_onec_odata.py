@@ -1,7 +1,5 @@
 """Автономные проверки защиты чтения OData 1С."""
 
-from datetime import date
-from decimal import Decimal
 from functools import partial
 from urllib.parse import quote
 
@@ -10,7 +8,6 @@ import pytest
 
 from src.integrations.onec.odata import (
     DATA_FIELDS,
-    MAX_DOCUMENTS,
     RECEIPTS,
     ODataIssue,
     ODataSettings,

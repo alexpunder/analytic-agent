@@ -3,10 +3,8 @@
 import re
 import ssl
 from datetime import date, datetime, timedelta
-from decimal import Decimal, localcontext
 from functools import partial
 from pathlib import Path
-from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
@@ -16,7 +14,6 @@ from pydantic import (
     Field,
     SecretStr,
     StrictBool,
-    ValidationError,
     field_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict

@@ -28,12 +28,13 @@ wheels = [
 
 [[package]]
 name = "analytic-agent"
-version = "0.1.0"
+version = "0.5.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
     { name = "httpx" },
     { name = "httpx2" },
+    { name = "openai" },
     { name = "openpyxl" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
@@ -60,6 +61,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "httpx2", specifier = ">=2.18.1" },
+    { name = "openai", specifier = ">=3.66,<4" },
     { name = "openpyxl", specifier = ">=3.1.5,<4" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.77.0" },
