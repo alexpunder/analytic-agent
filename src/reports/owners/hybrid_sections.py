@@ -41,7 +41,6 @@ from src.reports.owners.models import (
     SectionResult,
     SourceRef,
     SummaryPayload,
-    WeekPeriod,
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION, COST_VERSION
 

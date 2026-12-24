@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from src.integrations.marketplaces.rask_live import LiveRask, RaskError
-from src.reports.assortment import Catalog, Product, latest, save_version
+from src.reports.assortment import Catalog, Product, save_version
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.hybrid import HybridWeekService
 from src.reports.owners.hybrid_sections import WeeklyObservation

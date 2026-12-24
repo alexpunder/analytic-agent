@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QTimeEdit,
     QVBoxLayout,
-    QWidget,
 )
 
 from src.desktop.task import Task

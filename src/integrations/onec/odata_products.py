@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 from itertools import batched
 from uuid import UUID
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from src.integrations.onec.odata import (
     BARCODE_FIELDS,
@@ -27,7 +27,6 @@ from src.integrations.onec.odata import (
 from src.integrations.onec.odata_shipments import ShipmentProfile, read_shipment_headers
 from src.integrations.onec.odata_week import (
     DOCUMENT_BATCH,
-    GIFT_CERTIFICATE,
     MAX_BATCH_LINES,
     MAX_WEEK_LINES_PER_KIND,
     SERVICE,

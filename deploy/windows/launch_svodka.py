@@ -1,6 +1,5 @@
 """Локальный запуск установленной «Сводки» и команд выпуска."""
 
-import argparse
 import os
 import sys
 from pathlib import Path

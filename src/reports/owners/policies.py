@@ -1,7 +1,6 @@
 """Версионируемые политики с периодом действия; значения не исполняются как код."""
 
 from datetime import date
-from importlib.resources import files
 from typing import Literal
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
@@ -77,20 +76,3 @@ class ReportPolicy(Contract):
                     ):
                         raise ValueError("Пересекающиеся правила неоднозначны")
         return self
-
-
-def load_demo_policy() -> ReportPolicy:
-    """Прочитать встроенную demo-политику без сети; ставок/коэффициентов по умолчанию нет.
-
-    Returns:
-        Проверенная ReportPolicy с demo_only=True. Это техническая политика,
-        не утверждённые правила компании и не разрешение live-доступа.
-    """
-    policy = ReportPolicy.model_validate_json(
-        files("src.reports.owners")
-        .joinpath("assets/demo_policy.json")
-        .read_text(encoding="utf-8")
-    )
-    if not policy.demo_only:
-        raise ValueError("Встроенная политика обязана быть демонстрационной")
-    return policy

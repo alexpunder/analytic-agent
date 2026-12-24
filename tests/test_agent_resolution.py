@@ -406,3 +406,30 @@ async def test_quick_summary_without_llm(service, monkeypatch, index, tmp_path):
     assert same.run.id == result.owner_report_id
     assert (await tools["get_owner_report"](metric="revenue")).run.id == same.run.id
     read.assert_awaited_once()
+
+
+async def test_archive_rejects_demo_and_foreign_claims_and_recovers_failed_attempt(
+    service,
+):
+    import asyncio
+
+    ctx = service._context(week, *service._local_profiles()[-1], {"wb": "42"})
+    store = service.store
+    for changes in (
+        {"owner_id": "other"},
+        {"mode": "mock"},
+        {"bindings": (ctx.bindings[0].model_copy(update={"mode": "mock"}),)},
+    ):
+        with pytest.raises(ValueError):
+            await store.claim(ctx.model_copy(update=changes), parent=None)
+    claims = await asyncio.gather(*(store.claim(ctx, parent=None) for _ in range(2)))
+    assert sum(c.acquired for c in claims) == 1
+    assert claims[0].run.id == claims[1].run.id
+    first = claims[0].run
+    await store.fail(first, "interrupted")
+    assert await store.get(first.id) is None
+    retry = await store.claim(ctx, parent=None)
+    assert retry.acquired and retry.run.id == first.id and retry.run.attempt == 2
+    await store.fail(first, "late_failure")
+    assert (await store.status(first.id)).status == "running"
+    await store.fail(retry.run, "interrupted")

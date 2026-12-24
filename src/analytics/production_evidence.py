@@ -1,7 +1,6 @@
 """Складская прослеживаемость и консервативная проверка срока исполнения."""
 
 from collections import defaultdict
-from datetime import date
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID

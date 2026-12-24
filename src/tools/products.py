@@ -291,7 +291,7 @@ async def product_facts(
 def register_products(
     registry, store, *, active_report=None, active_forecast=None, resolve=None
 ):
-    """Зарегистрировать общий для MCP и чата инструмент чтения и сбора по запросу."""
+    """Зарегистрировать инструмент чата чтения и сбора по запросу."""
 
     async def analyze_products(
         action: Literal[

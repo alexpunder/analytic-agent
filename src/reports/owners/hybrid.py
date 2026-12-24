@@ -2,15 +2,12 @@
 
 import asyncio
 import hashlib
-import json
 import sqlite3
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-import httpx
 
 from src.core.config import PROJECT_ROOT, AppSettings
 from src.integrations.marketplaces.config import MarketplaceSettings
@@ -58,8 +55,6 @@ from src.reports.owners.calendar_data import (
 from src.reports.owners.constants import (
     COST_LIMITATIONS,
     COST_REVENUE_MISMATCH,
-    MAX_ROWS,
-    METRIC_SPECS,
     TIMEZONE,
     ChannelId,
 )
@@ -103,13 +98,7 @@ from src.storage.sqlite import SQLiteDatabase
 
 def hybrid_archive(path: Path, owner_id: str) -> OwnerReportStore:
     """Открыть архив владельца, сохраняя видимость его старых версий при смене режима."""
-    return OwnerReportStore(
-        path,
-        owner_id=owner_id,
-        wb_account="weekly",
-        onec_database="weekly",
-        mode="hybrid",
-    )
+    return OwnerReportStore(path, owner_id=owner_id)
 
 
 def working_report_service(

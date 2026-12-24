@@ -1,6 +1,6 @@
 """Подбор фактов для диалога о выбранном сохранённом снимке."""
 
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated
@@ -15,7 +15,6 @@ from src.reports.demand_forecast import (
     METHOD_LABELS,
 )
 from src.reports.formatting import exact_label
-from src.reports.onec_odata import ODataWeekReport, ODataWeekReports
 from src.reports.owners.constants import (
     METRIC_SPECS,
     SECTION_TITLES,
@@ -29,7 +28,6 @@ from src.reports.owners.models import (
     OwnerReport,
     ReportRunRef,
     SummaryPayload,
-    WeekPeriod,
 )
 from src.reports.owners.presentation import CHANNELS, change_label, missing_reason
 from src.reports.owners.rask_source import rask_source_label
@@ -275,100 +273,6 @@ def snapshot_facts(
     )
 
 
-def _retail_facts(
-    report: ODataWeekReport,
-    section: SectionId | None,
-    metric: str,
-    dimension: str,
-) -> OwnerReportView:
-    facts = []
-    if report.audit.candidate and not dimension and section in (None, SectionId.RETAIL):
-        retail = report.audit.candidate
-        drivers, previous = report.drivers, report.previous
-        for key, title, value, unit, change in (
-            (
-                "revenue",
-                "Нетто-выручка",
-                retail.net_revenue,
-                "₽",
-                previous.net_revenue if previous else None,
-            ),
-            (
-                "sale_checks",
-                "Чеки продажи",
-                retail.sale_documents_with_included_lines,
-                "чеки",
-                previous.sale_checks if previous else None,
-            ),
-            (
-                "returns",
-                "Возвраты после исключений",
-                retail.returns_after_exclusions,
-                "₽",
-                None,
-            ),
-            (
-                "units",
-                "Нетто-количество товаров",
-                retail.net_stock_quantity,
-                "шт.",
-                None,
-            ),
-            (
-                "average_check",
-                "Средний чек",
-                drivers.average_check if drivers else None,
-                "₽",
-                previous.average_check if previous else None,
-            ),
-            (
-                "items_per_check",
-                "Товаров и услуг в чеке",
-                drivers.items_per_check if drivers else None,
-                "шт./чек",
-                None,
-            ),
-        ):
-            if metric not in f"{key} {title}".casefold() or value is None:
-                continue
-            text = f"{title} — {exact_label(value)} {unit}"
-            sources = (report.report_id,)
-            if change and previous:
-                text += (
-                    f". К неделе с {previous.week_start:%d.%m.%Y} — "
-                    f"{exact_label(change.absolute)} {unit}"
-                )
-                if change.percent is not None:
-                    text += f" ({exact_label(change.percent)} %)"
-                sources += (previous.report_id,)
-            facts.append(
-                ReportFactView(
-                    id=key, section="Розница 1С", text=text, source_refs=sources
-                )
-            )
-    return OwnerReportView(
-        run=ReportRunRef(
-            id=report.report_id,
-            revision=1,
-            status="ready",
-            data_status="partial",
-            mode="live",
-            period=WeekPeriod(
-                start=report.audit.week_start,
-                end=report.audit.week_end_exclusive - timedelta(days=1),
-            ),
-        ),
-        facts=tuple(facts),
-        notice=(
-            "В чате доступны только итоги розницы. Детализация по точкам есть на странице отчёта."
-            if dimension and not facts
-            else NO_MATCH
-            if not facts
-            else None
-        ),
-    )
-
-
 def discussion_tools(
     runtime: AgentRuntime, report_id: str, forecast_id: str | None = None
 ) -> ToolRegistry:
@@ -388,12 +292,10 @@ def discussion_tools(
 
         Args:
             section: Раздел снимка, например retail, marketplaces или summary.
-                Для блока рабочей розницы используй retail либо не указывай раздел.
             metric: Ключ показателя или часть русской подписи, например
                 revenue, average_check, «выручка» или «средний чек».
             dimension: Часть видимого названия канала, товара или магазина.
                 Для вопросов об общем показателе и периоде оставь поле пустым.
-                Для рабочей розницы доступны только общие показатели без разреза.
             product_channel: Код канала для сохранённого товарного отчёта, например wb или retail. В dimension укажи артикул.
             product_horizon: 1, 4, 8, 13 или 26 недель для сохранённого прогноза. Без артикула прогноз по каналу.
             forecast_week: Понедельник конкретной недели закреплённого прогноза.
@@ -498,9 +400,6 @@ def discussion_tools(
         ):
             dimension_key = ""
         filters = (section, metric_key, dimension_key)
-        retail = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
-        if week := await retail.get(report_id):
-            return _retail_facts(week, *filters)
         store = hybrid_archive(
             runtime.settings.resolve_path(runtime.settings.owner_reports_db_path),
             runtime.memory.owner_id,

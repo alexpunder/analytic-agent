@@ -4,11 +4,8 @@ import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
 
-import httpx
-
 from src.integrations.marketplaces.rask_api import (
     MARKET_IDS,
-    RaskClient,
 )
 from src.integrations.marketplaces.rask_data import RASK_VERSION, RaskError, RaskValues
 from src.integrations.marketplaces.rask_live import LiveRask

@@ -7,11 +7,7 @@ SCHEMA_VERSION = 1
 LAYOUT_VERSION = "owners-layout-v1"
 ANALYSIS_POLICY_VERSION = "owners-facts-v1"
 METHODOLOGY_VERSION = "owners-demo-methodology-v1"
-SCENARIO_VERSION = "analytics-scenarios-v1"
 PROVIDER_ADAPTER_VERSION = "owners-adapters-v1"
-DEMO_REVENUE_SEMANTICS = "demo-net-revenue-after-seller-discount-v1"
-DEMO_CURRENCY = "RUB"
-DEMO_COST_BASIS = "synthetic-channel-cost-v1"
 RATIO_PLACES = 2
 CALCULATION_PRECISION = 64
 TIMEZONE = "Europe/Moscow"
@@ -234,12 +230,6 @@ METRIC_SPECS = MappingProxyType(
         ),
     }
 )
-
-
-class ScenarioId(StrEnum):
-    OWNERS_WEEKLY = "owners_weekly"
-    WB_WEEKLY = "wb_weekly"
-    RETAIL_STORES = "retail_stores"
 
 
 class DemoScenario(StrEnum):

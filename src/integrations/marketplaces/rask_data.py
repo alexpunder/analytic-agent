@@ -1,7 +1,7 @@
 """Недельные данные Раска, общие для книги и HTTP-ответов."""
 
 from datetime import date, timedelta
-from decimal import Decimal, localcontext
+from decimal import localcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, model_validator

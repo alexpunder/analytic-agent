@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QScrollArea,
-    QWidget,
 )
 
 from src.agent.runtime import create_runtime
@@ -380,7 +379,6 @@ class Window(QMainWindow):
 
 
 def main():
-    os.environ["LLM_PROVIDER"] = "yandex"
     profile = Profile()
     profile.activate()
     app = QApplication(sys.argv[:1])

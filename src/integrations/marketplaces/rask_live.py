@@ -29,7 +29,7 @@ from src.integrations.marketplaces.rask_api import (
     _timestamp,
     _Weekly,
 )
-from src.integrations.marketplaces.rask_data import RaskError, RaskValues, sum_values
+from src.integrations.marketplaces.rask_data import RaskError, sum_values
 
 ART = PREFIX + "/reports/artikul"
 OPIU = PREFIX + "/reports/opiu"

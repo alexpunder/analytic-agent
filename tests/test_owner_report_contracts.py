@@ -1,36 +1,27 @@
 """Проверки границ blueprint: точность, совместимость и ссылки без API/LLM."""
 
 import json
-from datetime import UTC, date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
+from report_fixture import create_empty_report, load_demo_policy
 
-from src.reports.owners.blueprint import build_periods, create_empty_report
+from src.reports.owners.blueprint import build_periods
 from src.reports.owners.constants import SECTION_ORDER, ChannelId, Unit
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
     ChannelRow,
-    InsightSelection,
-    MetricRef,
     MetricSeries,
     OwnerReport,
     OwnerReportRequest,
     ProviderResult,
-    ReportFact,
     ReportMetric,
     SourceRef,
     SummaryPayload,
-    WeekPeriod,
 )
-from src.reports.owners.policies import EffectiveRule, ReportPolicy, load_demo_policy
-from src.reports.owners.scenarios import (
-    INVOCATION_ADAPTER,
-    SCENARIOS,
-    ScenarioDefinition,
-    available_scenarios,
-)
+from src.reports.owners.policies import EffectiveRule, ReportPolicy
 
 
 @pytest.fixture
@@ -379,61 +370,3 @@ def test_policies_dated_and_no_silent_business_constants():
         ReportPolicy.model_validate(policy.model_dump() | {"rules": [rule, overlap]})
     with pytest.raises(ValidationError):
         EffectiveRule.model_validate(rule.model_dump() | {"effective_to": "2026-10-01"})
-
-
-@pytest.mark.parametrize("scenario", ["owners_weekly", "wb_weekly", "retail_stores"])
-def test_catalogue_typed_invocations(scenario):
-    invocation = INVOCATION_ADAPTER.validate_python(
-        {
-            "scenario_id": scenario,
-            "origin": "task_card",
-            "parameters": {"week_start": "2026-11-30"},
-        }
-    )
-    assert (
-        INVOCATION_ADAPTER.validate_json(INVOCATION_ADAPTER.dump_json(invocation))
-        == invocation
-    )
-    with pytest.raises(ValidationError):
-        INVOCATION_ADAPTER.validate_python(
-            {
-                "scenario_id": scenario,
-                "origin": "task_card",
-                "parameters": {"week_start": "2026-11-30", "owner_id": "hijack"},
-            }
-        )
-
-
-def test_catalogue_does_not_grant_tools_or_accept_arbitrary_parameters():
-    assert available_scenarios(frozenset()) == ()
-    available = available_scenarios(frozenset({"get_wb_summary"}))
-    assert [s.id for s in available] == ["wb_weekly"]
-    assert len({s.id for s in SCENARIOS}) == 3
-    with pytest.raises(ValidationError):
-        ScenarioDefinition.model_validate(
-            SCENARIOS[0].model_dump() | {"request_kind": "wb_summary"}
-        )
-    for params in (
-        {},
-        {"week_start": "2026-11-30", "demo_scenario": "zero_base"},
-        {"week_start": "2026-11-30", "limit": 100},
-    ):
-        with pytest.raises(ValidationError):
-            INVOCATION_ADAPTER.validate_python(
-                {"scenario_id": "wb_weekly", "origin": "chat", "parameters": params}
-            )
-
-
-def test_schema_describes_seven_discriminated_payloads():
-    schema = OwnerReport.model_json_schema()
-    variants = schema["$defs"]["SectionResult"]["properties"]["payload"][
-        "discriminator"
-    ]["mapping"]
-    assert set(variants) == set(SECTION_ORDER)
-    value_schema = schema["$defs"]["ReportMetric"]["properties"]["value"]
-    assert '"integer"' in json.dumps(value_schema) and '"number"' not in json.dumps(
-        value_schema
-    )
-    assert set(INVOCATION_ADAPTER.json_schema()["discriminator"]["mapping"]) == {
-        s.id for s in SCENARIOS
-    }

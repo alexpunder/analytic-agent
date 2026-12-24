@@ -1,7 +1,7 @@
 """REST-клиент Раска и локальный транспорт для отчётного контура."""
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -15,9 +15,7 @@ from src.integrations.marketplaces.rask_data import (
     RaskValues,
     RaskWeek,
     SellerId,
-    sum_values,
 )
-from src.integrations.marketplaces.rask_xlsm import RaskInput
 
 BASE_URL = "https://portal.rask.pro"
 PREFIX = "/api/b2b/v1"

@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from pydantic_ai.exceptions import ModelHTTPError

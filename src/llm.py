@@ -1,16 +1,10 @@
 """Настройки чата и проверенная публикация ответов по результатам инструментов."""
 
-import asyncio
 import re
-import sys
-from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from typing import Literal
-from urllib.parse import urlsplit
 
-import httpx2
-from pydantic import Field, HttpUrl, SecretStr
+from pydantic import Field
 from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import (
     AgentRunError,
@@ -25,14 +19,13 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.usage import UsageLimits
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.agent.factory import build_agent
 from src.agent.grounding import OWNER_TOOLS, tool_pairs_complete, with_grounded_response
 from src.agent.runtime import create_runtime
-from src.agent.yandex import BASE_URL, YandexSettings, request_settings, yandex_provider
+from src.agent.yandex import YandexSettings, request_settings, yandex_provider
 from src.core.config import PROJECT_ROOT
 from src.memory.context import recent_turns
 from src.reports.demand_forecast import PLAN_TOOL_NAME as PRODUCTION_PLAN_TOOL
@@ -47,7 +40,6 @@ from src.reports.demand_forecast import (
 )
 from src.reports.owners.discussion import (
     DISCUSSION_INSTRUCTIONS,
-    DISCUSSION_TOOL,
     FORECAST_DISCUSSION_INSTRUCTIONS,
     discussion_tools,
 )

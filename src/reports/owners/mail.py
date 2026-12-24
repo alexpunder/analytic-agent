@@ -1,13 +1,10 @@
 """Формирование письма для отправки отчёта."""
 
-import asyncio
-import smtplib
 from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime
 from urllib.parse import urlencode, urlsplit
-from uuid import NAMESPACE_URL, uuid5
 
 from src.reports.owners.constants import SectionId
 from src.reports.owners.html import (
@@ -16,10 +13,9 @@ from src.reports.owners.html import (
     period_label,
     render_report_html,
 )
-from src.reports.owners.models import OwnerReport, ReportRunRef, WeekPeriod
+from src.reports.owners.models import OwnerReport
 from src.reports.owners.pdf import report_pdf_filename
 from src.reports.owners.presentation import DATA_STATES, REPORT_QUERY_KEY
-from src.reports.owners.store import MailOutcome, MailStatus, OwnerReportStore
 
 SENDER = "reports@analytic-agent.test"
 RECIPIENT = "owner@analytic-agent.test"
