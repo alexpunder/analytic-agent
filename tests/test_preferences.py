@@ -109,3 +109,15 @@ async def test_marketplace_scope_has_no_seller_ids():
         and "Ozon — нет доступа" in message
         and "987" not in message
     )
+
+
+def test_bad_workbook_never_replaces_input(tmp_path):
+    from src.preferences.documents import install_document
+
+    cfg = Profile(tmp_path)
+    (tmp_path / "inputs").mkdir()
+    path = tmp_path / "inputs" / "Табель.xlsx"
+    path.write_bytes(b"previous")
+    with pytest.raises(ValueError):
+        install_document(cfg, "AGENT_OWNER_TIMESHEET_PATH", b"bad")
+    assert path.read_bytes() == b"previous"
