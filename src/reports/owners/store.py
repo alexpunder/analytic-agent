@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -16,18 +16,8 @@ import aiosqlite
 from pydantic import AwareDatetime
 
 from src.reports.owners.archive_view import active_report_view
-from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import OwnerReport, ReportContext, ReportRunRef
-from src.reports.owners.scenarios import OwnerReportInvocation
 
-INVOCATIONS = """
-CREATE TABLE IF NOT EXISTS owners_report_invocations (
-    run_id TEXT NOT NULL REFERENCES owners_report_runs(id),
-    invocation TEXT NOT NULL,
-    requested_at TEXT NOT NULL,
-    PRIMARY KEY (run_id, invocation)
-)
-"""
 MAIL_DELIVERIES = """
 CREATE TABLE IF NOT EXISTS owners_report_mail (
     run_id TEXT PRIMARY KEY REFERENCES owners_report_runs(id),
@@ -38,16 +28,6 @@ CREATE TABLE IF NOT EXISTS owners_report_mail (
 """
 MailStatus = Literal["sending", "sent", "retry", "rejected", "uncertain"]
 MailOutcome = Literal["sent", "retry", "rejected", "uncertain"]
-DELAY_MAIL = """
-CREATE TABLE IF NOT EXISTS owners_report_delay_mail (
-    scope TEXT NOT NULL,
-    week_start TEXT NOT NULL,
-    message BLOB NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'retry', 'rejected', 'uncertain')),
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (scope, week_start)
-)
-"""
 SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS owners_report_runs (
@@ -64,7 +44,6 @@ CREATE TABLE IF NOT EXISTS owners_report_runs (
     inputs_at TEXT,
     finished_at TEXT,
     error TEXT,
-    inputs TEXT,
     report TEXT,
     data_status TEXT NOT NULL DEFAULT 'unavailable'
 );
@@ -144,19 +123,12 @@ def _run(row, context: ReportContext | None = None) -> OwnerReportRun:
 
 
 class OwnerReportStore:
-    """Хранилище в границах владельца, двух источников и режима."""
+    """Рабочие снимки одного владельца. Старый ключ хранилища сохраняется."""
 
-    def __init__(
-        self,
-        path: Path,
-        *,
-        owner_id: str,
-        wb_account: str,
-        onec_database: str,
-        mode: str,
-    ):
+    def __init__(self, path: Path, *, owner_id: str):
         self.path = path
-        self.scope = json.dumps((owner_id, wb_account, onec_database, mode))
+        self.owner_id = owner_id
+        self.scope = json.dumps((owner_id, "weekly", "weekly", "hybrid"))
 
     @asynccontextmanager
     async def _connect(self):
@@ -223,9 +195,14 @@ class OwnerReportStore:
         context: ReportContext,
         *,
         parent: OwnerReport | None,
-        invocation: OwnerReportInvocation | None = None,
     ) -> RunClaim:
         """Атомарно получить право на сборку или вернуть существующий запуск."""
+        if (
+            context.mode != "hybrid"
+            or context.owner_id != self.owner_id
+            or any(b.mode != "live" for b in context.bindings)
+        ):
+            raise ValueError("Нужен рабочий контекст владельца")
         recipe = context.model_dump_json()
         parent_id = parent.id if parent else None
         async with self._connect() as db:
@@ -246,8 +223,6 @@ class OwnerReportStore:
                 (self.scope, recipe, parent_id),
             )
             if row and row["status"] in ("ready", "running"):
-                if invocation is not None:
-                    await self._record_invocation(db, row["id"], invocation, started)
                 await db.commit()
                 return RunClaim(_run(row, context), False)
             if await _one(
@@ -279,20 +254,9 @@ class OwnerReportStore:
                         deadline,
                     ),
                 )
-            if invocation is not None:
-                await self._record_invocation(db, run_id, invocation, started)
             run = _run(await self._row(db, run_id), context)
             await db.commit()
             return RunClaim(run, True)
-
-    async def _record_invocation(self, db, run_id, invocation, now):
-        # Отдельная таблица позволяет открывать базы, созданные ещё в OR-004.
-        await db.execute(INVOCATIONS)
-        await db.execute(
-            """INSERT INTO owners_report_invocations VALUES (?, ?, ?)
-               ON CONFLICT(run_id, invocation) DO NOTHING""",
-            (run_id, invocation.model_dump_json(), now),
-        )
 
     async def _row(self, db, run_id):
         return await _one(
@@ -363,84 +327,47 @@ class OwnerReportStore:
             )
             await db.commit()
 
-    async def claim_delay_mail(
-        self, week_start: date, message: bytes | None
-    ) -> tuple[MailStatus, bytes | None] | None:
-        """Получить право на первое письмо о задержке или повтор сохранённого."""
-        key = (self.scope, week_start.isoformat())
-        async with self._connect() as db:
-            await db.execute("BEGIN IMMEDIATE")
-            await db.execute(DELAY_MAIL)
-            row = await _one(
-                db,
-                "SELECT status, message FROM owners_report_delay_mail WHERE scope=? AND week_start=?",
-                key,
-            )
-            now = datetime.now(UTC).isoformat()
-            if row is not None:
-                if row["status"] != "retry":
-                    return row["status"], None
-                message = row["message"]
-                await db.execute(
-                    """UPDATE owners_report_delay_mail SET status='sending', updated_at=?
-                       WHERE scope=? AND week_start=?""",
-                    (now, *key),
-                )
-            elif message is None:
-                return None
-            else:
-                await db.execute(
-                    "INSERT INTO owners_report_delay_mail VALUES (?, ?, ?, 'sending', ?)",
-                    (*key, message, now),
-                )
-            await db.commit()
-        return "sending", message
-
-    async def finish_delay_mail(self, week_start: date, status: MailOutcome) -> None:
-        """Записать результат зарезервированной отправки о задержке недели."""
-        async with self._connect() as db:
-            await db.execute(
-                """UPDATE owners_report_delay_mail SET status=?, updated_at=?
-                   WHERE scope=? AND week_start=? AND status='sending'""",
-                (
-                    status,
-                    datetime.now(UTC).isoformat(),
-                    self.scope,
-                    week_start.isoformat(),
-                ),
-            )
-            await db.commit()
-
-    async def primary_run(self, context: ReportContext) -> OwnerReportRun | None:
-        """Найти первоначальную ревизию точного запроса без запуска сборки."""
+    async def latest_ready(self, context: ReportContext) -> OwnerReportRun | None:
+        """Найти последнюю готовую ревизию точного рецепта без ограничения списка."""
         async with self._read() as db:
             if db is None:
                 return None
             row = await _one(
                 db,
                 f"""SELECT {RUN_FIELDS} FROM owners_report_runs
-                    WHERE scope=? AND context=? AND parent_id IS NULL""",
+                WHERE scope=? AND context=? AND status='ready'
+                ORDER BY revision DESC, finished_at DESC LIMIT 1""",
                 (self.scope, context.model_dump_json()),
             )
         return _run(row, context) if row else None
 
-    async def latest_full_demo_run(self, week_start: date) -> OwnerReportRun | None:
-        """Найти последнюю готовую сборку full_demo с допустимой датой."""
+    async def remember_sellers(self, fingerprint: str, sellers: dict[str, str]) -> None:
+        """Запомнить последнюю подтверждённую привязку РАСК отдельно от снимков."""
+        async with self._connect() as db:
+            await db.execute("""CREATE TABLE IF NOT EXISTS owners_rask_scope(
+                scope TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, sellers TEXT NOT NULL)""")
+            await db.execute(
+                """INSERT OR REPLACE INTO owners_rask_scope
+                (scope,fingerprint,sellers) VALUES(?,?,?)""",
+                (self.scope, fingerprint, json.dumps(sellers)),
+            )
+            await db.commit()
+
+    async def known_sellers(self, fingerprint: str) -> dict[str, str] | None:
+        """До первого подтверждения ключа нельзя автоматически выбирать кабинет."""
         async with self._read() as db:
-            if db is None:
+            if db is None or not await _one(
+                db,
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='owners_rask_scope'",
+                (),
+            ):
                 return None
             row = await _one(
                 db,
-                f"""SELECT {RUN_FIELDS} FROM owners_report_runs
-                    WHERE scope=? AND status='ready' AND data_status!='unavailable'
-                      AND json_extract(context, '$.request.demo_scenario')='full_demo'
-                      AND json_extract(context, '$.periods.current.start')<=?
-                    ORDER BY json_extract(context, '$.periods.current.start') DESC,
-                             finished_at DESC, revision DESC, id DESC
-                    LIMIT 1""",
-                (self.scope, week_start.isoformat()),
+                "SELECT sellers FROM owners_rask_scope WHERE scope=? AND fingerprint=?",
+                (self.scope, fingerprint),
             )
-        return _run(row) if row else None
+        return json.loads(row["sellers"]) if row else None
 
     async def status(self, run_id: str) -> OwnerReportRun | None:
         """Прочитать состояние своего запуска; истёкший running виден как прерванный."""
@@ -456,26 +383,16 @@ class OwnerReportStore:
             async with db.execute(
                 f"""SELECT {RUN_FIELDS} FROM owners_report_runs
                     WHERE scope=? AND status='ready'
+                    AND json_extract(context, '$.mode')='hybrid'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM json_each(owners_report_runs.context,'$.bindings') b
+                        WHERE json_extract(b.value,'$.mode')='mock'
+                           OR json_extract(b.value,'$.provider') LIKE '%-api_mock'
+                    )
                     ORDER BY finished_at DESC, revision DESC, id DESC LIMIT 30""",
                 (self.scope,),
             ) as cursor:
                 return tuple(_run(row) for row in await cursor.fetchall())
-
-    async def get_inputs(self, run_id: str) -> DemoInputs | None:
-        """Прочитать зафиксированный bundle, включая stub и native mock-артефакты."""
-        async with self._read() as db:
-            if db is None:
-                return None
-            row = await _one(
-                db,
-                "SELECT inputs FROM owners_report_runs WHERE scope=? AND id=?",
-                (self.scope, run_id),
-            )
-        return (
-            DemoInputs.model_validate_json(row["inputs"])
-            if row and row["inputs"]
-            else None
-        )
 
     async def _write(self, db, run, assignments, values, conditions=""):
         # Номер попытки не даёт просроченному исполнителю записать данные за новую.
@@ -486,20 +403,6 @@ class OwnerReportStore:
             (*values, self.scope, run.id, run.attempt),
         )
         return cursor.rowcount == 1
-
-    async def save_inputs(self, run: OwnerReportRun, inputs: DemoInputs) -> None:
-        """Однократно записать полный bundle до начала сборки разделов."""
-        now = datetime.now(UTC).isoformat()
-        async with self._connect() as db:
-            if not await self._write(
-                db,
-                run,
-                "inputs=?, inputs_at=?",
-                (inputs.model_dump_json(), now),
-                "AND inputs IS NULL AND julianday(deadline)>julianday('now')",
-            ):
-                raise RuntimeError("Контрольная точка недоступна")
-            await db.commit()
 
     async def finish(
         self, run: OwnerReportRun, report: OwnerReport, *, products=None
@@ -523,7 +426,7 @@ class OwnerReportStore:
                 run,
                 "status='ready', report=?, data_status=?, finished_at=?",
                 (header, report.data_status, now),
-                """AND (inputs IS NOT NULL OR json_extract(context, '$.mode')='hybrid')
+                """AND json_extract(context, '$.mode')='hybrid'
                    AND julianday(deadline)>julianday('now')""",
             ):
                 raise RuntimeError("Запуск недоступен для завершения")

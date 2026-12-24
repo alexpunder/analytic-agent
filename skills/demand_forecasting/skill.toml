@@ -1,0 +1,4 @@
+name = "demand_forecasting"
+description = "Прогноз продаж в штуках и его обоснование"
+version = "1"
+required_tools = ["analyze_products"]

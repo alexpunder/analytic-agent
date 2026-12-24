@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.analytics.wb_weekly import MOSCOW
+from src.core.config import MOSCOW
 from src.reports.owners.base import ID, Contract, Date, Exact, Text, require_unique
 
 WEEK = timedelta(days=7)

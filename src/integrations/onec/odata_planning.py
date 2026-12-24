@@ -210,7 +210,7 @@ class PlanningProfile(Contract):
 async def forecast_from_onec(
     settings: ODataSettings, profile: PlanningProfile, method: Method, horizon: int
 ) -> DemandForecast:
-    """Использовать четыре последние закрытые недели текущего пилота спроса."""
+    """Использовать четыре последние закрытые недели продаж."""
     if (
         profile.publication_scope is not None
         and profile.publication_scope != odata_report_scope_key(settings)

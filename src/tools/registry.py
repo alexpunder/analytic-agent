@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import wraps
+from inspect import signature
 from typing import Any
 
 from pydantic_ai import Tool
@@ -57,8 +59,36 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools)
 
-    def agent_tools(self) -> list[Tool]:
+    def agent_tools(self, *, reuse_results: bool = False) -> list[Tool]:
+        stopped = []
         return [
-            Tool(item.function, takes_ctx=False, sequential=item.sequential)
+            Tool(
+                _once(item.function, stopped)
+                if reuse_results and item.creates_local_snapshot
+                else item.function,
+                takes_ctx=False,
+                sequential=item.sequential,
+            )
             for item in self.definitions
         ]
+
+
+def _once(function, stopped):
+    """Исключить повтор одной и той же последовательной операции в одном ходе агента."""
+    bound = signature(function)
+    results = {}
+
+    @wraps(function)
+    async def invoke(*args, **kwargs):
+        if stopped:
+            return stopped[0]
+        params = bound.bind(*args, **kwargs)
+        params.apply_defaults()
+        key = repr(params.arguments)
+        if key not in results:
+            results[key] = await function(*args, **kwargs)
+            if getattr(results[key], "clarification_required", False) is True:
+                stopped.append(results[key])
+        return results[key]
+
+    return invoke

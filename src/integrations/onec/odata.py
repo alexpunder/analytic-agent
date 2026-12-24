@@ -1,12 +1,10 @@
-"""Ограниченный OData-пилот чтения заголовков чеков реальной УНФ."""
+"""Чтение УНФ по OData с проверкой метода, ресурса и разрешённых полей."""
 
 import re
 import ssl
 from datetime import date, datetime, timedelta
-from decimal import Decimal, localcontext
 from functools import partial
 from pathlib import Path
-from typing import Literal
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
@@ -16,19 +14,14 @@ from pydantic import (
     Field,
     SecretStr,
     StrictBool,
-    ValidationError,
     field_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from src.analytics.wb_weekly import MOSCOW
-from src.core.config import PROJECT_ROOT
+from src.core.config import MOSCOW, PROJECT_ROOT
 from src.integrations.onec.client import OneCError, decode_json_object
 from src.reports.owners.base import Contract, Exact
 
-ODATA_TOOL = "get_onec_odata_receipt_probe"
-ODATA_WEEK_TOOL = "get_onec_odata_week_pilot"
-LIVE_ODATA_TOOLS = {ODATA_TOOL, ODATA_WEEK_TOOL}
 MAX_DOCUMENTS = 500
 MAX_BYTES = 512 * 1024
 RECEIPTS = ("Document_ЧекККМ", "Document_ЧекККМВозврат")
@@ -86,13 +79,6 @@ LINE_FIELDS = (
     "СтруктурнаяЕдиница_Key",
 )
 PRODUCT_LINE_FIELDS = (*LINE_FIELDS, "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type")
-BARCODE_RESOURCE = "Catalog_ШтрихкодыУпаковокТоваров"
-BARCODE_FIELDS = (
-    "ЗначениеШтрихкода",
-    "Номенклатура_Key",
-    "Характеристика_Key",
-    "DeletionMark",
-)
 PRODUCT_CATALOG_FIELDS = (
     "Ref_Key",
     "Артикул",
@@ -144,7 +130,7 @@ DEMAND_REGISTER_FIELDS = (
 
 
 class ODataSettings(BaseSettings):
-    """Выделенные параметры пилота и совместимость с локальным файлом доступа."""
+    """Параметры подключения и совместимость с локальным файлом доступа."""
 
     model_config = SettingsConfigDict(
         env_prefix="ONEC_ODATA_",
@@ -154,8 +140,6 @@ class ODataSettings(BaseSettings):
         populate_by_name=True,
     )
     enabled: bool = False
-    pilot_day: date | None = None
-    pilot_week_start: date | None = None
     archive_2025: bool = False
     report_from: date | None = None
     report_through: date | None = None
@@ -190,15 +174,14 @@ class ODataSettings(BaseSettings):
         )
 
     def permits_report(self, start: date, end: date) -> bool:
-        """Разрешить ограниченный период или прежнюю явно выбранную ISO-неделю."""
+        """Разрешить только завершённые даты в рабочем диапазоне."""
         if (
             not self.enabled
             or end >= datetime.now(MOSCOW).date()
             or not 0 <= (end - start).days < 366
         ):
             return False
-        legacy = start == self.pilot_week_start and end == start + timedelta(days=6)
-        return legacy or bool(
+        return bool(
             self.report_from
             and self.report_from <= start <= end
             and (self.report_through is None or end <= self.report_through)
@@ -248,28 +231,6 @@ class _Receipt(Contract):
     currency_key: UUID = Field(validation_alias="ВалютаДокумента_Key")
 
 
-class ReceiptRead(Contract):
-    status: Literal["complete", "partial", "unavailable"]
-    documents: int | None = None
-    document_amount_sum: Decimal | None = None
-    issue: str | None = None
-    http_status: int | None = None
-
-
-class ODataReceiptProbe(Contract):
-    """Агрегаты видимых учётной записи документов, без идентификаторов и строк."""
-
-    kind: Literal["onec_odata_receipt_probe"] = "onec_odata_receipt_probe"
-    mode: Literal["live"] = "live"
-    business_verified: Literal[False] = False
-    day: date
-    status: Literal["complete", "partial", "unavailable"]
-    sales: ReceiptRead
-    returns: ReceiptRead
-    currency: Literal["RUB"] | None = None
-    issue: str | None = None
-
-
 async def require_read_only(
     request: httpx.Request,
     *,
@@ -282,7 +243,7 @@ async def require_read_only(
     timesheet: bool = False,
     products: bool = False,
 ) -> None:
-    """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
+    """Запретить любые операции вне разрешённых ресурсов до отправки."""
     url = request.url
     prefix = f"{base.path.rstrip('/')}/"
     resource = url.path.removeprefix(prefix) if url.path.startswith(prefix) else ""
@@ -317,7 +278,6 @@ async def require_read_only(
         )
         projections[SHIPMENT_RESOURCE + "_Запасы"] = PRODUCT_LINE_FIELDS
         projections[ITEM_RESOURCE] = PRODUCT_CATALOG_FIELDS
-        projections[BARCODE_RESOURCE] = BARCODE_FIELDS
         projections[DEMAND_UNIT_RESOURCE] = DEMAND_UNIT_FIELDS
     fields = (
         ("Code",)
@@ -421,36 +381,6 @@ async def _read_json(
         raise ODataIssue("unexpected_format") from None
 
 
-async def _read_receipts(
-    client, base, entity, day
-) -> tuple[ReceiptRead, tuple[_Receipt, ...]]:
-    params = {
-        "$format": "json",
-        "$select": ",".join(DATA_FIELDS),
-        "$filter": receipt_day_filter(day),
-        "$top": MAX_DOCUMENTS + 1,
-    }
-    try:
-        data = await _read_json(client, base, entity, params)
-        raw = data.get("value")
-        if not isinstance(raw, list):
-            raise ODataIssue("unexpected_format")
-        next_page = any(
-            key.casefold().endswith("nextlink") and val for key, val in data.items()
-        )
-        if next_page or len(raw) > MAX_DOCUMENTS:
-            return ReceiptRead(status="partial", issue="document_limit"), ()
-        rows = tuple(_Receipt.model_validate(row) for row in raw)
-        validate_receipt_day(rows, day)
-    except ValidationError:
-        return ReceiptRead(status="unavailable", issue="invalid_rows"), ()
-    except ODataIssue as exc:
-        return ReceiptRead(
-            status="unavailable", issue=exc.code, http_status=exc.http_status
-        ), ()
-    return ReceiptRead(status="complete", documents=len(rows)), rows
-
-
 def document_state(archive: bool) -> str:
     """У текущих и архивных документов строго разные сочетания флагов."""
     return (
@@ -503,75 +433,3 @@ async def is_rub(client: httpx.AsyncClient, base: str, keys: set[UUID]) -> bool:
         {"$format": "json", "$select": "Code"},
     )
     return str(data.get("Code")) == "643"
-
-
-async def read_odata_receipt_probe(
-    settings: ODataSettings,
-    day: date,
-    *,
-    transport: httpx.AsyncBaseTransport | None = None,
-) -> ODataReceiptProbe:
-    """Прочитать только чеки и возвраты за утверждённую закрытую дату.
-
-    Запрашиваются только заголовки проведённых документов без пометки удаления.
-    Число и суммы относятся к доступным учётной записи документам. Суммы
-    возвращаются только для подтверждённого общего кода RUB. Сырые ответы
-    и учётные данные из процесса не выходят.
-    """
-    if (
-        not settings.enabled
-        or settings.pilot_day != day
-        or day >= datetime.now(MOSCOW).date()
-    ):
-        raise ODataIssue("day_not_enabled")
-    base = settings.endpoint()
-    async with open_odata_client(settings, base, transport) as client:
-        sales, sale_rows = await _read_receipts(client, base, RECEIPTS[0], day)
-        returns, return_rows = (
-            (sales, ())
-            if sales.http_status == 401
-            else await _read_receipts(client, base, RECEIPTS[1], day)
-        )
-        currency = None
-        issue = None
-        if sales.status == returns.status == "complete":
-            status = "complete"
-            keys = {row.currency_key for row in (*sale_rows, *return_rows)}
-            if keys:
-                try:
-                    if await is_rub(client, base, keys):
-                        currency = "RUB"
-                        with localcontext() as context:
-                            context.prec = 32
-                            sales, returns = (
-                                read.model_copy(
-                                    update={
-                                        "document_amount_sum": sum(
-                                            (row.document_amount for row in rows),
-                                            Decimal(0),
-                                        )
-                                    }
-                                )
-                                for read, rows in (
-                                    (sales, sale_rows),
-                                    (returns, return_rows),
-                                )
-                            )
-                except ODataIssue:
-                    pass
-            if keys and currency is None:
-                issue = "currency_not_confirmed"
-        else:
-            status = (
-                "unavailable"
-                if sales.status == returns.status == "unavailable"
-                else "partial"
-            )
-    return ODataReceiptProbe(
-        day=day,
-        status=status,
-        sales=sales,
-        returns=returns,
-        currency=currency,
-        issue=issue,
-    )

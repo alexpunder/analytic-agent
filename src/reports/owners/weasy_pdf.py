@@ -12,7 +12,7 @@ from reportlab.graphics.shapes import Drawing
 from reportlab.lib.enums import TA_RIGHT
 from reportlab.platypus import PageBreak, Spacer
 
-from src.reports.owners.html import period_label
+from src.reports.owners.labels import period_label
 from src.reports.owners.models import OwnerReport
 from src.reports.owners.pdf import (
     BLUE,
@@ -92,7 +92,7 @@ def _chart(block: Drawing) -> str:
 
 
 def render_print_html(report: OwnerReport) -> str:
-    """Собрать семь разделов HTML из тех же блоков, что и у ReportLab."""
+    """Собрать семь разделов HTML из печатных блоков отчёта."""
     parts = ['<section class="report-section">']
     for block in _report_story(report):
         if isinstance(block, PageBreak):

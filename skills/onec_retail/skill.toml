@@ -1,4 +1,0 @@
-name = "onec_retail"
-description = "Технические ограничения и данные demo-розницы 1С"
-version = "2"
-required_tools = ["get_onec_status", "get_onec_retail_summary", "get_onec_retail_details", "get_onec_metric_definition", "get_onec_channel_summary"]

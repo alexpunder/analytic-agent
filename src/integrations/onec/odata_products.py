@@ -7,11 +7,9 @@ from decimal import Decimal, localcontext
 from itertools import batched
 from uuid import UUID
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from src.integrations.onec.odata import (
-    BARCODE_FIELDS,
-    BARCODE_RESOURCE,
     DEMAND_UNIT_FIELDS,
     DEMAND_UNIT_RESOURCE,
     ITEM_RESOURCE,
@@ -27,7 +25,6 @@ from src.integrations.onec.odata import (
 from src.integrations.onec.odata_shipments import ShipmentProfile, read_shipment_headers
 from src.integrations.onec.odata_week import (
     DOCUMENT_BATCH,
-    GIFT_CERTIFICATE,
     MAX_BATCH_LINES,
     MAX_WEEK_LINES_PER_KIND,
     SERVICE,
@@ -376,29 +373,3 @@ async def read_weekly_products(
             ranked=ranked,
             ranking_complete=ranking_complete,
         )
-
-
-async def barcode_matches(settings, barcode):
-    """Только точный штрихкод. Список упаковок не подтверждает единицу товара."""
-    if (
-        not settings.enabled
-        or not barcode.isascii()
-        or not barcode.isdigit()
-        or not 8 <= len(barcode) <= 14
-    ):
-        raise ODataIssue("invalid_barcode")
-    base = settings.endpoint()
-    async with open_odata_client(settings, base, weekly=True, products=True) as client:
-        rows = await _counted_rows(
-            client,
-            base,
-            BARCODE_RESOURCE,
-            BARCODE_FIELDS,
-            f"DeletionMark eq false and ЗначениеШтрихкода eq '{barcode}'",
-            30,
-        )
-    return [
-        (str(UUID(r["Номенклатура_Key"])), UUID(r["Характеристика_Key"]))
-        for r in rows
-        if r.get("ЗначениеШтрихкода") == barcode and r.get("DeletionMark") is False
-    ]

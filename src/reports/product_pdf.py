@@ -4,7 +4,7 @@ from html import escape
 from string import Template
 
 from src.reports.assortment import abc
-from src.reports.owners.html import period_label
+from src.reports.owners.labels import period_label
 from src.reports.owners.pdf_exports import weasyprint_executable
 from src.reports.owners.presentation import CHANNELS
 from src.reports.owners.weasy_pdf import ASSETS, render_html_pdf

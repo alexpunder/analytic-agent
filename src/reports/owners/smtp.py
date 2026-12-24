@@ -8,9 +8,9 @@ from email import policy
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.parser import BytesHeaderParser
-from urllib.parse import urlsplit
+from typing import Literal
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.core.config import PROJECT_ROOT
@@ -48,50 +48,42 @@ class SmtpSettings(BaseSettings):
     )
 
     hostname: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9.-]*$")
+    security: Literal["ssl", "starttls"] = "ssl"
     port: int = Field(default=1127, ge=1, le=65535)
     login: SecretStr = Field(min_length=1)
     api_key: SecretStr = Field(min_length=1)
     sender: str = Field(validation_alias="SMTP_FROM")
-    report_base_url: HttpUrl = HttpUrl("http://127.0.0.1:8501/")
 
     @field_validator("sender")
     @classmethod
     def single_sender(cls, value: str) -> str:
         return smtp_address(value)
 
-    @field_validator("report_base_url")
-    @classmethod
-    def plain_report_url(cls, value: HttpUrl) -> HttpUrl:
-        url = urlsplit(str(value))
-        if url.query or url.fragment or url.username is not None:
-            raise ValueError(
-                "Адрес Streamlit должен быть без параметров и учётных данных."
-            )
-        if url.scheme != "https" and url.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
-            raise ValueError(
-                "Для адреса Streamlit вне локальной машины требуется HTTPS."
-            )
-        return value
-
 
 def _mail_error(code: int) -> MailOutcome:
     return "retry" if 400 <= code < 500 else "rejected"
+
+
+def connect_smtp(settings):
+    context = ssl.create_default_context()
+    if settings.security == "ssl":
+        return smtplib.SMTP_SSL(
+            settings.hostname, settings.port, timeout=15, context=context
+        )
+    client = smtplib.SMTP(settings.hostname, settings.port, timeout=15)
+    try:
+        client.starttls(context=context)
+        return client
+    except Exception:
+        client.close()
+        raise
 
 
 def _submit(settings: SmtpSettings, recipient: str, message: bytes) -> SmtpDelivery:
     client = None
     stage = "connect"
     try:
-        client = smtplib.SMTP_SSL(
-            settings.hostname,
-            settings.port,
-            timeout=15,
-            context=ssl.create_default_context(),
-        )
+        client = connect_smtp(settings)
         stage = "auth"
         client.login(
             settings.login.get_secret_value(), settings.api_key.get_secret_value()
@@ -125,6 +117,7 @@ async def deliver_working_report(
     recipient: str,
     *,
     retry_rejected: bool = False,
+    attachment: bytes | None = None,
 ) -> SmtpDelivery:
     """Доставить сохранённый рабочий отчёт с защитой от повторной отправки."""
     recipient = smtp_address(recipient)
@@ -160,8 +153,7 @@ async def deliver_working_report(
             report,
             sender=settings.sender,
             recipient=recipient,
-            base_url=str(settings.report_base_url),
-            pdf=await asyncio.to_thread(export_report_pdf, report),
+            pdf=attachment or await asyncio.to_thread(export_report_pdf, report),
         )
         claim = await store.claim_mail(
             report_id,

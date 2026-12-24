@@ -1,0 +1,4 @@
+name = "period_comparison"
+description = "Сравнение выручки за два периода"
+version = "1"
+required_tools = ["compare_revenue"]

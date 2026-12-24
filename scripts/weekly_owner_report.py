@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from src.core.config import AppSettings
 from src.reports.owners.hybrid import hybrid_archive, working_report_service
 from src.reports.owners.models import MonthlyOwnerReportRequest, OwnerReportRequest
-from src.reports.owners.pdf_exports import available_pdf_renderers, export_report_pdf
+from src.reports.owners.pdf_exports import export_report_pdf
 from src.reports.owners.smtp import SmtpSettings, deliver_working_report, smtp_address
 
 
@@ -48,9 +48,7 @@ async def _run(args, app):
         report = await store.get(args.id)
         if report is None:
             raise ValueError("Готовый отчёт для PDF недоступен.")
-        content = await asyncio.to_thread(
-            export_report_pdf, report, renderer=args.renderer
-        )
+        content = await asyncio.to_thread(export_report_pdf, report)
         with args.output.open("xb") as output:
             output.write(content)
         return {"id": report.id, "pdf": str(args.output)}
@@ -98,7 +96,6 @@ def main() -> int:
     )
     pdf.add_argument("id")
     pdf.add_argument("output", type=Path)
-    pdf.add_argument("--renderer", choices=available_pdf_renderers())
     refresh = commands.add_parser("refresh")
     refresh.add_argument("id")
     for command in (create, month, refresh):

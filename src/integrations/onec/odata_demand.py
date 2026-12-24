@@ -19,7 +19,7 @@ from src.analytics.demand_history import (
     DemandWeekIssue,
     build_demand_history,
 )
-from src.analytics.wb_weekly import MOSCOW
+from src.core.config import MOSCOW
 from src.integrations.onec.odata import (
     DEMAND_ITEM_FIELDS,
     DEMAND_LINE_FIELDS,

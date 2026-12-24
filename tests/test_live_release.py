@@ -12,7 +12,6 @@ from src.agent.runtime import create_runtime
 from src.core.config import AppSettings
 from src.integrations.marketplaces.rask_data import RaskValues
 from src.integrations.marketplaces.rask_live import LiveRask
-from src.mcp.server import create_server
 from src.reports.assortment import (
     Catalog,
     Product,
@@ -96,7 +95,6 @@ async def test_tool_grounding_and_offline_read(tmp_path, monkeypatch):
     ).notice
     monkeypatch.setenv("RASK_MODE", "live")
     assert "analyze_products" in working_chat_tools(create_runtime()).names
-    assert "analyze_products" in {t.name for t in await create_server().list_tools()}
 
 
 async def test_schedule_window_and_no_implicit_mail(monkeypatch):
@@ -122,22 +120,41 @@ async def test_schedule_window_and_no_implicit_mail(monkeypatch):
     deliver.assert_not_called()
 
 
-async def test_timeline_preserves_gaps_and_marked_forecast(monkeypatch):
-    from src.ui import charts
+async def test_scheduled_pdf_delivery_reuses_same_version_and_sends_only_once(
+    monkeypatch,
+):
+    from email import policy
+    from email.parser import BytesParser
 
-    shown = []
-    monkeypatch.setattr(
-        charts.st, "plotly_chart", lambda figure, **kwargs: shown.append(figure)
-    )
-    charts.render_timeline(
-        {
-            "Продажи": {date(2026, 12, 7): 4, date(2026, 12, 21): 0},
-            "Прогноз": {date(2026, 12, 28): 9},
-        },
-        key="series",
-        unit="шт.",
-        step=7,
-    )
-    actual, prediction = shown[0].data
-    assert actual.y == (4, None, 0) and not actual.connectgaps
-    assert prediction.line.dash == "dash" and prediction.y == (9,)
+    from scripts.desktop_cases import synthetic
+    from src.reports.owners import smtp
+
+    outbox = []
+
+    def submit(settings, recipient, message):
+        outbox.append(BytesParser(policy=policy.default).parsebytes(message))
+        return smtp.SmtpDelivery("sent", "data", 250)
+
+    with synthetic() as state:
+        settings = smtp.SmtpSettings(
+            _env_file=None,
+            hostname="smtp.example.test",
+            login="test",
+            api_key="test",
+            sender="reports@example.test",
+        )
+        monkeypatch.setattr(smtp, "SmtpSettings", lambda: settings)
+        monkeypatch.setattr(smtp, "_submit", submit)
+        monkeypatch.setattr(smtp, "export_report_pdf", lambda _: b"%PDF-checked")
+        slot = plan_weekly_report(
+            datetime(2026, 12, 7, 8, tzinfo=UTC), WeeklyReportSchedule()
+        )
+        first = await working_release(AppSettings(), slot, "owner@example.test")
+        second = await working_release(AppSettings(), slot, "owner@example.test")
+        assert (
+            first == second and first["delivery"] == "sent" and state.collections == 1
+        )
+        assert len(outbox) == 1 and outbox[0].get_body(("html",)) is None
+        (attachment,) = outbox[0].iter_attachments()
+        assert attachment.get_content_type() == "application/pdf"
+        assert attachment.get_payload(decode=True) == b"%PDF-checked"

@@ -41,7 +41,6 @@ from src.reports.owners.models import (
     SectionResult,
     SourceRef,
     SummaryPayload,
-    WeekPeriod,
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION, COST_VERSION
 
@@ -59,7 +58,6 @@ REVENUE_SCOPE = (
     ChannelId.OZON,
     ChannelId.YANDEX,
 )
-ONEC_SHIPMENT_CHANNELS = (ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE)
 NO_COMMERCIAL_PROFILE = (
     "Для каждого канала нужны сверенные правила отбора документов УНФ. "
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."

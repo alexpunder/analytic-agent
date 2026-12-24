@@ -1,0 +1,4 @@
+name = "product_analysis"
+description = "Отбор товаров, динамика и товарный PDF"
+version = "1"
+required_tools = ["analyze_products"]

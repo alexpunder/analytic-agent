@@ -1,0 +1,4 @@
+name = "owner_reporting"
+description = "Управленческий отчёт и уточнение показателей"
+version = "1"
+required_tools = ["create_owner_report", "get_owner_report"]

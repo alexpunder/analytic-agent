@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from typing import Literal, Self
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from src.reports.owners.base import Contract
 from src.reports.owners.constants import TIMEZONE
@@ -15,8 +15,9 @@ WEEK = timedelta(weeks=1)
 
 
 class WeeklyReportSchedule(Contract):
-    """Локальное московское время понедельника для каждой закрытой недели."""
+    """Московское время выбранного дня для каждой закрытой недели."""
 
+    weekday: int = Field(default=0, ge=0, le=6)
     start_time: time = time(10, 28)
     ready_by: time = time(12)
 
@@ -48,8 +49,9 @@ def plan_weekly_report(
         raise ValueError("Укажите момент проверки с часовым поясом")
     now = as_of.astimezone(MOSCOW)
     monday = now.date() - timedelta(days=now.weekday())
-    scheduled_at = datetime.combine(monday, schedule.start_time, MOSCOW)
-    deadline_at = datetime.combine(monday, schedule.ready_by, MOSCOW)
+    day = monday + timedelta(days=schedule.weekday)
+    scheduled_at = datetime.combine(day, schedule.start_time, MOSCOW)
+    deadline_at = datetime.combine(day, schedule.ready_by, MOSCOW)
     if now < scheduled_at:
         phase = "waiting"
     elif now < deadline_at:

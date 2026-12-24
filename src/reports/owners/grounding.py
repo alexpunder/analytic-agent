@@ -5,11 +5,10 @@ import re
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
 
-from src.analytics.wb_grounding import GroundedAnswer
+from src.agent.grounding import OWNER_TOOLS, GroundedAnswer
 from src.reports.owners.discussion import DISCUSSION_TOOL
 from src.reports.owners.models import InsightSelection, MonthPeriod
 from src.reports.owners.summary import OwnerReportView
-from src.tools.owners import OWNER_TOOLS
 
 POLICY = "owners-grounded-v1"
 _JSON_BLOCK = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL | re.I)
@@ -36,7 +35,8 @@ def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
         if isinstance(part, ToolReturnPart)
         and (
             part.tool_name in OWNER_TOOLS
-            or part.tool_name in {DISCUSSION_TOOL, "analyze_products"}
+            or part.tool_name
+            in {DISCUSSION_TOOL, "analyze_products", "compare_revenue", "plan_products"}
         )
     ]
 
@@ -84,7 +84,7 @@ def owner_answer(
         elif model_failed:
             text = "Модель остановилась до подтверждения запуска отчёта."
         else:
-            text = "Уточните неделю для отчёта или укажите ID готового отчёта."
+            text = "За какой период нужна сводка?"
         return GroundedAnswer(text, "unconfirmed", 0, POLICY), None
     run = view.run
     if run.status != "ready":
@@ -113,6 +113,9 @@ def owner_answer(
             if discussion
             else "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
         )
+    if view.show_all:
+        ids = tuple(facts)
+        limit = ""
     period = f"{run.period.start:%d.%m.%Y}–{run.period.end:%d.%m.%Y}"
     completeness = {
         "complete": "",
@@ -136,7 +139,9 @@ def owner_answer(
         text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:
         text += "\n\n" + "\n".join(f"- {_literal(facts[id_].text)}" for id_ in ids)
-    elif discussion:
+    if ids and view.notice:
+        text += "\n\n" + _literal(view.notice)
+    elif not ids and (discussion or view.notice):
         text += "\n\n" + _literal(
             view.notice or "В этом снимке не удалось подтвердить ответ на вопрос."
         )

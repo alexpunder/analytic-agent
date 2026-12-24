@@ -2,10 +2,12 @@
 
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MOSCOW = ZoneInfo("Europe/Moscow")
 RESOURCE_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = (
     Path(sys.executable).resolve().parent
@@ -26,7 +28,6 @@ class AppSettings(BaseSettings):
     skills_dir: Path = RESOURCE_ROOT / "skills"
     owner_id: str = Field(default="local", min_length=1, max_length=100)
     history_turns: int = Field(default=4, ge=1, le=50)
-    owner_reports_enabled: bool = False
     owner_reports_db_path: Path = PROJECT_ROOT / "data" / "owners.sqlite3"
     owner_timesheet_path: Path = Path("inputs/Табель.xlsx")
     owner_cost_book_path: Path = Path("inputs/Себестоимость.xlsx")

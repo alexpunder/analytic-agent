@@ -100,6 +100,6 @@ def request_settings(context: RunContext[None]) -> ModelSettings:
             if isinstance(content, str)
             else OwnerReportView.model_validate(content)
         )
-        if view.run and view.run.status == "ready":
+        if view.clarification_required or (view.run and view.run.status == "ready"):
             body |= {"response_format": FACT_SELECTION_FORMAT, "tool_choice": "none"}
     return {"temperature": 0, "extra_body": body}

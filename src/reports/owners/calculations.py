@@ -1,4 +1,4 @@
-"""Точная арифметика demo-сборщиков. Не выполняет загрузку, запись или вызов модели."""
+"""Точная арифметика отчёта с контролем источников и доступности значений."""
 
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, localcontext

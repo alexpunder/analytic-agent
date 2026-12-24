@@ -4,7 +4,6 @@ import os
 from collections.abc import Iterable
 from decimal import Decimal
 from functools import lru_cache
-from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -19,7 +18,6 @@ from reportlab.platypus import (
     Flowable,
     PageBreak,
     Paragraph,
-    SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
@@ -28,7 +26,7 @@ from reportlab.platypus import (
 from src.reports.formatting import exact_label, unit_label
 from src.reports.owners.calculations import rounded
 from src.reports.owners.constants import ChannelId, SectionId
-from src.reports.owners.html import period_label
+from src.reports.owners.labels import period_label
 from src.reports.owners.models import MetricSeries, MonthPeriod, OwnerReport
 from src.reports.owners.presentation import (
     CHANNELS,
@@ -37,7 +35,6 @@ from src.reports.owners.presentation import (
 )
 
 FONT, BOLD = "OwnerReport", "OwnerReport-Bold"
-PAPER = colors.HexColor("#F8F7F1")
 INK = colors.HexColor("#20262B")
 MUTED = colors.HexColor("#575F62")
 BLUE = colors.HexColor("#29536A")
@@ -1172,38 +1169,6 @@ def report_pdf_filename(report: OwnerReport) -> str:
     return f"owner-report-{period.start}-{period.end}-v{report.revision}.pdf"
 
 
-def render_report_pdf(report: OwnerReport) -> bytes:
-    """А4 с таблицами, графиками и источниками. Значения берутся из архива."""
-    output = BytesIO()
-    current = report.context.periods.current
-    report_title = _report_title(report)
-    period = period_label(current)
-    doc = SimpleDocTemplate(
-        output,
-        pagesize=A4,
-        leftMargin=32,
-        rightMargin=32,
-        topMargin=46,
-        bottomMargin=36,
-        title=report_title,
-        subject=period,
-    )
-
-    def frame(canvas, doc):
-        canvas.saveState()
-        canvas.setFillColor(PAPER)
-        canvas.rect(0, 0, *A4, stroke=0, fill=1)
-        canvas.setFillColor(MUTED)
-        canvas.setFont(FONT, 8)
-        canvas.drawString(38, A4[1] - 29, f"УПРАВЛЕНЧЕСКИЙ ОТЧЁТ  /  {period}")
-        canvas.drawString(38, 21, f"Снимок {report.id} · версия {report.revision}")
-        canvas.drawRightString(A4[0] - 38, 21, str(doc.page))
-        canvas.restoreState()
-
-    doc.build(_report_story(report), onFirstPage=frame, onLaterPages=frame)
-    return output.getvalue()
-
-
 def _report_title(report: OwnerReport) -> str:
     if isinstance(report.context.periods.current, MonthPeriod):
         return "Отчёт руководителя за " + report.context.periods.current.title.lower()
@@ -1211,7 +1176,7 @@ def _report_title(report: OwnerReport) -> str:
 
 
 def _report_story(report: OwnerReport) -> list[Flowable]:
-    """Один набор печатных блоков для обоих форматов PDF."""
+    """Печатные блоки для шаблона WeasyPrint."""
     _fonts()
     current = report.context.periods.current
     is_month = isinstance(current, MonthPeriod)

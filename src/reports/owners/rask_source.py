@@ -4,13 +4,8 @@ import hashlib
 from datetime import UTC, datetime
 from decimal import Decimal
 
-import httpx
-
 from src.integrations.marketplaces.rask_api import (
     MARKET_IDS,
-    MOCK_KEY,
-    RaskClient,
-    RaskMock,
 )
 from src.integrations.marketplaces.rask_data import RASK_VERSION, RaskError, RaskValues
 from src.integrations.marketplaces.rask_live import LiveRask
@@ -82,55 +77,18 @@ def rask_bindings(
     return tuple(bindings)
 
 
-async def read_rask_sources(
-    context: ReportContext, inputs: tuple[RaskInput, ...], route: str
-):
-    """Собрать одинаковые метрики из книги или локального HTTP-ответа Раска."""
+async def read_rask_sources(context: ReportContext, inputs: tuple[RaskInput, ...]):
+    """Собрать одинаковые метрики из выбранных книг РАСК."""
     if not inputs:
         return [], []
     periods = context.periods.distinct_periods
-    requested = tuple(p.end for p in periods)
-    api_results = {}
-    if route == "api_mock":
-        async with httpx.AsyncClient(
-            transport=RaskMock(inputs).transport(), trust_env=False
-        ) as http:
-            client = RaskClient(http, MOCK_KEY)
-            sellers = {
-                (s.marketplaceId, s.foreignSellerId) for s in await client.sellers()
-            }
-            for item in inputs:
-                if item.book is None:
-                    continue
-                try:
-                    if (
-                        MARKET_IDS[item.marketplace],
-                        item.spec.seller_id,
-                    ) not in sellers:
-                        raise RaskError("Кабинет отсутствует в списке API Раска")
-                    api_results[item.marketplace] = await client.weekly(
-                        item.marketplace, item.spec.seller_id, requested
-                    )
-                except RaskError as exc:
-                    api_results[item.marketplace] = str(exc)
     sources, rows = [], []
     bindings = {binding.key: binding for binding in context.bindings}
     checked_at = datetime.now(UTC)
     for item in inputs:
         binding = bindings[f"rask-{item.marketplace}"]
-        response = (
-            api_results.get(item.marketplace)
-            if route == "api_mock"
-            else item.book.weeks
-            if item.book
-            else None
-        )
-        error = item.issue or (response if isinstance(response, str) else None)
-        weeks = (
-            {row.start: row.values for row in response}
-            if isinstance(response, tuple)
-            else {}
-        )
+        error = item.issue
+        weeks = {row.start: row.values for row in item.book.weeks} if item.book else {}
         for period in periods:
             book = item.book
             month = (
@@ -146,9 +104,7 @@ async def read_rask_sources(
                 )
             )
             ready = values is not None and book is not None
-            transport = (
-                "локальный mock REST" if route == "api_mock" else "прямое чтение файла"
-            )
+            transport = "прямое чтение файла"
             if ready:
                 if month is None:
                     line_ids = ", ".join(map(str, book.ranges[period.start]))
