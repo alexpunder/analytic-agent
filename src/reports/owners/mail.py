@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
 from src.reports.owners.constants import SectionId
@@ -72,13 +72,18 @@ def report_message(
         f"[Демо] {subject}" if demo else subject, report.id, sender, recipient
     )
     notice = DEMO_NOTICE if demo else "Сохранённый рабочий отчёт."
+    link = (
+        f"Открыть отчёт в приложении — {report_url}\n"
+        if demo
+        or urlsplit(report_url).hostname not in ("localhost", "127.0.0.1", "::1")
+        else ""
+    )
     msg.set_content(
         f"{notice}\n"
         f"{DATA_STATES[report.data_status]}.\n"
         f"Выручка выбранных каналов — {metric_value(revenue)}.\n"
         f"Версия {report.revision}.\n"
-        f"ID снимка {report.id}.\n"
-        f"Открыть отчёт и задать вопрос в приложении — {report_url}\n",
+        f"{link}",
         cte="quoted-printable",
     )
     if pdf is not None:

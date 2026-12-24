@@ -125,6 +125,7 @@ async def deliver_working_report(
     recipient: str,
     *,
     retry_rejected: bool = False,
+    attachment: bytes | None = None,
 ) -> SmtpDelivery:
     """Доставить сохранённый рабочий отчёт с защитой от повторной отправки."""
     recipient = smtp_address(recipient)
@@ -161,7 +162,7 @@ async def deliver_working_report(
             sender=settings.sender,
             recipient=recipient,
             base_url=str(settings.report_base_url),
-            pdf=await asyncio.to_thread(export_report_pdf, report),
+            pdf=attachment or await asyncio.to_thread(export_report_pdf, report),
         )
         claim = await store.claim_mail(
             report_id,

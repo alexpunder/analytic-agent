@@ -9,6 +9,7 @@ from src.agent.runtime import AgentRuntime
 from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
+from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
@@ -29,6 +30,12 @@ class Chat:
             raise ValueError("Уже выполняется запрос или сообщение пустое.")
         if not self.dialog.messages:
             self.dialog.title = prompt[:80]
+        if mail := mail_request(prompt, self.dialog):
+            self.dialog.messages.extend(
+                [Message(role="user", content=prompt).saved(), mail.saved()]
+            )
+            await self.runtime.memory.save_conversation(self.dialog)
+            return mail
         history = list(self.dialog.history)
         first = len(history)
         self.dialog.messages.extend(

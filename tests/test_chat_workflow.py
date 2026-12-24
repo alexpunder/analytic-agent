@@ -125,3 +125,52 @@ async def test_history_rename_delete_and_recovery():
         await delete_dialog(memory, dialog.id)
     await delete_dialog(memory, dialog.id, confirmed=True)
     assert await memory.load_conversation(dialog.id) is None
+
+
+@pytest.mark.anyio
+async def test_mail_confirmation_and_product_dedup(monkeypatch, tmp_path):
+    from email import policy
+    from email.parser import BytesParser
+    from unittest.mock import AsyncMock, Mock
+
+    from src.chat.mail import mail_request, send_document
+    from src.reports.owners.smtp import SmtpDelivery, SmtpSettings
+
+    dialog = new_dialog()
+    dialog.messages = [
+        Message(
+            role="assistant",
+            owner_report_id="one",
+            attachment=True,
+            product_action={"kind": "pdf", "catalog_id": "c", "level": "product"},
+        ).saved()
+    ]
+    requested = mail_request("Отправь документ на почту user@example.test", dialog)
+    assert requested.send_to == "user@example.test"
+    app = create_runtime().settings
+    submit = Mock(return_value=SmtpDelivery("sent"))
+    monkeypatch.setattr("src.chat.mail._submit", submit)
+    with pytest.raises(ValueError):
+        await send_document(app, requested, requested.send_to)
+    submit.assert_not_called()
+    file = tmp_path / "test.pdf"
+    file.write_bytes(b"%PDF-sample")
+    monkeypatch.setattr("src.chat.mail.document_path", AsyncMock(return_value=file))
+    settings = SmtpSettings(
+        _env_file=None,
+        hostname="smtp.example.test",
+        login="test",
+        api_key="fixture",
+        sender="reports@example.test",
+    )
+    for _ in range(2):
+        assert (
+            await send_document(
+                app, requested, requested.send_to, confirmed=True, settings=settings
+            )
+            == "sent"
+        )
+    submit.assert_called_once()
+    mail = BytesParser(policy=policy.default).parsebytes(submit.call_args.args[2])
+    assert not mail.get_body(("html",)) and len(list(mail.iter_attachments())) == 1
+    assert "127.0.0.1" not in mail.get_body().get_content()
