@@ -127,6 +127,7 @@ FIELDS[RASK] = {"RASK_API_KEY": "API-ключ РАСК"}
 async def check_rask(values, *, transport=None):
     from pydantic import SecretStr
 
+    from src.integrations.marketplaces.rask_api import RaskHttpError
     from src.integrations.marketplaces.rask_data import RaskError
     from src.integrations.marketplaces.rask_live import LiveRask
 
@@ -135,7 +136,15 @@ async def check_rask(values, *, transport=None):
             SecretStr(values.get("RASK_API_KEY", "")), transport=transport
         ) as api:
             sellers = await api.sellers()
+    except RaskHttpError as exc:
+        if exc.status_code in (401, 403):
+            return "РАСК отклонил ключ или доступ к кабинетам."
+        if exc.status_code == 429:
+            return "Достигнут лимит запросов РАСК."
+        return "Сервис РАСК временно недоступен."
     except RaskError as exc:
+        if "Соединение" in str(exc):
+            return "Не удаётся подключиться к РАСК. Проверьте сеть."
         if "не открывает" in str(exc):
             return "Для этого ключа нет поддерживаемых кабинетов."
         return "Не удалось получить кабинеты. Проверьте подключение и ключ с одним кабинетом на площадку."

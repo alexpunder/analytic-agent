@@ -45,6 +45,17 @@ def values_for(profile, section, inputs):
         for k, v in inputs.items()
         if k in allowed and (v or k not in MASKED)
     }
+    # При изменении адреса нельзя отправлять сохранённый пароль новому узлу.
+    for address, secret in (
+        ("ONEC_ODATA_WEB_URL", "ONEC_ODATA_PASSWORD"),
+        ("SMTP_HOSTNAME", "SMTP_API_KEY"),
+    ):
+        if (
+            address in updates
+            and updates[address] != old.get(address)
+            and secret not in updates
+        ):
+            updates[secret] = ""
     return DEFAULTS | old | updates
 
 

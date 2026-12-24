@@ -183,3 +183,17 @@ def test_setup_preserves_masked_fields(tmp_path, monkeypatch):
     save_section(Profile(tmp_path), RASK, {"RASK_API_KEY": ""})
     assert Profile(tmp_path).values()["RASK_API_KEY"] == "synthetic"
     assert Profile(tmp_path).values()["RASK_MODE"] == "live"
+
+
+def test_saved_password_cannot_follow_changed_address(tmp_path):
+    from src.preferences.checks import ONEC
+    from src.preferences.setup import values_for
+
+    profile = Profile(tmp_path)
+    profile.env.write_text("LINK_1C=https://old.local/\nPASSWORD_1C=demo\n")
+    new = values_for(
+        profile,
+        ONEC,
+        {"ONEC_ODATA_WEB_URL": "https://other.local/", "ONEC_ODATA_PASSWORD": ""},
+    )
+    assert new["ONEC_ODATA_PASSWORD"] == ""

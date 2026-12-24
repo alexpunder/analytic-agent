@@ -121,6 +121,10 @@ class Preferences(QDialog):
                 form.addRow(title, field)
             if section == AI:
                 box.addWidget(text(AI_WARNING, "hint"))
+            if section in (ONEC, SMTP):
+                box.addWidget(
+                    text("При смене адреса сервера введите пароль заново.", "hint")
+                )
             if section == ONEC:
                 box.addWidget(
                     text(
