@@ -142,3 +142,29 @@ def test_smtp_check_does_not_send(monkeypatch):
     server.login.assert_called_once()
     server.mail.assert_not_called()
     server.data.assert_not_called()
+
+
+def test_custom_schedule_without_credentials_in_command(tmp_path):
+    import xml.etree.ElementTree as ET
+    from datetime import datetime
+
+    from src.preferences.schedule import (
+        MOSCOW,
+        plan_weekly_report,
+        schedule_from,
+        task_xml,
+    )
+
+    values = {
+        "SVODKA_WEEKDAY": "2",
+        "SVODKA_TIME": "11:10",
+        "SMTP_RECIPIENT": "test@example.test",
+    }
+    xml = task_xml(tmp_path / "Мой & путь", values)
+    ET.fromstring(xml)
+    assert "Wednesday" in xml and "test@example" not in xml
+    slot = plan_weekly_report(
+        datetime(2026, 12, 23, 11, 11, tzinfo=MOSCOW), schedule_from(values)
+    )
+    assert slot.phase == "due" and str(slot.period.start) == "2026-12-14"
+    assert schedule_from({}).ready_by.isoformat() == "12:00:00"
