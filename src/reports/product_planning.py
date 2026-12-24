@@ -85,7 +85,9 @@ def merge_demand(entries, now):
     )
 
 
-async def create_product_plan(settings, store, report, catalog, selected, horizon):
+async def create_product_plan(
+    settings, store, report, catalog, selected, horizon, *, pinned=None
+):
     if not settings.production_planning_enabled or not settings.production_profile_path:
         raise ValueError("Профиль производства отключён")
     odata = ODataSettings()
@@ -102,11 +104,17 @@ async def create_product_plan(settings, store, report, catalog, selected, horizo
     entries = []
     for row in selected:
         link = await link_for(store, report, row)
-        pr = await get_projection(store, catalog, row, "product", horizon)
+        pr = (
+            pinned
+            if pinned is not None
+            else await get_projection(store, catalog, row, "product", horizon)
+        )
         if (
             not link
             or not pr
             or pr.catalog_id != catalog.id
+            or pr.report_id != report.id
+            or pr.horizon != horizon
             or row not in catalog.rows
             or row.channel in catalog.incomplete
         ):

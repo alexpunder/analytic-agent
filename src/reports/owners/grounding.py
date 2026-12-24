@@ -37,7 +37,7 @@ def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
         and (
             part.tool_name in OWNER_TOOLS
             or part.tool_name
-            in {DISCUSSION_TOOL, "analyze_products", "compare_revenue"}
+            in {DISCUSSION_TOOL, "analyze_products", "compare_revenue", "plan_products"}
         )
     ]
 

@@ -48,6 +48,7 @@ def build_agent(
                 "используй create_owner_report, даже если нужен один показатель. "
                 "Для прошлого периода period=last_closed, для текущего period=current. "
                 "Указывай calendar_kind (week, month, half_year, year). "
+                "Проект выпуска по прогнозу товара рассчитывает plan_products, если он доступен. "
                 "Для сравнения выручки или вклада каналов сразу вызывай compare_revenue. "
                 "Для продолжения без изменения периода используй get_owner_report без ID. "
                 "Вернуться к прошлой обсуждавшейся версии — selection=previous. "

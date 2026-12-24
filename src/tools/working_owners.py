@@ -300,3 +300,10 @@ def register_working_owner_tools(
         active_report=focus[0] if focus else None,
         active_forecast=active_forecast,
     )
+
+    if app.production_planning_enabled:
+        from src.tools.working_plan import register_working_plan
+
+        register_working_plan(
+            registry, app, archive, focus[0] if focus else None, active_forecast
+        )

@@ -1,6 +1,7 @@
 """Настройки чата и проверенная публикация ответов по результатам инструментов."""
 
 import asyncio
+import re
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import aclosing
@@ -187,7 +188,23 @@ async def stream_reply(
         if last_response
         else None
     )
-    if plan_available and (is_plan_request(prompt) or last_plan):
+    plan_followup = bool(
+        last_plan
+        and re.search(
+            r"сырь|материал|срок|ограничен|сверк|над[её]ж|риск|по плану|провер",
+            prompt,
+            re.I,
+        )
+    )
+    if plan_available and (
+        (not settings.uses_yandex and (is_plan_request(prompt) or last_plan))
+        or (
+            settings.uses_yandex
+            and (
+                plan_followup or (is_plan_request(prompt) and (last_plan or not focus))
+            )
+        )
+    ):
         result = await verified_plan_reply(runtime.tools, prompt, last_plan)
         policy = "production-plan-evidence-v1"
         metadata = {
@@ -448,6 +465,8 @@ async def stream_reply(
                     and owner_report_id in report_focus(new_messages)
                 ):
                     policy_metadata["owner_report_id"] = owner_report_id
+                    if (view := last_view(new_messages)) and view.plan_id:
+                        policy_metadata["production_plan_id"] = view.plan_id
             if forecast_scope:
                 policy_metadata["demand_forecast_grounding_policy"] = FORECAST_POLICY
             new_messages = with_grounded_response(

@@ -151,3 +151,67 @@ async def test_explanation_keeps_original_projection_version(tmp_path):
     assert "Недостаточно" in view.notice
     assert await archived_projection(store, "one", ref) == value
     assert await archived_projection(store, "other", ref) is None
+
+
+@pytest.mark.anyio
+async def test_planning_requires_confirmed_unique_products(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.reports.assortment import Product
+    from src.tools.registry import ToolRegistry
+    from src.tools.working_plan import PlanItem, register_working_plan
+
+    app = create_runtime().settings
+    row = Product(label="Чай", article="A", channel="wb", key="A", revenue=10)
+    catalog = SimpleNamespace(report_id="r", rows=[row], incomplete=[])
+    store = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(id="r")))
+    monkeypatch.setattr(
+        "src.tools.working_plan.latest", AsyncMock(return_value=catalog)
+    )
+    create = AsyncMock()
+    monkeypatch.setattr("src.tools.working_plan.create_product_plan", create)
+    reg = ToolRegistry()
+    register_working_plan(reg, app, store, "r", None)
+    tool = reg.definitions[0].function
+    item = PlanItem(channel="wb", query="A")
+    assert "прогноз" in (await tool()).notice
+    assert "повторяется" in (await tool(items=[item, item])).notice
+    assert "Уточните" in (await tool(items=[PlanItem(channel="wb", query="Ча")])).notice
+    catalog.incomplete = ["wb"]
+    assert "сверки" in (await tool(items=[item])).notice
+    create.assert_not_awaited()
+
+    from datetime import date
+
+    from src.reports.owners.models import ReportRunRef, WeekPeriod
+
+    run = ReportRunRef(
+        id="r",
+        revision=1,
+        status="ready",
+        data_status="partial",
+        mode="hybrid",
+        period=WeekPeriod(start="2025-12-01", end="2025-12-07"),
+    )
+    catalog.incomplete = []
+    monkeypatch.setattr("src.tools.working_plan.link_for", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "src.tools.working_plan.review_flags", lambda _: ("Проверить срок",)
+    )
+    monkeypatch.setattr("src.tools.working_plan.snapshot_ref", lambda _: run)
+    plan = SimpleNamespace(
+        id="plan",
+        rows=[
+            SimpleNamespace(
+                week=date(2025, 12, 8), key="a", role=role, quantity=3, issues=()
+            )
+            for role in ("manufacture", "purchase")
+        ],
+        items={"a": SimpleNamespace(label="Товар", unit="шт.")},
+    )
+    create.return_value = SimpleNamespace(plan=plan)
+    answer = await tool(items=[item])
+    assert len(answer.facts) == 2 and "Проверить срок" in answer.notice
+    assert "Выпуск" in answer.facts[0].text and "закупке" in answer.facts[1].text
+    create.assert_awaited_once()

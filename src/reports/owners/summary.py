@@ -42,6 +42,7 @@ class OwnerReportView(Contract):
     notice: Text | None = None
     product_action: ProductAction | None = None
     forecast_ref: ForecastRef | None = None
+    plan_id: ID | None = None
     show_all: bool = False
 
 
