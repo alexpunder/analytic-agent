@@ -7,7 +7,7 @@ from src.chat.visuals import comparison_chart, with_chart
 from src.reports.owners.calculations import Point, difference, ratio, rounded, total
 from src.reports.owners.constants import METRIC_SPECS
 from src.reports.owners.discussion import snapshot_ref
-from src.reports.owners.html import metric_value
+from src.reports.owners.labels import metric_value
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
     MonthPeriod,

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from src.core.config import PROJECT_ROOT
 from src.reports.owners.hybrid import hybrid_archive
-from src.reports.owners.pdf_exports import export_report_pdf, weasyprint_executable
+from src.reports.owners.pdf_exports import export_report_pdf
 from src.reports.product_pdf import product_pdf
 from src.tools.products import selected_products
 
@@ -28,7 +28,7 @@ async def document_path(app, message, *, directory: Path | None = None):
         raise ValueError("Исходный снимок недоступен.")
     period = report.context.periods.current
     title = "Товары" if action else "Сводка"
-    renderer = "weasyprint" if weasyprint_executable() else "reportlab"
+    renderer = "weasyprint"
     recipe = [
         PDF_VERSION,
         renderer,
@@ -49,7 +49,7 @@ async def document_path(app, message, *, directory: Path | None = None):
         triple = await selected_products(store, report.id, action)
         content = await asyncio.to_thread(product_pdf, *triple)
     else:
-        content = await asyncio.to_thread(export_report_pdf, report, renderer=renderer)
+        content = await asyncio.to_thread(export_report_pdf, report)
     if not content.startswith(b"%PDF-"):
         raise ValueError("Не удалось создать PDF.")
     folder.mkdir(exist_ok=True, parents=True)

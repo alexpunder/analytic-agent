@@ -1,7 +1,6 @@
 """Главное окно Windows. Только локальные действия до явного запроса."""
 
 import asyncio
-import os
 import sys
 
 from PySide6.QtCore import QByteArray, Qt, QTimer

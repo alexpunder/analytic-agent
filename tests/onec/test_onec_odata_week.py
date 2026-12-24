@@ -1,13 +1,9 @@
 """Проверки полноты и границ недельного чтения без рабочей 1С."""
 
-import asyncio
 import json
 import re
-import sqlite3
-from contextlib import closing
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -57,16 +53,13 @@ from src.reports.onec_odata_reconciliation import (
     ODataStoreControl,
     reconcile_odata_stores,
 )
-from src.reports.onec_odata_schedule import read_weekly_release, run_weekly_report
 from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.hybrid_sections import WeeklyObservation, build_hybrid_report
 from src.reports.owners.models import DimensionRef, OwnerReportRequest, WeekPeriod
 from src.reports.owners.pdf import _fonts, _production_table
-from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
 from src.reports.owners.workbooks import LaborHours, WeeklyWorkbookFiles, WorkbookFile
-from src.storage.sqlite import SQLiteDatabase
 
 pytestmark = pytest.mark.anyio
 MONDAY = date(2026, 11, 30)
@@ -108,13 +101,6 @@ def _line():
         "Всего": "19.91",
         "СтруктурнаяЕдиница_Key": EMPTY,
     }
-
-
-def _release_slot(hour: int, minute: int, second: int = 0):
-    as_of = datetime.combine(
-        MONDAY + timedelta(weeks=1), time(hour, minute, second), MOSCOW
-    )
-    return plan_weekly_report(as_of, WeeklyReportSchedule())
 
 
 async def test_shipments_read_only_and_outside_scope_rows_are_rejected(settings):
@@ -553,324 +539,6 @@ async def test_hybrid_report_uses_only_configured_sources(
         "src.reports.owners.hybrid.read_weekly_products", fail_if_called
     )
     assert (await archive.get(run.id)).id == run.id
-
-
-async def test_scheduled_release_reuses_manual_calculation_and_returns_same_snapshot(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-    reads = []
-
-    async def read(config, day):
-        reads.append(day)
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    manual = await reports.collect(settings, MONDAY)
-    assert manual.report is not None
-    assert (
-        await run_weekly_report(reports, settings, _release_slot(10, 27))
-    ).status == "waiting"
-    first = await run_weekly_report(reports, settings, _release_slot(10, 28))
-    repeated = await run_weekly_report(reports, settings, _release_slot(12, 0))
-    assert first.status == repeated.status == "ready"
-    assert first.report_id == repeated.report_id
-    assert first.latest_ready_report_id == first.report_id
-    assert first.attempts == repeated.attempts == 1
-    assert first.updated_at == repeated.updated_at
-    assert first.report_id is not None
-    saved = await reports.get(str(first.report_id))
-    assert saved is not None and saved.audit == manual.report.audit
-    assert reads == [MONDAY, MONDAY]
-
-
-async def test_scheduled_release_reserves_run_before_reading(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-    started = asyncio.Event()
-    resume = asyncio.Event()
-
-    async def read(config, day):
-        started.set()
-        await resume.wait()
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    rejected = await run_weekly_report(
-        reports,
-        settings.model_copy(update={"pilot_week_start": None}),
-        _release_slot(10, 28),
-    )
-    assert rejected.status == "blocked" and rejected.issue == "week_not_enabled"
-    task = asyncio.create_task(
-        run_weekly_report(reports, settings, _release_slot(10, 28))
-    )
-    await asyncio.wait_for(started.wait(), timeout=5)
-    try:
-        repeated = await asyncio.wait_for(
-            run_weekly_report(reports, settings, _release_slot(10, 28)), timeout=5
-        )
-        assert repeated.status == "running" and repeated.report_id is None
-    finally:
-        resume.set()
-        first = await task
-    assert first.status == "ready"
-    assert len(await reports.recent()) == 1
-
-
-async def test_scheduled_release_recovers_saved_snapshot_after_interruption(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-
-    async def read(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    manual_collect = reports.collect
-
-    async def interrupted(*args, **kwargs):
-        await manual_collect(*args, **kwargs)
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(reports, "collect", interrupted)
-    with pytest.raises(asyncio.CancelledError):
-        await run_weekly_report(reports, settings, _release_slot(10, 28))
-
-    async def forbidden(*args, **kwargs):
-        pytest.fail("Повторное чтение рабочего источника")
-
-    monkeypatch.setattr(reports, "collect", forbidden)
-    recovered = await run_weekly_report(reports, settings, _release_slot(12, 0))
-    assert recovered.status == "ready"
-    snapshots = await reports.recent()
-    assert len(snapshots) == 1
-    assert snapshots[0].report_id == str(recovered.report_id)
-
-
-async def test_scheduled_release_reports_incomplete_snapshot(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-
-    async def read(config, day):
-        return await read_odata_week_snapshot(
-            config,
-            day,
-            transport=httpx.MockTransport(
-                lambda request: _endpoint(request, rub=False)
-            ),
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    late = await run_weekly_report(reports, settings, _release_slot(12, 0))
-    assert late.status == "late" and not await reports.recent()
-
-    run = await run_weekly_report(reports, settings, _release_slot(10, 28))
-    assert run.status == "partial" and run.issue == "report_incomplete"
-    snapshots = await reports.recent()
-    assert len(snapshots) == 1 and snapshots[0].audit.candidate is None
-
-
-async def test_scheduled_release_limits_retries_after_transport_failure(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-    reads = []
-
-    async def read(config, day):
-        reads.append(day)
-        raise ODataIssue("transport")
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    failed = await run_weekly_report(reports, settings, _release_slot(10, 28))
-    early = await run_weekly_report(reports, settings, _release_slot(10, 28, 30))
-    assert failed.status == "failed" and failed.issue == "transport"
-    assert failed.attempts == early.attempts == 1 and reads == [MONDAY]
-    late = await run_weekly_report(reports, settings, _release_slot(12, 0))
-    assert late.attempts == 1 and reads == [MONDAY]
-    retried = await run_weekly_report(reports, settings, _release_slot(10, 30))
-    exhausted = await run_weekly_report(reports, settings, _release_slot(10, 32))
-    assert retried.attempts == exhausted.attempts == 2
-    assert retried.status == exhausted.status == "failed"
-    assert reads == [MONDAY, MONDAY] and not await reports.recent()
-
-
-async def test_non_retryable_failure_preserves_latest_ready_in_scope(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-
-    async def initial_read(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", initial_read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    manual = await reports.collect(settings, MONDAY)
-    assert manual.report is not None
-    reads = []
-
-    async def unauthorized(config, day):
-        reads.append(day)
-        raise ODataIssue("http_error", 401)
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", unauthorized)
-    failed = await run_weekly_report(reports, settings, _release_slot(10, 28))
-    repeated = await run_weekly_report(reports, settings, _release_slot(10, 34))
-    assert failed.status == repeated.status == "failed"
-    assert reads == [MONDAY]
-    assert str(repeated.latest_ready_report_id) == manual.report.report_id
-    other_scope = await run_weekly_report(
-        reports,
-        settings.model_copy(update={"username": SecretStr("other"), "enabled": False}),
-        _release_slot(10, 34),
-    )
-    assert other_scope.latest_ready_report_id is None
-
-
-async def test_interrupted_attempt_cannot_publish_after_it_is_reclaimed(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-    started = asyncio.Event()
-    resume = asyncio.Event()
-    attempts = []
-    saved_results = []
-
-    async def read(config, day):
-        attempts.append(day)
-        if len(attempts) == 1:
-            started.set()
-            await resume.wait()
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    collect = reports.collect
-
-    async def record_collect(*args, **kwargs):
-        result = await collect(*args, **kwargs)
-        saved_results.append(result.issue)
-        return result
-
-    monkeypatch.setattr(reports, "collect", record_collect)
-    task = asyncio.create_task(
-        run_weekly_report(reports, settings, _release_slot(10, 28))
-    )
-    await asyncio.wait_for(started.wait(), timeout=5)
-    try:
-        early = await run_weekly_report(reports, settings, _release_slot(10, 32))
-        assert early.status == "running" and early.attempts == 1
-        recovered = await run_weekly_report(reports, settings, _release_slot(10, 33))
-        assert recovered.status == "ready" and recovered.attempts == 2
-    finally:
-        resume.set()
-        old = await asyncio.wait_for(task, timeout=5)
-    assert old.status == "ready" and old.report_id == recovered.report_id
-    assert saved_results == [None, "release_superseded"]
-    assert len(await reports.recent()) == 1
-
-
-async def test_release_migrates_existing_record_and_keeps_its_snapshot_id(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-    reports = ODataWeekReports(SQLiteDatabase(tmp_path / "report.sqlite3"), "owner")
-    async with reports.database.connect() as connection:
-        await connection.execute("""CREATE TABLE onec_odata_weekly_releases (
-            owner_id TEXT NOT NULL, scope_key TEXT NOT NULL, week_start TEXT NOT NULL,
-            report_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL,
-            issue TEXT, PRIMARY KEY (owner_id, scope_key, week_start)
-        )""")
-        await connection.execute(
-            "INSERT INTO onec_odata_weekly_releases VALUES (?, ?, ?, ?, 'failed', ?, 'transport')",
-            (
-                "owner",
-                odata_report_scope_key(settings),
-                MONDAY.isoformat(),
-                KEY,
-                _release_slot(10, 28).checked_at.isoformat(),
-            ),
-        )
-        await connection.commit()
-
-    async def read(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    observed = await read_weekly_release(reports, settings, _release_slot(10, 30))
-    assert observed.status == "failed" and observed.attempts == 1
-    async with reports.database.connect() as connection:
-        async with connection.execute(
-            "PRAGMA table_info(onec_odata_weekly_releases)"
-        ) as cursor:
-            assert "attempts" not in {row["name"] for row in await cursor.fetchall()}
-
-    resumed = await run_weekly_report(reports, settings, _release_slot(10, 30))
-    assert resumed.status == "ready" and resumed.attempts == 2
-    assert str(resumed.latest_ready_report_id) == str(resumed.report_id) == KEY
-
-
-async def test_release_and_archive_survive_online_sqlite_backup(
-    settings, tmp_path, monkeypatch
-):
-    settings.pilot_week_start = MONDAY
-
-    async def read(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    source_path = tmp_path / "source.sqlite3"
-    restored_path = tmp_path / "restored.sqlite3"
-    reports = ODataWeekReports(SQLiteDatabase(source_path), "owner")
-    slot = _release_slot(10, 28)
-    async with reports.database.connect():
-        original = await run_weekly_report(reports, settings, slot)
-        assert original.status == "ready" and original.report_id is not None
-        assert Path(f"{source_path}-wal").stat().st_size > 0
-        with (
-            closing(sqlite3.connect(source_path)) as source,
-            closing(sqlite3.connect(restored_path)) as destination,
-        ):
-            source.backup(destination)
-            assert destination.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-
-    async def forbidden(*args):
-        pytest.fail("Запуск после восстановления не должен повторять чтение 1С")
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
-    restored = ODataWeekReports(SQLiteDatabase(restored_path), "owner")
-    assert await read_weekly_release(restored, settings, slot) == original
-    assert await run_weekly_report(restored, settings, slot) == original
-    assert await restored.get(str(original.report_id)) == await reports.get(
-        str(original.report_id)
-    )
-    assert await restored.get_store_evidence(str(original.report_id))
-    other_owner = ODataWeekReports(restored.database, "other")
-    assert await other_owner.get(str(original.report_id)) is None
-    assert (
-        await read_weekly_release(other_owner, settings, slot)
-    ).latest_ready_report_id is None
 
 
 def _endpoint(

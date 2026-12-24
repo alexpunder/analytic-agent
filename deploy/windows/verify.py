@@ -18,6 +18,7 @@ def verify():
     from src.desktop.window import STYLE, Window
     from src.preferences.profile import Profile
     from src.reports.owners.pdf_exports import weasyprint_executable
+    from src.reports.owners.weasy_pdf import render_html_pdf
     from src.tools.working_owners import working_chat_tools
 
     app = QApplication([])
@@ -77,6 +78,9 @@ def verify():
             "progress": win.activity.timer.isActive()
             and "Начало проверки" in win.activity.history.text(),
             "renderer": bool(renderer and renderer.is_file()),
+            "pdf": render_html_pdf(
+                '<meta charset="utf-8"><h1>Проверка отчёта</h1>', renderer
+            ).startswith(b"%PDF-"),
             "native": not any(
                 name in sys.modules
                 for name in ("streamlit", "plotly", "fastapi", "uvicorn")

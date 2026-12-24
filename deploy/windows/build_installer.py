@@ -50,7 +50,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--weasyprint-archive", type=Path)
+    parser.add_argument(
+        "--prepare-renderer",
+        action="store_true",
+        help="Подготовить WeasyPrint для запуска из виртуального окружения",
+    )
     args = parser.parse_args()
+    if args.prepare_renderer:
+        if sys.prefix == sys.base_prefix:
+            parser.error("Нужно виртуальное окружение проекта")
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            for source, target in include_renderer(Path(tmp), args.weasyprint_archive):
+                dst = Path(sys.prefix) / target
+                dst.parent.mkdir(exist_ok=True, parents=True)
+                with open(source, "rb") as original, dst.open("wb") as file:
+                    copyfileobj(original, file)
+        return
     output = args.output.resolve()
     work = ROOT / "data" / "windows-installer-build"
     work.mkdir(parents=True, exist_ok=True)

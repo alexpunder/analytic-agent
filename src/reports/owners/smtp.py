@@ -9,9 +9,8 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.parser import BytesHeaderParser
 from typing import Literal
-from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from src.core.config import PROJECT_ROOT
@@ -54,30 +53,11 @@ class SmtpSettings(BaseSettings):
     login: SecretStr = Field(min_length=1)
     api_key: SecretStr = Field(min_length=1)
     sender: str = Field(validation_alias="SMTP_FROM")
-    report_base_url: HttpUrl = HttpUrl("http://127.0.0.1:8501/")
 
     @field_validator("sender")
     @classmethod
     def single_sender(cls, value: str) -> str:
         return smtp_address(value)
-
-    @field_validator("report_base_url")
-    @classmethod
-    def plain_report_url(cls, value: HttpUrl) -> HttpUrl:
-        url = urlsplit(str(value))
-        if url.query or url.fragment or url.username is not None:
-            raise ValueError(
-                "Адрес Streamlit должен быть без параметров и учётных данных."
-            )
-        if url.scheme != "https" and url.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
-            raise ValueError(
-                "Для адреса Streamlit вне локальной машины требуется HTTPS."
-            )
-        return value
 
 
 def _mail_error(code: int) -> MailOutcome:
@@ -173,7 +153,6 @@ async def deliver_working_report(
             report,
             sender=settings.sender,
             recipient=recipient,
-            base_url=str(settings.report_base_url),
             pdf=attachment or await asyncio.to_thread(export_report_pdf, report),
         )
         claim = await store.claim_mail(

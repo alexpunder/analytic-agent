@@ -4,8 +4,6 @@ from src.reports.formatting import exact_label
 from src.reports.owners.constants import COST_LIMITATIONS, ChannelId
 from src.reports.owners.models import MetricChange, ReportMetric
 
-REPORT_QUERY_KEY = "owner_report"
-
 CHANNELS = {
     ChannelId.RETAIL: "Розница",
     ChannelId.ONLINE: "Интернет-магазин",

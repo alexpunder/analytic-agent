@@ -21,8 +21,8 @@ from src.reports.owners.constants import (
     ChannelId,
     SectionId,
 )
-from src.reports.owners.html import metric_value
 from src.reports.owners.hybrid import hybrid_archive
+from src.reports.owners.labels import metric_value
 from src.reports.owners.models import (
     MonthPeriod,
     OwnerReport,

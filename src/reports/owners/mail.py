@@ -4,32 +4,19 @@ from datetime import UTC, datetime
 from email import policy
 from email.message import EmailMessage
 from email.utils import format_datetime
-from urllib.parse import urlencode, urlsplit
 
 from src.reports.owners.constants import SectionId
-from src.reports.owners.html import (
-    DEMO_NOTICE,
-    metric_value,
-    period_label,
-    render_report_html,
-)
+from src.reports.owners.labels import metric_value, period_label
 from src.reports.owners.models import OwnerReport
 from src.reports.owners.pdf import report_pdf_filename
-from src.reports.owners.presentation import DATA_STATES, REPORT_QUERY_KEY
-
-SENDER = "reports@analytic-agent.test"
-RECIPIENT = "owner@analytic-agent.test"
-
-
-def _report_url(report_id: str, base_url: str = "http://127.0.0.1:8501/") -> str:
-    return f"{base_url}?{urlencode({REPORT_QUERY_KEY: report_id})}"
+from src.reports.owners.presentation import DATA_STATES
 
 
 def _header(
     subject: str,
     message_id: str,
-    sender: str = SENDER,
-    recipient: str = RECIPIENT,
+    sender: str,
+    recipient: str,
 ) -> EmailMessage:
     msg = EmailMessage(policy=policy.SMTP)
     msg["From"] = sender
@@ -43,14 +30,12 @@ def _header(
 def report_message(
     report: OwnerReport,
     *,
-    sender: str = SENDER,
-    recipient: str = RECIPIENT,
-    base_url: str = "http://127.0.0.1:8501/",
-    pdf: bytes | None = None,
+    sender: str,
+    recipient: str,
+    pdf: bytes,
 ) -> bytes:
-    """Сформировать самодостаточное письмо и ссылку на его снимок."""
+    """Создать текстовое письмо с вложенным отчётом."""
     period = report.context.periods.current
-    report_url = _report_url(report.id, base_url)
     revenue = next(
         (
             series.current
@@ -59,40 +44,23 @@ def report_message(
             for series in section.metric_series()
             if series.current.definition_id in {"revenue", "covered_revenue"}
             and series.current.dimension is None
+            and series.current.value is not None
         ),
         None,
     )
-    demo = report.context.mode == "mock"
-    subject = f"Отчёт руководителя за {period_label(period)}"
+    if not pdf.startswith(b"%PDF-"):
+        raise ValueError("Для отправки требуется PDF")
     msg = _header(
-        f"[Демо] {subject}" if demo else subject, report.id, sender, recipient
-    )
-    notice = DEMO_NOTICE if demo else "Сохранённый рабочий отчёт."
-    link = (
-        f"Открыть отчёт в приложении — {report_url}\n"
-        if demo
-        or urlsplit(report_url).hostname not in ("localhost", "127.0.0.1", "::1")
-        else ""
+        f"Отчёт руководителя за {period_label(period)}", report.id, sender, recipient
     )
     msg.set_content(
-        f"{notice}\n"
+        "Сохранённый рабочий отчёт.\n"
         f"{DATA_STATES[report.data_status]}.\n"
         f"Выручка выбранных каналов — {metric_value(revenue)}.\n"
-        f"Версия {report.revision}.\n"
-        f"{link}",
+        f"Версия {report.revision}.\n",
         cte="quoted-printable",
     )
-    if pdf is not None:
-        msg.add_attachment(
-            pdf,
-            maintype="application",
-            subtype="pdf",
-            filename=report_pdf_filename(report),
-        )
-    elif demo:
-        msg.add_alternative(
-            render_report_html(report, report_url),
-            subtype="html",
-            cte="quoted-printable",
-        )
+    msg.add_attachment(
+        pdf, maintype="application", subtype="pdf", filename=report_pdf_filename(report)
+    )
     return msg.as_bytes()

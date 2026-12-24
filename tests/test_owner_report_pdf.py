@@ -14,8 +14,6 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.pdf import GAIN, LOSS, _economy_tables, _fonts, _margin_rate
 from src.reports.owners.pdf_exports import (
-    available_pdf_renderers,
-    export_report_pdf,
     weasyprint_executable,
 )
 from src.reports.owners.weasy_pdf import render_print_html
@@ -112,14 +110,10 @@ async def test_print_html_from_archived_report():
     assert '<div class="cards">' in html and "300" in html
     assert "Маржа неделей раньше" in html and "Топ-5 товаров Розницы и ИМ" in html
     assert "Ламода" not in html
-    assert export_report_pdf(report).startswith(b"%PDF-")
 
 
 def test_installed_exports_use_only_bundled_weasyprint(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_WEASYPRINT_EXE", str(tmp_path / "external.exe"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "Svodka-cli.exe"))
-    assert available_pdf_renderers() == ("weasyprint",)
     assert weasyprint_executable() == tmp_path / "renderer" / "weasyprint.exe"
-    with pytest.raises(ValueError, match="недоступен"):
-        export_report_pdf(None, renderer="reportlab")

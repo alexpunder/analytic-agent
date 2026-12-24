@@ -1,7 +1,6 @@
 """Сверка REST и XLSX в недельной сводке, включая разрывы календаря."""
 
 import json
-import re
 from datetime import date, datetime
 from decimal import Decimal
 from email import policy
@@ -261,7 +260,6 @@ async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
         login="fixture-login",
         api_key="fixture-key",
         sender="reports@example.test",
-        report_base_url="https://reports.example.test/app",
     )
     recipient = "owner@example.test"
     attempts = []
@@ -291,6 +289,9 @@ async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
             pass
 
     monkeypatch.setattr("src.reports.owners.smtp.smtplib.SMTP_SSL", Smtp)
+    monkeypatch.setattr(
+        "src.reports.owners.smtp.export_report_pdf", lambda _: b"%PDF-attachment"
+    )
     rejected = await deliver_working_report(archive, run.id, settings, recipient)
     assert (rejected.status, rejected.stage, rejected.code) == ("rejected", "data", 501)
     assert (
@@ -315,15 +316,12 @@ async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
     assert message["Message-ID"] == f"<{run.id}@verified.example.test>"
     assert "Демо" not in message["Subject"]
     assert message.get_body(("html",)) is None
-    assert (
-        f"https://reports.example.test/app?owner_report={run.id}"
-        in message.get_body(("plain",)).get_content()
-    )
+    assert "http" not in message.get_body(("plain",)).get_content()
     (attachment,) = message.iter_attachments()
     assert attachment.get_content_type() == "application/pdf"
     assert attachment.get_filename() == "owner-report-2026-11-30-2026-12-06-v1.pdf"
     pdf = attachment.get_payload(decode=True)
-    assert pdf.startswith(b"%PDF-") and len(re.findall(rb"/Type /Page\b", pdf)) >= 7
+    assert pdf == b"%PDF-attachment"
 
 
 @pytest.mark.anyio

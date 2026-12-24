@@ -251,7 +251,7 @@ async def test_failure_is_not_a_ready_snapshot_and_retry_is_possible(
 async def test_all_sections_and_methodology_are_available_offline(service):
     from src.reports.owners.constants import SectionId
     from src.reports.owners.discussion import snapshot_facts
-    from src.reports.owners.pdf_exports import export_report_pdf
+    from src.reports.owners.weasy_pdf import render_print_html
 
     report = await snapshot(
         service, service._context(week, *service._local_profiles()[-1], {"wb": "42"})
@@ -262,7 +262,7 @@ async def test_all_sections_and_methodology_are_available_offline(service):
         assert answer.facts or answer.notice
     method = snapshot_facts(report, SectionId.METHODOLOGY, "average_check", "")
     assert any("число чеков" in f.text for f in method.facts)
-    assert export_report_pdf(report).startswith(b"%PDF")
+    assert render_print_html(report).count('class="report-section"') == 7
 
 
 async def test_channel_contributions_and_zero_base(service):
