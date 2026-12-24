@@ -16,6 +16,14 @@ class ReportFactView(Contract):
     source_refs: tuple[ID, ...] = Field(max_length=MAX_SOURCES)
 
 
+class ForecastRef(Contract):
+    """Ссылка на точную версию товарного прогноза внутри текущего отчёта."""
+
+    id: ID
+    catalog_id: ID
+    key: ID
+
+
 class ProductAction(Contract):
     """Параметры локального действия. Не содержат путей и не дают права на запись."""
 
@@ -33,6 +41,7 @@ class OwnerReportView(Contract):
     facts: tuple[ReportFactView, ...] = Field(default=(), max_length=15)
     notice: Text | None = None
     product_action: ProductAction | None = None
+    forecast_ref: ForecastRef | None = None
     show_all: bool = False
 
 

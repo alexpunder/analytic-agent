@@ -154,7 +154,7 @@ async def stream_reply(
         OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
-    from src.reports.owners.focus import last_view, report_focus
+    from src.reports.owners.focus import forecast_focus, last_view, report_focus
 
     runtime = create_runtime()
     focus = report_focus(history) if settings.uses_yandex else ()
@@ -163,7 +163,12 @@ async def stream_reply(
             runtime, tools=discussion_tools(runtime, report_id, forecast_id)
         )
     elif settings.uses_yandex:
-        runtime = replace(runtime, tools=working_chat_tools(runtime, focus))
+        runtime = replace(
+            runtime,
+            tools=working_chat_tools(
+                runtime, focus, forecast_focus(history, focus[0]) if focus else None
+            ),
+        )
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )

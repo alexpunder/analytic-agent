@@ -43,3 +43,12 @@ def last_view(history: list[ModelMessage]) -> OwnerReportView | None:
         except ValueError:
             return None
     return None
+
+
+def forecast_focus(history, report_id):
+    """Найти предыдущий успешный прогноз именно этой сводки."""
+    for message in reversed(history):
+        view = last_view([message])
+        if view and view.run and view.run.id == report_id and view.forecast_ref:
+            return view.forecast_ref
+    return None

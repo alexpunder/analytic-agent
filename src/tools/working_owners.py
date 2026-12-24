@@ -23,7 +23,7 @@ from src.tools.registry import ToolRegistry
 
 
 def working_chat_tools(
-    runtime: AgentRuntime, focus: tuple[str, ...] = ()
+    runtime: AgentRuntime, focus: tuple[str, ...] = (), active_forecast=None
 ) -> ToolRegistry:
     """Подключить рабочие снимки, оставив произвольные записи памяти локальными."""
     registry = ToolRegistry()
@@ -65,12 +65,15 @@ def working_chat_tools(
         }
 
     registry.register(get_capabilities)
-    register_working_owner_tools(registry, runtime, focus)
+    register_working_owner_tools(registry, runtime, focus, active_forecast)
     return registry
 
 
 def register_working_owner_tools(
-    registry: ToolRegistry, runtime: AgentRuntime, focus: tuple[str, ...] = ()
+    registry: ToolRegistry,
+    runtime: AgentRuntime,
+    focus: tuple[str, ...] = (),
+    active_forecast=None,
 ) -> None:
     """Использовать архив текущего владельца и тот же сборщик, что и на экране."""
     app = runtime.settings
@@ -291,4 +294,9 @@ def register_working_owner_tools(
     registry.register(get_owner_report)
     from src.tools.products import register_products
 
-    register_products(registry, archive, active_report=focus[0] if focus else None)
+    register_products(
+        registry,
+        archive,
+        active_report=focus[0] if focus else None,
+        active_forecast=active_forecast,
+    )

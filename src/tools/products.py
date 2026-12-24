@@ -43,6 +43,66 @@ def matching_products(catalog, query, channel, level):
     return rows
 
 
+def projection_facts(run, projection):
+    from src.reports.owners.summary import ForecastRef
+
+    if projection.report_id != run.id:
+        return OwnerReportView(notice="Прогноз относится к другой версии отчёта.")
+    history = projection.history
+    span = (
+        f"{min(history):%d.%m.%Y}–{max(history):%d.%m.%Y} (начала недель)"
+        if history
+        else "нет подтверждённых наблюдений"
+    )
+    total = (
+        number(sum(projection.predictions.values())) if projection.predictions else "—"
+    )
+    lines = [
+        f"{projection.label[:100]} · прогноз с {projection.cutoff:%d.%m.%Y} на {projection.horizon} нед. — {total} шт. История {len(history)} недель, {span}. {projection.description()}"
+    ]
+    lines.extend(
+        f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
+        for day, value in sorted(projection.predictions.items())[:12]
+    )
+    return OwnerReportView(
+        run=report_view(run, None).run,
+        forecast_ref=ForecastRef(
+            id=projection.id, catalog_id=projection.catalog_id, key=projection.key
+        ),
+        facts=tuple(
+            ReportFactView(
+                id=f"product-{i}",
+                section="Прогноз",
+                text=line[:500],
+                source_refs=(projection.catalog_id, projection.id),
+            )
+            for i, line in enumerate(lines, 1)
+        ),
+        notice=" ".join(projection.issues)[:500] or None,
+    )
+
+
+async def archived_projection(store, report_id, ref):
+    from src.analytics.sales_projection import Projection
+
+    result = await latest(
+        store,
+        report_id,
+        "forecast",
+        ref.catalog_id + "/" + ref.key,
+        Projection,
+        version=ref.id,
+    )
+    if result and (result.id, result.report_id, result.catalog_id, result.key) == (
+        ref.id,
+        report_id,
+        ref.catalog_id,
+        ref.key,
+    ):
+        return result
+    return None
+
+
 async def product_facts(
     store,
     report_id,
@@ -143,18 +203,7 @@ async def product_facts(
             return OwnerReportView(
                 notice="Нет сохранённого прогноза на указанный горизонт."
             )
-        total = (
-            number(sum(projection.predictions.values()))
-            if projection.predictions
-            else "—"
-        )
-        add(
-            f"{projection.label[:100]} · прогноз с {projection.cutoff:%d.%m.%Y} на {horizon} нед. — {total} шт. История {len(projection.history)} недель. {projection.description()} {('Частичный товарный отчёт.' if row.channel in catalog.incomplete else '')}"
-        )
-        for day, value in sorted(projection.predictions.items())[:12]:
-            add(
-                f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
-            )
+        return projection_facts(run, projection)
     elif action == "trend":
         row = rows[0]
         if not row.daily:
@@ -212,7 +261,7 @@ async def product_facts(
     )
 
 
-def register_products(registry, store, *, active_report=None):
+def register_products(registry, store, *, active_report=None, active_forecast=None):
     """Зарегистрировать общий для MCP и чата инструмент чтения и сбора по запросу."""
 
     async def analyze_products(
@@ -238,7 +287,7 @@ def register_products(registry, store, *, active_report=None):
     ) -> OwnerReportView:
         """Показать товары, продажи и прогноз к рабочей сводке. Без ID используется сводка этого диалога.
 
-        read читает до 10 товаров по выручке, forecast читает готовый прогноз без сети.
+        read читает до 10 товаров по выручке, forecast читает готовый прогноз без сети. Для объяснения последнего прогноза вызови forecast без фильтров.
         По просьбе собрать историю отдельного артикула РАСК используй history и точный query.
         Только по просьбе собрать данные используй collect (все страницы РАСК) или
         predict (до 104 недель 1С или РАСК). Они сохраняют локальные версии.
@@ -264,6 +313,23 @@ def register_products(registry, store, *, active_report=None):
         try:
             if not (report_id or active_report):
                 return OwnerReportView(notice="Уточните период для анализа товаров.")
+            if (
+                action == "forecast"
+                and active_forecast
+                and not query
+                and not channel
+                and active_report
+                and report_id in (None, active_report)
+            ):
+                projection = await archived_projection(
+                    store, active_report, active_forecast
+                )
+                run = await store.status(active_report)
+                if not projection or not run:
+                    return OwnerReportView(
+                        notice="Выбранная версия прогноза недоступна."
+                    )
+                return projection_facts(run, projection)
             return await product_facts(
                 store,
                 report_id or active_report,

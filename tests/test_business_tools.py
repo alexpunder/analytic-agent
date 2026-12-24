@@ -96,3 +96,58 @@ async def test_rank_and_ambiguous_article(tmp_path, monkeypatch):
     assert matching_products(catalog, action.query, action.channel, action.level) == [
         rows[1]
     ]
+
+
+@pytest.mark.anyio
+async def test_explanation_keeps_original_projection_version(tmp_path):
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    from src.analytics.sales_projection import Projection
+    from src.reports.assortment import save_version
+    from src.reports.owners.focus import forecast_focus
+    from src.reports.owners.hybrid import hybrid_archive
+    from src.reports.owners.models import ReportRunRef, WeekPeriod
+    from src.tools.products import archived_projection, projection_facts
+
+    store = hybrid_archive(tmp_path / "db", "x")
+    run = ReportRunRef(
+        id="one",
+        revision=1,
+        status="ready",
+        data_status="partial",
+        mode="hybrid",
+        period=WeekPeriod(start="2025-12-01", end="2025-12-07"),
+    )
+    value = Projection(
+        id="original",
+        catalog_id="c",
+        report_id="one",
+        key="key",
+        channel="wb",
+        label="WB",
+        level="channel",
+        horizon=1,
+        captured="2025-12-08T00:00:00Z",
+        cutoff="2025-12-08",
+        method=None,
+        history={},
+        scores=(),
+        predictions={},
+        issues=("Недостаточно данных",),
+    )
+    for ident in ("original", "later"):
+        await save_version(
+            store, "one", "forecast", "c/key", value.model_copy(update={"id": ident})
+        )
+    view = projection_facts(run, value)
+    history = [
+        ModelRequest(
+            parts=[ToolReturnPart("analyze_products", view.model_dump(mode="json"))]
+        )
+    ]
+    ref = forecast_focus(history, "one")
+    assert ref.id == "original"
+    assert not forecast_focus(history, "other")
+    assert "Недостаточно" in view.notice
+    assert await archived_projection(store, "one", ref) == value
+    assert await archived_projection(store, "other", ref) is None
