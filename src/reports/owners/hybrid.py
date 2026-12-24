@@ -476,7 +476,30 @@ class HybridWeekService:
         *,
         refresh_id: str | None = None,
     ) -> OwnerReportRun:
-        """Собрать снимок или вернуть прежний ID. Обновление сохраняет новую ревизию."""
+        """Совместимый вход для CLI, расписания и обновления конкретной ревизии."""
+        if refresh_id:
+            return await self._collect(request, refresh_id=refresh_id)
+        return await self.resolve_owner_report(request)
+
+    async def resolve_owner_report(
+        self,
+        request: OwnerReportRequest | MonthlyOwnerReportRequest,
+        *,
+        refresh: bool = False,
+    ) -> OwnerReportRun:
+        """Сначала проверить архив. По явному обновлению перечитать кабинеты и источники."""
+        self.progress("Ищем отчёт за выбранный период")
+        if not refresh and (found := await self.find(request)):
+            return found
+        return await self._collect(request, refresh=refresh)
+
+    async def _collect(
+        self,
+        request: OwnerReportRequest | MonthlyOwnerReportRequest,
+        *,
+        refresh: bool = False,
+        refresh_id: str | None = None,
+    ) -> OwnerReportRun:
         (
             profile,
             profile_issue,
@@ -487,6 +510,10 @@ class HybridWeekService:
         ) = await asyncio.to_thread(self._local_profiles)
         rask_inputs = await self._inputs(offline=False)
         context = self._context(request, *ids, rask_inputs)
+        if not refresh_id and (latest := await self.store.latest_ready(context)):
+            if not refresh:
+                return latest
+            refresh_id = latest.id
         parent = await self.store.get(refresh_id) if refresh_id else None
         if refresh_id and (parent is None or parent.context != context):
             raise ValueError(
@@ -498,7 +525,7 @@ class HybridWeekService:
         try:
             period = context.periods.current
             trend = {}
-            self.refresh = bool(refresh_id)
+            self.refresh = refresh or bool(refresh_id)
             self.progress("Загружаем данные 1С и площадок")
             # У каждого коннектора собственный дедлайн. Сбой одного источника
             # не отменяет готовые данные остальных.
@@ -510,7 +537,7 @@ class HybridWeekService:
                 products,
                 inventory,
             ) = await asyncio.gather(
-                self._retail(context, bool(refresh_id)),
+                self._retail(context, self.refresh),
                 self._marketplaces(context, rask_inputs, trend),
                 self._shipments(context, profile, profile_issue, period),
                 self._production(context, production_profile, production_issue, period),

@@ -74,3 +74,33 @@ async def test_exact_revision_and_rask_scope(service, monkeypatch):
     service.marketplace.rask_api_key = SecretStr("changed")
     assert await service.find(week) is None
     sellers.assert_awaited_once()
+
+
+async def test_resolve_without_network_after_first_key_check(service, monkeypatch):
+    sellers = AsyncMock(return_value={"wb": "42"})
+    monkeypatch.setattr(LiveRask, "sellers", sellers)
+    ctx = service._context(week, *service._local_profiles()[-1], {"wb": "42"})
+    first = await snapshot(service, ctx)
+    second = await snapshot(service, ctx, first)
+    assert (await service.create(week)).id == second.id
+    assert (await service.resolve_owner_report(week)).id == second.id
+    sellers.assert_awaited_once()
+    monkeypatch.setattr(service, "_marketplaces", AsyncMock(return_value=(([], []),)))
+    newer = await service.resolve_owner_report(week, refresh=True)
+    assert (
+        newer.revision == 3 and newer.parent_id == second.id and newer.status == "ready"
+    )
+    assert (await service.resolve_owner_report(week)).id == newer.id
+    assert (await service.store.get(second.id)).revision == 2
+    assert sellers.await_count == 2
+
+
+async def test_concurrent_initial_load_one_snapshot(service, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(LiveRask, "sellers", AsyncMock(return_value={"wb": "42"}))
+    read = AsyncMock(return_value=(([], []),))
+    monkeypatch.setattr(service, "_marketplaces", read)
+    left, right = await asyncio.gather(service.create(week), service.create(week))
+    assert left.id == right.id and "ready" in (left.status, right.status)
+    read.assert_awaited_once()

@@ -1,18 +1,14 @@
 """Рабочий выпуск и чтение агрегатов отчёта для агента AI Studio."""
 
-import calendar
 import sqlite3
-from datetime import datetime, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo
 
 from src.agent.runtime import AgentRuntime
 from src.reports.owners.base import ID, Date
-from src.reports.owners.constants import TIMEZONE, SectionId
+from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import TextFilter, snapshot_facts
-from src.reports.owners.entrypoint import weekly_request
 from src.reports.owners.hybrid import hybrid_archive, working_report_service
-from src.reports.owners.models import MonthlyOwnerReportRequest
+from src.reports.owners.periods import Kind, Relative, report_request
 from src.reports.owners.store import OwnerReportBusy
 from src.reports.owners.summary import OwnerReportView, report_view
 from src.tools.owners import OWNER_TOOLS
@@ -52,40 +48,55 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
 
     async def create_owner_report(
         week_start: Date | None = None,
-        period: Literal["last_closed"] | None = None,
+        period: Relative | None = None,
         month_start: Date | None = None,
-        calendar_kind: Literal["month", "half_year", "year"] = "month",
+        calendar_kind: Kind | None = None,
         through: Date | None = None,
         include_yoy: bool = True,
+        refresh: bool = False,
+        section: SectionId | None = None,
+        metric: TextFilter | None = None,
+        dimension: TextFilter | None = None,
     ) -> OwnerReportView:
-        """Собрать рабочий отчёт ЛПР из подключённых источников 1С и маркетплейсов.
+        """Найти отчёт за период или собрать из 1С и площадок с сохранением локальной версии.
 
-        Вызови только по запросу создания отчёта. Уточни период, если его нет.
+        Для отчёта или вопроса за период. Задай одно из week_start, month_start, period.
+        Результат может быть частичным. Не додумывай отсутствующие показатели.
         В готовом отчёте факты выбираются по ID через JSON {"fact_ids":[...]}.
 
         Args:
             week_start: Понедельник конкретной закрытой недели.
-            period: last_closed для последней закрытой недели по Москве.
+            period: last_closed для прошлого или current для текущего календарного периода по Москве.
             month_start: Начало календарного периода. Для полугодия 1 января или 1 июля, для года 1 января.
-            calendar_kind: month, half_year или year. Для недели оставь month.
+            calendar_kind: week (по умолчанию), month, half_year или year. Текущая неделя недоступна.
             through: Последний включаемый день календарного отчёта. По умолчанию
                 последний доступный день периода.
             include_yoy: По умолчанию сравнивать с прошлым годом. Отключай только по явной просьбе.
+            refresh: Только по прямой просьбе обновить. Повторно читает API и создаёт ревизию.
+            section: Необязательный раздел отчёта.
+            metric: Название или ключ показателя.
+            dimension: Название канала, участка или товара.
 
         Returns:
             ID, статус запуска и ограниченное резюме из готовых показателей.
         """
-        if sum(
-            value is not None for value in (week_start, period, month_start)
-        ) != 1 or (
-            (through is not None or calendar_kind != "month") and month_start is None
+        if (
+            (week_start and month_start)
+            or (week_start and calendar_kind not in (None, "week"))
+            or (month_start and calendar_kind == "week")
         ):
-            return OwnerReportView(
-                notice="Укажите одну неделю или начало календарного периода."
-            )
+            return OwnerReportView(notice="Укажите один период и его тип.")
         try:
             service = working_report_service(
                 app, archive, database=runtime.memory.database
+            )
+            request = report_request(
+                calendar_kind or ("month" if month_start else "week"),
+                start=week_start or month_start,
+                period=period,
+                through=through,
+                available=service.onec.report_through if service.onec.enabled else None,
+                include_yoy=include_yoy,
             )
             if not (
                 service.onec.enabled
@@ -93,43 +104,25 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
                 or service.wb.enabled
             ):
                 return OwnerReportView(
-                    notice="Настройте источники рабочего отчёта в .env."
+                    notice="Подключите источники в настройках приложения."
                 )
-            if month_start is not None:
-                today = datetime.now(ZoneInfo(TIMEZONE)).date()
-                stop = (
-                    month_start.month
-                    + {"month": 0, "half_year": 5, "year": 11}[calendar_kind]
-                )
-                month_end = month_start.replace(
-                    month=stop, day=calendar.monthrange(month_start.year, stop)[1]
-                )
-                cutoff = through or min(
-                    month_end,
-                    today - timedelta(days=1),
-                    service.onec.report_through or month_end,
-                )
-                request = MonthlyOwnerReportRequest(
-                    kind=calendar_kind,
-                    month_start=month_start,
-                    through=cutoff,
-                    include_yoy=include_yoy,
-                )
-            else:
-                request = weekly_request(
-                    week_start=week_start, period=period, include_yoy=include_yoy
-                )
-            run = await service.create(request)
+            run = await service.resolve_owner_report(request, refresh=refresh)
         except OwnerReportBusy:
             return OwnerReportView(
                 notice="Сейчас собирается другой отчёт. Повторите запрос после завершения."
             )
         except (ValueError, sqlite3.Error, OSError):
             return OwnerReportView(
-                notice="Проверьте даты отчёта и настройки источников в .env."
+                notice="Проверьте даты отчёта и настройки источников."
             )
         if run.status == "ready" and (report := await archive.get(run.id)):
-            return snapshot_facts(report, SectionId.SUMMARY, "", "")
+            return snapshot_facts(
+                report,
+                section
+                or (SectionId.SUMMARY if not metric and not dimension else None),
+                (metric or "").strip().casefold(),
+                (dimension or "").strip().casefold(),
+            )
         return report_view(run, None)
 
     async def get_owner_report(
@@ -169,7 +162,13 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
             )
         return report_view(run, None)
 
-    registry.register(create_owner_report, sequential=True, creates_local_snapshot=True)
+    registry.register(
+        create_owner_report,
+        sequential=True,
+        creates_local_snapshot=True,
+        idempotent=False,
+        open_world=True,
+    )
     registry.register(get_owner_report)
     from src.tools.products import register_products
 
