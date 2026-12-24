@@ -4,14 +4,16 @@ from decimal import Decimal
 from typing import Literal
 
 from src.reports.owners.calculations import Point, difference, ratio, rounded, total
+from src.reports.owners.constants import METRIC_SPECS
 from src.reports.owners.discussion import snapshot_ref
+from src.reports.owners.html import metric_value
 from src.reports.owners.models import (
     ChannelEconomicsPayload,
     MonthPeriod,
     OwnerReport,
     SummaryPayload,
 )
-from src.reports.owners.presentation import CHANNELS
+from src.reports.owners.presentation import CHANNELS, change_label
 from src.reports.owners.summary import OwnerReportView, ReportFactView
 from src.reports.product_pdf import number
 
@@ -146,3 +148,106 @@ def compare_revenue_facts(
             fact(f"change-{c}", f"{CHANNELS[c]} · {_delta(now[c][1], old[c][1])}")
         )
     return OwnerReportView(run=snapshot_ref(report), facts=tuple(facts))
+
+
+Detail = Literal["channels", "drivers", "stores", "products"]
+
+
+def deviation_facts(
+    report: OwnerReport, baseline: Base, detail: Detail, channel: str | None = None
+) -> OwnerReportView:
+    """Раскрыть только рассчитанные изменения снимка, без утверждений о причинах."""
+    if baseline == "selected":
+        return OwnerReportView(
+            notice="Для детализации выберите сравнение с предыдущим периодом или годом."
+        )
+    if detail == "drivers" and channel not in CHANNELS:
+        return OwnerReportView(notice="Для детализации укажите канал продаж.")
+    facts = []
+    seen = set()
+    ranked = []
+    for block in report.sections:
+        payload = block.payload
+        common = getattr(
+            payload,
+            "comparable_previous_ids"
+            if baseline == "previous"
+            else "comparable_store_ids",
+            (),
+        )
+        for series in block.metric_series():
+            point = series.current
+            change = getattr(series, baseline + "_change")
+            key = point.definition_id
+            dim = point.dimension
+            if change is None or change.absolute is None:
+                continue
+            if detail == "drivers":
+                if (
+                    dim
+                    or point.channel != channel
+                    or key in seen
+                    or not (
+                        key
+                        in {
+                            "revenue",
+                            "units",
+                            "realized_units",
+                            "average_price",
+                            "average_check",
+                            "sale_checks",
+                            "orders_units",
+                            "returns",
+                            "shipment_documents",
+                            "clients",
+                            "average_shipment",
+                        }
+                        or key.startswith("expense_")
+                    )
+                ):
+                    continue
+                seen.add(key)
+                ranked.append(
+                    (
+                        int(key != "revenue"),
+                        f"{CHANNELS[channel]} · {METRIC_SPECS[key][0]}",
+                        series,
+                    )
+                )
+            elif dim and key == "revenue":
+                if detail == "stores" and dim.kind == "store" and dim.id in common:
+                    # В чат модели попадает только порядковый номер, название остаётся в PDF.
+                    name = f"Магазин №{next(i for i, row in enumerate(payload.stores, 1) if row.entity.id == dim.id)}"
+                elif (
+                    detail == "products"
+                    and dim.kind == "product"
+                    and payload.kind == "production_products"
+                ):
+                    name = "Топ розницы и ИМ · " + dim.label[:100]
+                else:
+                    continue
+                ranked.append((change.absolute, name, series))
+    if not ranked:
+        return OwnerReportView(
+            notice="В этой версии нет сопоставимой детализации. Причина изменения не установлена."
+        )
+    for _, name, series in sorted(ranked, key=lambda row: row[0])[:10]:
+        change = getattr(series, baseline + "_change")
+        facts.append(
+            ReportFactView(
+                id=f"detail-{len(facts)}",
+                section="Динамика",
+                text=f"{name} · {metric_value(series.current)}. Изменение к {'прошлому году' if baseline == 'year_ago' else 'предыдущему периоду'} — {change_label(change)}.",
+                source_refs=tuple(
+                    dict.fromkeys(
+                        series.current.source_refs
+                        + getattr(series, baseline).source_refs
+                    )
+                ),
+            )
+        )
+    return OwnerReportView(
+        run=snapshot_ref(report),
+        facts=tuple(facts),
+        notice="Показаны только сопоставимые изменения. Причина по этим данным не установлена.",
+    )

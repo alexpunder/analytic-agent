@@ -303,6 +303,12 @@ async def test_channel_contributions_and_zero_base(service):
 
     first = await make(date(2025, 12, 1), "1")
     second = await make(date(2025, 11, 3), "3")
+    from src.reports.owners.comparison import deviation_facts
+
+    drivers = deviation_facts(first, "previous", "drivers", "ozon")
+    assert "30" in drivers.facts[0].text and "не установлена" in drivers.notice
+    assert deviation_facts(first, "previous", "stores").notice
+    assert deviation_facts(first, "selected", "drivers", "wb").notice
     result = compare_revenue_facts(first, "previous")
     assert "-10 ₽" in result.facts[0].text
     assert "-40 ₽" in result.facts[1].text

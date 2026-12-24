@@ -5,7 +5,12 @@ from typing import Literal
 
 from src.agent.runtime import AgentRuntime
 from src.reports.owners.base import ID, Date
-from src.reports.owners.comparison import Base, compare_revenue_facts
+from src.reports.owners.comparison import (
+    Base,
+    Detail,
+    compare_revenue_facts,
+    deviation_facts,
+)
 from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import TextFilter, snapshot_facts
 from src.reports.owners.hybrid import hybrid_archive, working_report_service
@@ -13,6 +18,7 @@ from src.reports.owners.periods import Kind, Relative, report_request
 from src.reports.owners.store import OwnerReportBusy
 from src.reports.owners.summary import OwnerReportView, report_view
 from src.skills.catalog import SkillContent, SkillInfo
+from src.tools.products import Channel
 from src.tools.registry import ToolRegistry
 
 
@@ -197,6 +203,8 @@ def register_working_owner_tools(
 
     async def compare_revenue(
         baseline: Base = "previous",
+        detail: Detail = "channels",
+        channel: Channel | None = None,
         report_id: ID | None = None,
         reference_id: ID | None = None,
         kind: Kind = "week",
@@ -210,6 +218,8 @@ def register_working_owner_tools(
         kind, start и reference_start. Неполные базы и отсутствующие данные не нули.
 
         Args:
+            detail: channels для вклада каналов, drivers для динамики канала, stores для худших магазинов или products для топа розницы и ИМ.
+            channel: Код канала для drivers. Детализация доступна для previous и year_ago.
             baseline: previous для прошлого периода, year_ago год к году, selected для двух обсуждённых версий.
             report_id: Версия вместо начала периода. По умолчанию активная в чате.
             reference_id: Явная версия базы вместо reference_start.
@@ -260,6 +270,8 @@ def register_working_owner_tools(
                 if baseline == "selected"
                 else None
             )
+            if detail != "channels":
+                return deviation_facts(current, baseline, detail, channel)
             return compare_revenue_facts(current, baseline, base)
         except (ValueError, sqlite3.Error, OSError):
             return OwnerReportView(

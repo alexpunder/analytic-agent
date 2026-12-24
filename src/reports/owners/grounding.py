@@ -137,7 +137,9 @@ def owner_answer(
         text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:
         text += "\n\n" + "\n".join(f"- {_literal(facts[id_].text)}" for id_ in ids)
-    elif discussion or view.notice:
+    if ids and view.notice:
+        text += "\n\n" + _literal(view.notice)
+    elif not ids and (discussion or view.notice):
         text += "\n\n" + _literal(
             view.notice or "В этом снимке не удалось подтвердить ответ на вопрос."
         )
