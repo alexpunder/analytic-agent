@@ -38,3 +38,22 @@ def test_upgrade_only_after_install_and_for_same_user(tmp_path):
     with pytest.raises(ValueError):
         activate(tmp_path, installation)
     assert dotenv_values(env)["RASK_API_KEY"] == "custom"
+
+
+def test_sync_pilot_dates_does_not_replace_changed_prices(tmp_path):
+    import json
+
+    from deploy.windows.activate_live import sync_pilot_dates
+
+    local = tmp_path / "inputs/owner-cost-profile.json"
+    installed = tmp_path / "app/inputs/owner-cost-profile.json"
+    for path in (local, installed):
+        path.parent.mkdir(parents=True)
+    profile = {"valid_from": "2026-11-01", "pilot_through": "2026-12-20", "links": []}
+    local.write_text(json.dumps(profile | {"pilot_through": "2026-12-31"}))
+    installed.write_text(json.dumps(profile | {"links": [1]}))
+    sync_pilot_dates(tmp_path, tmp_path / "app")
+    assert json.loads(installed.read_text())["pilot_through"] == "2026-12-20"
+    installed.write_text(json.dumps(profile))
+    sync_pilot_dates(tmp_path, tmp_path / "app")
+    assert json.loads(installed.read_text())["pilot_through"] == "2026-12-31"

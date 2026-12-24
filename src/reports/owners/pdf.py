@@ -1459,6 +1459,12 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     )
 
     chapter("Маркетплейсы")
+    missing_order_amount = any(
+        _shown(_cell(row.series, "revenue", role=role))
+        and not _shown(_cell(row.series, "orders_value", role=role))
+        for row in markets.rows
+        for role, _ in periods
+    )
     calendar_detail = any(
         src.methodology_version == "rask-calendar-v2"
         and any("ОПиУ, заказы" in line for line in src.limitations)
@@ -1531,6 +1537,9 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
                 "Выручка — реализация до СПП. Реализация к заказам показывает отношение показателей одного периода.",
                 "Заказы в штуках и рублях и операционная прибыль взяты из детализации РАСК за те же даты. Данные могут отличаться от месячного ОПиУ."
                 if calendar_detail
+                else None,
+                "Прочерк в сумме заказов означает, что нет детализации за все даты периода. Стоимость выкупов не заменяет сумму заказов."
+                if missing_order_amount
                 else None,
                 size=8,
             ),

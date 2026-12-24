@@ -175,3 +175,36 @@ async def test_calendar_keeps_opiu_sales_and_uses_matching_week_parts_for_orders
                 totals.orders_units == 40
                 and totals.orders_value is totals.profit is None
             )
+
+
+@pytest.mark.parametrize(
+    "own,eaes,expected", [(0, 2, 12), (1, 2, None), (0, None, None)]
+)
+async def test_partial_month_uses_sale_cost_plus_eaes_only_when_known(
+    own, eaes, expected
+):
+    from src.integrations.marketplaces.rask_api import GENERAL
+
+    def handle(req):
+        assert req.url.path == GENERAL
+        return httpx.Response(
+            200,
+            json={
+                "currency": "RUB",
+                "details": [{"date": "2026-12-01T00:00:00Z"}],
+                "banner": {
+                    "vsyaStoimostRealizovannogoTovaraDoSppSum": 20,
+                    "realizatsiyaSht": "2",
+                    "sebestoimostProdazhiSum": 10,
+                    "sebestoimostVykupovEaesSum": eaes,
+                    "sebestoimostSamovykupovSum": own,
+                    "sebestoimostZakazovSum": 37,
+                },
+            },
+        )
+
+    async with LiveRask(
+        SecretStr("fixture"), transport=httpx.MockTransport(handle)
+    ) as api:
+        totals, _ = await api.general("ozon", "2", date(2026, 12, 1), date(2026, 12, 1))
+        assert totals.cost == expected

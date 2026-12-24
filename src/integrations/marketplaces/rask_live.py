@@ -7,7 +7,7 @@ import threading
 import time
 from calendar import monthrange
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Self
 
 import httpx
@@ -87,6 +87,25 @@ def slices(start, end):
         last = min(end, start.replace(day=monthrange(start.year, start.month)[1]))
         yield start, last
         start = last + timedelta(days=1)
+
+
+def general_cost(row):
+    """Себестоимость реализации из «Общего» при подтверждённом составе выкупов."""
+    sales = row.get("sebestoimostProdazhiSum")
+    eaes = row.get("sebestoimostVykupovEaesSum")
+    own = row.get("sebestoimostSamovykupovSum")
+    if any(type(x) not in (int, Decimal) for x in (sales, eaes, own)) or own != 0:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 64
+        result = Decimal(sales) + Decimal(eaes)
+        if not result.is_finite() or result.adjusted() > 20:
+            return None
+        return (
+            result.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+            if result.as_tuple().exponent < -8
+            else result
+        )
 
 
 def decode_record(row, fields):
@@ -311,7 +330,8 @@ class LiveRask:
             or len(days) != (end - start).days + 1
         ):
             raise RaskError("Дневной отчёт РАСК не покрывает все даты")
-        return decode_record(data["banner"], GENERAL_FIELDS), days
+        values = decode_record(data["banner"], GENERAL_FIELDS)
+        return values.model_copy(update={"cost": general_cost(data["banner"])}), days
 
     async def period(self, market, seller, start, end, *, calendar):
         notes = []

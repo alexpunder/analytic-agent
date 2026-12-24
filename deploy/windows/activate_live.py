@@ -1,6 +1,7 @@
 """Перенос настроек РАСК из локального проекта в уже обновлённый профиль Сводки."""
 
 import argparse
+import json
 import re
 from io import StringIO
 from pathlib import Path
@@ -11,6 +12,25 @@ from dotenv import dotenv_values
 from src.integrations.onec.odata_planning import PlanningProfile
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def sync_pilot_dates(source: Path, target: Path) -> None:
+    """Обновить дату пилота только для той же карты и уже включённого пилота."""
+    relative = Path("inputs/owner-cost-profile.json")
+    installed = target / relative
+    if not installed.is_file() or not (source / relative).is_file():
+        return
+    local = json.loads((source / relative).read_text(encoding="utf-8-sig"))
+    old = json.loads(installed.read_text(encoding="utf-8-sig"))
+    if (
+        isinstance(old, dict)
+        and old.get("pilot_through") == "2026-12-20"
+        and old.get("valid_from") == "2026-11-01"
+        and local == old | {"pilot_through": "2026-12-31"}
+    ):
+        installed.write_text(
+            json.dumps(local, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def activate(source: Path, target: Path) -> None:
@@ -87,6 +107,13 @@ def activate(source: Path, target: Path) -> None:
         check.get(k) != v for k, v in current.items() if k not in fields
     ):
         raise ValueError("Не удалось сохранить существующие настройки.")
+    default_profile = Path("inputs/owner-cost-profile.json")
+    if all(
+        Path(values.get("AGENT_OWNER_COST_PROFILE_PATH") or default_profile)
+        == default_profile
+        for values in (config, current)
+    ):
+        sync_pilot_dates(source, target)
     # Сохраняем ACL исходного файла с секретами.
     env.write_text(body, encoding="utf-8")
 
