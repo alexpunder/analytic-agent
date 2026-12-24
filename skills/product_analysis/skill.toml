@@ -1,4 +1,4 @@
 name = "product_analysis"
 description = "Выбор товара и рейтинг"
-version = "2.0"
+version = "2.1"
 required_tools = ["analyze_products"]

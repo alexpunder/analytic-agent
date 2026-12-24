@@ -1,4 +1,4 @@
 name = "what_if"
 description = "Условная экономика"
-version = "2.0"
+version = "2.1"
 required_tools = ["simulate_scenario"]

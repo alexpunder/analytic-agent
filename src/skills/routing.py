@@ -73,7 +73,10 @@ def scope_tools(tools, intent):
         return tools
     s = intent.prompt.lower()
     actions = set(intent.actions)
-    if "plan" in actions:
+    jobs = tasks(intent)
+    if jobs:
+        selected = set(jobs)
+    elif "plan" in actions:
         selected = {"plan_products"}
     elif (
         intent.article
@@ -101,4 +104,4 @@ def scope_tools(tools, intent):
         )
     else:
         return tools
-    return [t for t in tools if t.name in selected] or tools
+    return [t for t in tools if t.name in selected]
