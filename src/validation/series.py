@@ -66,7 +66,8 @@ def classify(recent):
         a, b = recent[:-52], recent[52:]
         baseline = sum(abs(x) for x in a)
         diff = sum(abs(x - y) for x, y in zip(a, b, strict=True))
-        flat = sum(abs(x - sum(a) / len(a)) for x in a)
+        mean = sum(a) / len(a)
+        flat = sum(abs(x - mean) for x in a)
         if baseline and flat and diff < flat:
             return "seasonal"
     return "regular"

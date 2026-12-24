@@ -75,6 +75,20 @@ def service_for(run):
     return service
 
 
+async def retry_catalogs(run, service):
+    """Сохранить новую версию при технической ошибке, исходная остаётся для сверки."""
+    for key in PERIODS:
+        if key not in run.meta["files"] or "retry-" + key in run.meta["files"]:
+            continue
+        data = run.read(key)
+        if any("HTTP" in w for w in data["catalog"]["warnings"]):
+            cat = await collect_catalog(service.store, data["report"]["id"])
+            if not any("HTTP" in w for w in cat.warnings):
+                run.put("retry-" + key, cat.model_dump(mode="json"))
+            else:
+                run.issue("retry-" + key, "http")
+
+
 async def reports(run, service):
     for k in PERIODS:
         if k in run.meta["files"]:
@@ -182,6 +196,15 @@ async def collect(run, part="all"):
         raise ValueError("Изменился профиль источников")
     run.update()
     print("inventory", bool(ids[-1]), "sellers", len(sellers), flush=True)
+    if part == "series":
+        from src.validation.cache import seed
+
+        seed(service, profile)
+        await asyncio.gather(
+            markets(run, service, sellers), history(run, service, profile)
+        )
+    if part == "retry":
+        await retry_catalogs(run, service)
     if part in ("all", "sources"):
         from src.validation.cache import seed
 

@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--live", action="store_true")
     parser.add_argument(
         "--part",
-        choices=("all", "controls", "sources", "stock", "samples"),
+        choices=("all", "controls", "sources", "stock", "samples", "series", "retry"),
         default="all",
     )
     parser.add_argument("--include", action="append", default=[])
