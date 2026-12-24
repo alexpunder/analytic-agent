@@ -60,9 +60,34 @@ def main():
             answer = await Chat(runtime, dialog).ask(query)
             if answer.failed or expected not in answer.content or not answer.evidence:
                 raise RuntimeError("Не прошла проверка инструментов из пакета.")
+        from src.chat.history import open_dialog
         from src.chat.intents import understand
+        from src.chat.messages import new_dialog
         from src.tools.calendar import parse_period
 
+        chat = Chat(runtime, new_dialog())
+        pending = await chat.ask("Какие каналы сильнее всего повлияли на выручку?")
+        if not pending.period_question_id or pending.model_usage:
+            raise RuntimeError("Чат не запросил период для сравнения каналов.")
+        chat.dialog = await open_dialog(runtime.memory, chat.dialog.id)
+        comparison = await chat.ask("на первую неделю июня")
+        if (
+            comparison.failed
+            or comparison.attachment
+            or comparison.model_usage
+            or not comparison.evidence
+            or not comparison.plots
+            or not all(
+                value in comparison.content
+                for value in (
+                    "01.06.2026–07.06.2026",
+                    "25.05.2026–31.05.2026",
+                    "Wildberries (-25 ₽), Ozon (-25 ₽)",
+                )
+            )
+        ):
+            raise RuntimeError("Не выполнено сравнение каналов после уточнения недели.")
+        print("Channel contribution verified after reopening and supplying the week")
         anchor = parse_period("за прошлую неделю")
         intent = understand("Сравни с аналогичным периодом прошлого года", anchor)
         if intent.period is not None or intent.baseline != "year_ago":

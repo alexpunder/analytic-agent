@@ -8,7 +8,7 @@
 
 ## Первый запуск
 
-1. Установите `Svodka-0.7.0-windows-x64.msi` в папку с правом записи для вашей
+1. Установите `Svodka-0.7.1-windows-x64.msi` в папку с правом записи для вашей
    учётной записи Windows x64. Запустите «Сводку» через ярлык. Python и
    отдельная установка WeasyPrint на компьютере пользователя не требуются.
 2. Откройте настройки. Для ассистента введите ключ Yandex AI Studio и ID
@@ -73,7 +73,7 @@
 
 [План Agent 2.0](research/AGENT_V2_ROADMAP.md) · [Испытания](research/AGENT_V2_RESULTS.md) · [Проверка с сотрудником](research/AGENT_V2_PILOT.md)
 
-Если ассистент спрашивает период анализа, достаточно назвать период.
+В версии 0.7.1 при уточнении периода достаточно назвать его без повтора вопроса.
 Например, после «Какие каналы сильнее всего повлияли на выручку?» напишите
 «на первую неделю июня». В 2026 году это 1–7 июня, база сравнения по умолчанию
 25–31 мая. Каналы упорядочены по абсолютному изменению выручки в рублях,
@@ -120,7 +120,7 @@ uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pytest -q
 uv run --no-sync python deploy/windows/build_installer.py
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File deploy/windows/check_msi.ps1 -CheckChat -Msi dist/Svodka-0.7.0-windows-x64.msi
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File deploy/windows/check_msi.ps1 -CheckChat -Msi dist/Svodka-0.7.1-windows-x64.msi
 ```
 
 MSI появляется в `dist/`. Проверка распаковывает его во временный каталог,
