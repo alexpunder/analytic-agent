@@ -107,3 +107,21 @@ def test_chart_preserves_zero_gaps_and_forecast():
     assert chart.series["Факт"]["2025-11-24"] is None
     assert chart.series[chart.forecast_label]["2025-12-08"] == "12"
     assert len(chart.series["Факт"]) == 30
+
+
+@pytest.mark.anyio
+async def test_history_rename_delete_and_recovery():
+    from src.chat.history import delete_dialog, open_dialog, rename_dialog
+
+    memory = create_runtime().memory
+    dialog = new_dialog()
+    dialog.messages = [Message(role="assistant", pending=True).saved()]
+    await memory.save_conversation(dialog)
+    loaded = await open_dialog(memory, dialog.id)
+    assert loaded.messages[0]["failed"]
+    await rename_dialog(memory, loaded, "Ноябрь")
+    assert (await memory.list_conversations())[0].title == "Ноябрь"
+    with pytest.raises(ValueError):
+        await delete_dialog(memory, dialog.id)
+    await delete_dialog(memory, dialog.id, confirmed=True)
+    assert await memory.load_conversation(dialog.id) is None
