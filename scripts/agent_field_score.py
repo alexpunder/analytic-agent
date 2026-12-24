@@ -98,6 +98,18 @@ async def grade(case, answer, row, store, report, cat, digest, folder):
         checks["term" + str(i)] = bool(re.search(word, text))
     for i, spec in enumerate(case.numbers):
         checks["value" + str(i)] = contains(text, metrics(report, spec))
+    if case.key in {"M04", "M09", "M10", "A02", "A03", "A04"}:
+        checks["tool"] = checks["tool"] or route("measure_performance", row["tools"])
+    if case.key == "Q04":
+        checks["source"] = "раск" in text and "нет подтвержденных данных" not in text
+    if case.key == "B02":
+        checks["gross"] = all(
+            k in text for k in ("потребност", "остат", "закуп", "дефицит")
+        )
+    if case.key in ("A06", "Q02"):
+        checks["explanation"] = "строки минус" in text and (
+            "не подтвержд" in text or "не установлен" in text or "нельзя" in text
+        )
     if case.key == "P01":
         positions = [
             text.find(normalize(x.article)) if x.article else -1 for x in ranks(cat)

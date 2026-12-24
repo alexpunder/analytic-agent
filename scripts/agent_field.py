@@ -192,10 +192,12 @@ def pdf_valid(folder, answer, report, kind="Сводка"):
 
 async def cold(folder, meter):
     """Начать без архивов, открыть результат из диалога и проверить запрос обновления."""
+    from src.reports.owners.periods import report_request
     from src.tools.calendar import resolved
     from src.validation.analytics import arith
     from src.validation.direct import values
 
+    expected = resolved(report_request("week", period="last_closed"))
     app = settings(folder)
     store = archive(app)
     runtime = create_runtime(app)
@@ -233,9 +235,7 @@ async def cold(folder, meter):
                 channels = report.sections[1].payload.rows
                 amounts = [values(x).get("revenue") for x in channels]
                 checks.update(
-                    period=bool(
-                        resolved(request("w51")).matches(report.context.periods.current)
-                    ),
+                    period=bool(expected.matches(report.context.periods.current)),
                     pdf=pdf_valid(folder, answer, report),
                     sections=len(report.sections) == 7,
                     revenue=len(amounts) == 7
@@ -272,7 +272,18 @@ async def cold(folder, meter):
             )
 
 
-async def field(folder, meter, source, prior=None):
+async def field(folder, meter, source, prior=None, *, holdout=False):
+    """Фиксировать календарь HV. Текущая закрытая неделя проверяется отдельно через cold."""
+    from src.reports.owners.periods import turn_day
+
+    token = turn_day.set(date(2026, 12, 24))
+    try:
+        await _historical(folder, meter, source, prior, holdout)
+    finally:
+        turn_day.reset(token)
+
+
+async def _historical(folder, meter, source, prior, holdout):
     """Проверить все сценарии без подмены выбора инструмента или результатов API."""
     from uuid import uuid4
 
@@ -280,8 +291,6 @@ async def field(folder, meter, source, prior=None):
     from scripts.agent_field_score import grade
     from src.chat.summaries import summary_cards
 
-    if moscow_today() != date(2026, 12, 24):
-        raise ValueError("Относительные периоды привязаны к 24.12.2026")
     dialogs = {}
     if prior:
         from scripts.agent_questions import copy_profile, questions, supplement
@@ -309,6 +318,10 @@ async def field(folder, meter, source, prior=None):
         raise ValueError("Неподходящий артикул")
     item = objects[mapping["wb"]]
     tasks = list(questions() if prior else cases(item, objects[mapping["retail"]]))
+    if holdout:
+        from scripts.agent_unseen import unseen
+
+        tasks = list(unseen())
     snapshot = folder / "cases.jsonl"
     if snapshot.exists():
         raise ValueError("Для первого запуска нужна новая серия")
@@ -335,7 +348,13 @@ async def field(folder, meter, source, prior=None):
             checks = await grade(
                 case, answer, row, store, report, selected, inputs["forecast"], folder
             )
-            if prior:
+            if holdout:
+                from scripts.agent_unseen import validate
+
+                await validate(
+                    case, answer, checks, store, report, base.messages[-1], row
+                )
+            elif prior:
                 await supplement(
                     checks, case, answer, row, store, report, base.messages[-1], item
                 )

@@ -105,6 +105,10 @@ def read_cases(folder):
         expected = list(range(1, 181))
     elif keys[0] == "L1":
         expected = ["L1", "L2", "L3"]
+    elif keys[0] == "U01":
+        from scripts.agent_unseen import unseen
+
+        expected = [c.key for c in unseen()]
     elif keys[0] == "A01":
         from scripts.agent_questions import questions
 
@@ -144,7 +148,16 @@ def main():
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("regression", "field", "cold", "answers", "report", "review")
+        "action",
+        choices=(
+            "regression",
+            "field",
+            "cold",
+            "answers",
+            "unseen",
+            "report",
+            "review",
+        ),
     )
     parser.add_argument("--base")
     parser.add_argument("--paid-live", action="store_true")
@@ -155,7 +168,7 @@ def main():
         parser.error("Неверное имя серии")
     folder = ROOT / "data/agent-review" / args.series
     base = None
-    if args.action == "answers":
+    if args.action in {"answers", "unseen"}:
         if not re.fullmatch("[a-z0-9][a-z0-9-]{0,40}", args.base or ""):
             parser.error("Нужно имя завершённой серии --base")
         base = folder.parent / args.base
@@ -189,7 +202,15 @@ def main():
                 if args.action == "cold":
                     asyncio.run(cold(folder, meter))
                 else:
-                    asyncio.run(field(folder, meter, Run.open("final24"), base))
+                    asyncio.run(
+                        field(
+                            folder,
+                            meter,
+                            Run.open("final24"),
+                            base,
+                            holdout=args.action == "unseen",
+                        )
+                    )
     report(folder)
 
 

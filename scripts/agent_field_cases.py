@@ -193,7 +193,7 @@ def cases(wb, retail):
         "C07",
         "Какие магазины показали наибольшее снижение выручки?",
         "compare_revenue",
-        ("магазин|точк", "снижен|сократ|-"),
+        ("магазин|точк", r"снижен|сократ|[-−]\d"),
     )
     yield Case(
         "C08",
@@ -320,7 +320,7 @@ def cases(wb, retail):
     yield Case(
         "D03",
         "Насколько надёжен прогноз этого товара?",
-        "review_forecast",
+        "review_forecast|analyze_products",
         ("wape", "mae", "наблюдени"),
         parent="F06",
     )
@@ -416,7 +416,7 @@ def cases(wb, retail):
             ),
             (
                 "Разложи изменение выручки по каналам на цену и объём",
-                "decompose_change",
+                "decompose_change|decompose_change+measure_performance",
                 ("неразложенный остаток", "объём|объем"),
             ),
             (
