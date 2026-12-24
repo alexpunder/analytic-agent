@@ -317,3 +317,37 @@ async def test_channel_contributions_and_zero_base(service):
     paired = compare_revenue_facts(first, "selected", second)
     assert [f.id for f in paired.facts] == ["total", "change-ozon"]
     assert compare_revenue_facts(first, "selected", first).notice
+
+
+async def test_chat_pdf_is_versioned_cached_and_recreated(
+    service, tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from src.chat.documents import document_path
+    from src.chat.messages import Message
+
+    app = AppSettings(
+        _env_file=None, owner_id="test", owner_reports_db_path=service.store.path
+    )
+    render = Mock(return_value=b"%PDF-fixture")
+    monkeypatch.setattr("src.chat.documents.export_report_pdf", render)
+    first = await snapshot(
+        service, service._context(week, *service._local_profiles()[-1], {"wb": "42"})
+    )
+    second = await snapshot(service, first.context, first)
+
+    async def path(report):
+        return await document_path(
+            app,
+            Message(role="assistant", owner_report_id=report.id, attachment=True),
+            directory=tmp_path,
+        )
+
+    original = await path(first)
+    assert original == await path(first)
+    render.assert_called_once()
+    assert await path(second) != original
+    original.unlink()
+    assert (await path(first)).read_bytes() == b"%PDF-fixture"
+    assert render.call_count == 3

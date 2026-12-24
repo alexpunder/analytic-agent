@@ -1,15 +1,18 @@
 """Выполнение хода независимо от графического интерфейса."""
 
 import asyncio
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.agent.runtime import AgentRuntime
+from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.messages import Message, assistant_message
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
+from src.reports.owners.grounding import owner_parts
 
 
 @dataclass
@@ -46,6 +49,22 @@ class Chat:
                 text.append(part)
             view = last_view(history[first:])
             answer = assistant_message("".join(text), status, view)
+            parts = owner_parts(history[first:])
+            if (
+                answer.owner_report_id
+                and not answer.product_action
+                and parts
+                and (
+                    parts[-1].tool_name == "create_owner_report"
+                    or (
+                        parts[-1].tool_name == "get_owner_report"
+                        and re.search(r"сводк|отч[её]т|pdf|пдф", prompt, re.I)
+                    )
+                )
+            ):
+                answer.attachment = True
+            if answer.attachment:
+                await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
         except asyncio.CancelledError:
             answer = Message(

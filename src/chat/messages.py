@@ -32,6 +32,7 @@ class Message(BaseModel):
     product_action: ProductAction | None = None
     forecast_ref: ForecastRef | None = None
     attachment: bool = False
+    document_name: str | None = None
     warnings: list[str] = Field(default_factory=list)
     tables: list[Table] = Field(default_factory=list)
     plots: list[Chart] = Field(default_factory=list)
