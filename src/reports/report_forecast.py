@@ -8,8 +8,7 @@ from pydantic import AwareDatetime
 
 from src.analytics.demand_forecast import DemandForecast, build_demand_forecast
 from src.analytics.demand_history import DemandHistoryInput
-from src.analytics.wb_weekly import MOSCOW
-from src.core.config import AppSettings
+from src.core.config import MOSCOW, AppSettings
 from src.integrations.onec.odata import ODataIssue, ODataSettings
 from src.integrations.onec.odata_demand import read_odata_demand_history
 from src.integrations.onec.odata_planning import PlanningProfile

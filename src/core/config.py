@@ -2,10 +2,12 @@
 
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+MOSCOW = ZoneInfo("Europe/Moscow")
 RESOURCE_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = (
     Path(sys.executable).resolve().parent

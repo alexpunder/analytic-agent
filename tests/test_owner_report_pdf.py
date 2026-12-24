@@ -1,17 +1,14 @@
 """Структура сводной таблицы и оформление недельной динамики."""
 
-import asyncio
 import sys
 
 import pytest
 
 from src.reports.owners.calculations import compare
 from src.reports.owners.constants import ChannelId, Unit
-from src.reports.owners.demo_service import demo_report_service
 from src.reports.owners.models import (
     ChannelRow,
     MetricSeries,
-    OwnerReportRequest,
     ReportMetric,
     WeekPeriod,
 )
@@ -98,15 +95,21 @@ def test_margin_rate_marks_covered_revenue_denominator():
     assert _margin_rate((MetricSeries(current=current),)) == "84\u00a0%*"
 
 
-def test_print_html_and_reportlab_use_the_same_saved_snapshot(tmp_path, monkeypatch):
-    monkeypatch.delenv("AGENT_WEASYPRINT_EXE", raising=False)
-    service = demo_report_service(tmp_path / "owners.sqlite3")
-    run = asyncio.run(service.create(OwnerReportRequest(week_start="2026-11-30")))
-    report = asyncio.run(service.get(run.id))
+@pytest.mark.anyio
+async def test_print_html_from_archived_report():
+    from scripts.desktop_cases import synthetic
+    from src.agent.runtime import create_runtime
+    from src.chat.actions import archive
+    from src.chat.summaries import run_card, summary_cards
+
+    with synthetic():
+        runtime = create_runtime()
+        answer = await run_card(runtime, summary_cards()[0], [])
+        report = await archive(runtime.settings).get(answer.owner_report_id)
     html = render_print_html(report)
     assert html.count('class="report-section"') == 7
-    assert html.count('class="chart"') >= 7
-    assert '<div class="cards">' in html and "10\u202f700" in html
+    assert html.count('class="chart"') >= 1
+    assert '<div class="cards">' in html and "300" in html
     assert "Маржа неделей раньше" in html and "Топ-5 товаров Розницы и ИМ" in html
     assert "Ламода" not in html
     assert export_report_pdf(report).startswith(b"%PDF-")

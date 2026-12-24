@@ -154,9 +154,7 @@ def register_working_owner_tools(
                     notice="Дата начала не соответствует выбранному периоду."
                 )
             if not (
-                service.onec.enabled
-                or service.marketplace.rask_mode != "disabled"
-                or service.wb.enabled
+                service.onec.enabled or service.marketplace.rask_mode != "disabled"
             ):
                 return OwnerReportView(
                     notice="Подключите источники в настройках приложения."

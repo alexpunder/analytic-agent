@@ -16,7 +16,6 @@ import aiosqlite
 from pydantic import AwareDatetime
 
 from src.reports.owners.archive_view import active_report_view
-from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import OwnerReport, ReportContext, ReportRunRef
 from src.reports.owners.scenarios import OwnerReportInvocation
 
@@ -503,22 +502,6 @@ class OwnerReportStore:
             ) as cursor:
                 return tuple(_run(row) for row in await cursor.fetchall())
 
-    async def get_inputs(self, run_id: str) -> DemoInputs | None:
-        """Прочитать зафиксированный bundle, включая stub и native mock-артефакты."""
-        async with self._read() as db:
-            if db is None:
-                return None
-            row = await _one(
-                db,
-                "SELECT inputs FROM owners_report_runs WHERE scope=? AND id=?",
-                (self.scope, run_id),
-            )
-        return (
-            DemoInputs.model_validate_json(row["inputs"])
-            if row and row["inputs"]
-            else None
-        )
-
     async def _write(self, db, run, assignments, values, conditions=""):
         # Номер попытки не даёт просроченному исполнителю записать данные за новую.
         cursor = await db.execute(
@@ -528,20 +511,6 @@ class OwnerReportStore:
             (*values, self.scope, run.id, run.attempt),
         )
         return cursor.rowcount == 1
-
-    async def save_inputs(self, run: OwnerReportRun, inputs: DemoInputs) -> None:
-        """Однократно записать полный bundle до начала сборки разделов."""
-        now = datetime.now(UTC).isoformat()
-        async with self._connect() as db:
-            if not await self._write(
-                db,
-                run,
-                "inputs=?, inputs_at=?",
-                (inputs.model_dump_json(), now),
-                "AND inputs IS NULL AND julianday(deadline)>julianday('now')",
-            ):
-                raise RuntimeError("Контрольная точка недоступна")
-            await db.commit()
 
     async def finish(
         self, run: OwnerReportRun, report: OwnerReport, *, products=None

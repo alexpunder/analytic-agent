@@ -21,8 +21,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from src.analytics.wb_weekly import MOSCOW
-from src.core.config import PROJECT_ROOT
+from src.core.config import MOSCOW, PROJECT_ROOT
 from src.integrations.onec.client import OneCError, decode_json_object
 from src.reports.owners.base import Contract, Exact
 

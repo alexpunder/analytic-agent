@@ -10,22 +10,20 @@ from email.parser import BytesParser
 import httpx
 import pytest
 from openpyxl import Workbook, load_workbook
+from rask_mock import MOCK_KEY, RaskMock
 
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.marketplaces.rask_api import (
     BASE_URL,
     GENERAL,
     GENERAL_DELIVERY,
-    MOCK_KEY,
     SELLERS,
     WEEKLY,
     RaskClient,
-    RaskMock,
 )
 from src.integrations.marketplaces.rask_data import RaskError
 from src.integrations.marketplaces.rask_xlsm import load_rask_inputs, read_rask_book
 from src.integrations.onec.odata import ODataSettings
-from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import snapshot_facts
@@ -184,62 +182,40 @@ async def test_rask_mock_routes_and_contract_match_weekly_book(manifest):
 
 
 @pytest.mark.anyio
-async def test_rask_modes_save_equal_weekly_report_metrics(
-    manifest, tmp_path, monkeypatch
-):
-    async def forbidden(*args, **kwargs):
-        pytest.fail("Площадка из профиля Раска не должна обращаться к прямому API")
-
-    monkeypatch.setattr(HybridWeekService, "_wb", forbidden)
-    monkeypatch.setattr(HybridWeekService, "_market", forbidden)
-    monkeypatch.setattr(HybridWeekService, "_finance", forbidden)
+async def test_rask_workbook_saves_correct_weekly_report_metrics(manifest, tmp_path):
     archive = hybrid_archive(tmp_path / "owners.sqlite3", "fixture")
-    reports = []
-    for route in ("workbook", "api_mock"):
-        service = HybridWeekService(
-            archive,
-            ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
-            onec=ODataSettings(_env_file=None, enabled=False),
-            wb=WBSettings(_env_file=None),
-            marketplace=MarketplaceSettings(
-                _env_file=None, rask_mode=route, rask_manifest_path=manifest
-            ),
-        )
-        request = OwnerReportRequest(week_start=START, include_yoy=True)
-        run = await service.create(request)
-        assert run.status == "ready", run.error
-        assert (await service.create(request)).id == run.id
-        report = await archive.get(run.id)
-        assert report is not None
-        reports.append(report)
-        relevant = [s for s in report.sources if s.binding_key.startswith("rask-")]
-        assert len(relevant) == 9
-        assert all(
-            s.snapshot_id and s.adapter_version.endswith(route)
-            for s in relevant
-            if s.period.start == START
-        )
-        assert all(not s.snapshot_id for s in relevant if s.period.start.year == 2025)
+    route = "workbook"
+    service = HybridWeekService(
+        archive,
+        ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
+        onec=ODataSettings(_env_file=None, enabled=False),
+        marketplace=MarketplaceSettings(
+            _env_file=None, rask_mode=route, rask_manifest_path=manifest
+        ),
+    )
+    request = OwnerReportRequest(week_start=START, include_yoy=True)
+    run = await service.create(request)
+    assert run.status == "ready", run.error
+    assert (await service.create(request)).id == run.id
+    report = await archive.get(run.id)
+    assert report is not None
+    relevant = [s for s in report.sources if s.binding_key.startswith("rask-")]
+    assert len(relevant) == 9
+    assert all(
+        s.snapshot_id and s.adapter_version.endswith(route)
+        for s in relevant
+        if s.period.start == START
+    )
+    assert all(not s.snapshot_id for s in relevant if s.period.start.year == 2025)
 
-    def amounts(report):
-        return {
-            metric.id: (metric.value, metric.currency, metric.data_status)
-            for section in report.sections
-            for series in section.metric_series()
-            for metric in (series.current, series.previous, series.year_ago)
-            if metric
-        }
-
-    assert reports[0].id != reports[1].id
-    assert amounts(reports[0]) == amounts(reports[1])
     view = snapshot_facts(
-        reports[1], SectionId.MARKETPLACES, "rask_operating_profit", "ozon"
+        report, SectionId.MARKETPLACES, "rask_operating_profit", "ozon"
     )
     assert len(view.facts) == 1
-    assert "Раск · локальный mock REST · для сверки" in view.facts[0].text
+    assert "Раск · книга · для сверки" in view.facts[0].text
     market = next(
         section.payload
-        for section in reports[0].sections
+        for section in report.sections
         if section.id == SectionId.MARKETPLACES
     )
     assert {row.channel for row in market.rows} == {"wb", "ozon", "yandex"}
@@ -253,7 +229,7 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         assert by_metric["rask_operating_profit"] == Decimal("24")
     summary = next(
         section.payload
-        for section in reports[0].sections
+        for section in report.sections
         if section.id == SectionId.SUMMARY
     )
     assert set(summary.total_channels) == {"wb", "yandex"}
@@ -273,7 +249,6 @@ async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
         archive,
         ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
         onec=ODataSettings(_env_file=None, enabled=False),
-        wb=WBSettings(_env_file=None),
         marketplace=MarketplaceSettings(
             _env_file=None, rask_mode="workbook", rask_manifest_path=manifest
         ),
@@ -373,9 +348,8 @@ async def test_month_uses_exact_fragments_and_yandex_monthly_cutoff(manifest, tm
         archive,
         ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
         onec=ODataSettings(_env_file=None, enabled=False),
-        wb=WBSettings(_env_file=None),
         marketplace=MarketplaceSettings(
-            _env_file=None, rask_mode="api_mock", rask_manifest_path=manifest
+            _env_file=None, rask_mode="workbook", rask_manifest_path=manifest
         ),
     )
     month = date(2026, 12, 1)

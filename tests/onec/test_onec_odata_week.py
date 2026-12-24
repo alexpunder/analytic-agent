@@ -48,7 +48,6 @@ from src.integrations.onec.odata_week import (
     read_odata_week_audit,
     read_odata_week_snapshot,
 )
-from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import (
     ODataWeekReports,
     compare_retail_weeks,
@@ -267,7 +266,6 @@ def test_december_production_keeps_previous_full_metrics_and_marks_partial_estim
         hybrid_archive(tmp_path / "owners.sqlite3", runtime.memory.owner_id),
         ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
         onec=settings,
-        wb=WBSettings(_env_file=None, mode="mock"),
         marketplace=MarketplaceSettings(_env_file=None),
         workbooks=WeeklyWorkbookFiles(file, file, file),
     )
@@ -333,27 +331,30 @@ def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
         hybrid_archive(tmp_path / "owners.sqlite3", runtime.memory.owner_id),
         ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
         onec=settings,
-        wb=WBSettings(_env_file=None, enabled=True, mode="live"),
-        marketplace=MarketplaceSettings(
-            _env_file=None, ozon_mode="live", yandex_mode="live"
-        ),
+        marketplace=MarketplaceSettings(_env_file=None),
     )
-    context = service._context(OwnerReportRequest(week_start=MONDAY), None)
+    service.marketplace.rask_mode = "live"
+    context = service._context(
+        OwnerReportRequest(week_start=MONDAY),
+        None,
+        rask_inputs={"wb": "1", "ozon": "2", "yandex": "3"},
+    )
     buckets = {
         ChannelId.RETAIL: "retail-odata",
         ChannelId.ONLINE: "onec-online",
         ChannelId.WHOLESALE: "onec-wholesale",
         ChannelId.GOLDEN_APPLE: "onec-golden_apple",
-        ChannelId.WB: "wb-finance",
-        ChannelId.OZON: "ozon-realization",
-        ChannelId.YANDEX: "yandex-finance",
+        ChannelId.WB: "rask-wb",
+        ChannelId.OZON: "rask-ozon",
+        ChannelId.YANDEX: "rask-yandex",
     }
     sources = []
     observations = []
 
     def observe(channel, key, period, metric, value, *, primary=False):
         source = service._source(context, key, period, snapshot_id="fixture")
-        sources.append(source)
+        if source not in sources:
+            sources.append(source)
         observations.append(
             WeeklyObservation(channel, metric, value, source, primary_revenue=primary)
         )
@@ -368,9 +369,9 @@ def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
             primary=True,
         )
     observe(
-        ChannelId.OZON, "ozon-finance", context.periods.current, "accrual_net_rub", 900
+        ChannelId.OZON, "rask-ozon", context.periods.current, "accrual_net_rub", 900
     )
-    observe(ChannelId.WB, "wb-orders", context.periods.current, "orders_units", 3500)
+    observe(ChannelId.WB, "rask-wb", context.periods.current, "orders_units", 3500)
     for channel in (ChannelId.RETAIL, ChannelId.WB):
         observe(
             channel,
@@ -400,7 +401,7 @@ def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
     assert comparison.previous_change.absolute == 40
 
 
-async def test_hybrid_report_preserves_real_retail_and_mock_markets(
+async def test_hybrid_report_uses_only_configured_sources(
     settings, tmp_path, monkeypatch
 ):
     settings.pilot_week_start = MONDAY
@@ -483,12 +484,7 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
         archive,
         reports,
         onec=settings,
-        wb=WBSettings(
-            _env_file=None, enabled=True, mode="mock", db_path=tmp_path / "wb.sqlite3"
-        ),
-        marketplace=MarketplaceSettings(
-            _env_file=None, ozon_mode="mock", yandex_mode="mock"
-        ),
+        marketplace=MarketplaceSettings(_env_file=None),
     )
     request = OwnerReportRequest(week_start=MONDAY)
     run = await service.create(request)
@@ -524,33 +520,19 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     )
     assert product_units.value == 4
     assert references[product_units.source_refs[0]].binding_key == "onec-product-lines"
-    market_rows = {row.channel: row for row in markets.payload.rows}
-    ym = {
-        row.current.definition_id: row.current for row in market_rows["yandex"].series
-    }
-    oz = {row.current.definition_id: row.current for row in market_rows["ozon"].series}
-    assert ym["realization_after_all_discounts"].value == Decimal("695")
-    assert oz["accrual_net_rub"].value == Decimal("350.10")
-    assert oz["revenue"].value == Decimal("120") and ym["revenue"].value == Decimal(
-        "755"
+    assert all(s.mode == "live" for s in snapshot.sources)
+    assert all(
+        series.current.value is None
+        for row in markets.payload.rows
+        for series in row.series
     )
-    assert any(
-        row.current.channel == "wb" and row.current.value is not None
-        for row in markets.payload.expense_series
-    )
-    assert references[ym["orders_units"].source_refs[0]].mode == "mock"
     assert (await service.create(request)).id == run.id
     assert await hybrid_archive(path, "other-owner").get(run.id) is None
     [tool] = discussion_tools(runtime, run.id).definitions
-    view = await tool.function(section=SectionId.MARKETPLACES, metric="accrual_net_rub")
+    view = await tool.function(section=SectionId.RETAIL, metric="revenue")
     assert view.run.id == run.id and view.run.mode == "hybrid"
-    assert any("Тестовые данные" in fact.text for fact in view.facts)
-
-    service.marketplace = MarketplaceSettings(
-        _env_file=None, ozon_mode="live", yandex_mode="live"
-    )
     duplicate_invoice = True
-    live_run = await service.create(request)
+    live_run = await service.resolve_owner_report(request, refresh=True)
     assert live_run.status == "ready" and live_run.id != run.id
     partial = await archive.get(live_run.id)
     available = {
@@ -560,15 +542,6 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     assert available["covered_revenue"] == revenue.value
     assert available["revenue"] is None and available["onec_shipment_revenue"] is None
     assert partial.sections[2].payload.series[0].current.value == revenue.value
-    live_keys = {"ozon-orders", "ozon-finance", "yandex-orders", "yandex-finance"}
-    live_sources = [
-        source for source in partial.sources if source.binding_key in live_keys
-    ]
-    assert {source.binding_key for source in live_sources} == live_keys
-    assert all(
-        source.mode == "live" and source.data_status == "unavailable"
-        for source in live_sources
-    )
 
     async def fail_if_called(*args, **kwargs):
         pytest.fail("Архив не должен повторно вызывать источники")
@@ -577,14 +550,9 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
         "src.reports.onec_odata.read_odata_week_snapshot", fail_if_called
     )
     monkeypatch.setattr(
-        "src.reports.owners.hybrid.collect_ozon_analytics", fail_if_called
-    )
-    monkeypatch.setattr(
-        "src.reports.owners.hybrid.collect_yandex_analytics", fail_if_called
-    )
-    monkeypatch.setattr(
         "src.reports.owners.hybrid.read_weekly_products", fail_if_called
     )
+    assert (await archive.get(run.id)).id == run.id
 
 
 async def test_scheduled_release_reuses_manual_calculation_and_returns_same_snapshot(
@@ -1423,10 +1391,7 @@ def test_year_comparison_includes_only_shared_permanent_stores(settings, tmp_pat
         hybrid_archive(tmp_path / "year.sqlite3", runtime.memory.owner_id),
         ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
         onec=settings,
-        wb=WBSettings(_env_file=None, enabled=True, mode="live"),
-        marketplace=MarketplaceSettings(
-            _env_file=None, ozon_mode="live", yandex_mode="live"
-        ),
+        marketplace=MarketplaceSettings(_env_file=None),
     )
     context = service._context(
         MonthlyOwnerReportRequest(
@@ -1439,7 +1404,8 @@ def test_year_comparison_includes_only_shared_permanent_stores(settings, tmp_pat
     observations = []
     for period, values in ((current, (110, 20, 50)), (old, (100, 10, 0))):
         source = service._source(context, "retail-odata", period, snapshot_id="fixture")
-        sources.append(source)
+        if source not in sources:
+            sources.append(source)
         observations.append(
             WeeklyObservation(
                 ChannelId.RETAIL, "revenue", sum(values), source, primary_revenue=True

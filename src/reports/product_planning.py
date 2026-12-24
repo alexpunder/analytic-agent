@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from src.analytics.demand_forecast import DemandForecast, ForecastPoint, ForecastSeries
 from src.analytics.demand_history import WEEK, DemandCutoff
-from src.analytics.wb_weekly import MOSCOW
+from src.core.config import MOSCOW
 from src.integrations.onec.odata import ODataSettings
 from src.integrations.onec.odata_planning import (
     PlanningProfile,

@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from src.analytics.demand_history import DemandHistoryInput
-from src.analytics.wb_weekly import MOSCOW
+from src.core.config import MOSCOW
 from src.integrations.onec.odata import (
     RECEIPTS,
     WEEK_HEADER_FIELDS,

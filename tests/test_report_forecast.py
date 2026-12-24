@@ -14,7 +14,6 @@ from src.core.config import AppSettings
 from src.integrations.marketplaces.config import MarketplaceSettings
 from src.integrations.onec.odata import ODataSettings
 from src.integrations.onec.odata_planning import PlanningProfile
-from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports, odata_report_scope_key
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService
@@ -53,7 +52,6 @@ async def test_report_forecast_keeps_cutoff_actuals_owner_and_exact_version(
         archive.archive,
         ODataWeekReports(archive.database, settings.owner_id),
         onec=onec,
-        wb=WBSettings(_env_file=None),
         marketplace=MarketplaceSettings(_env_file=None),
     )
     context = service._context(

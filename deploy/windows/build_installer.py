@@ -58,9 +58,6 @@ def main() -> None:
     sys.path.insert(0, str(ROOT))
     assets = (
         "skills",
-        "src/analytics/assets",
-        "src/integrations/marketplaces/assets",
-        "src/integrations/wildberries/assets",
         "src/reports/owners/assets",
     )
     launch = Path(__file__).resolve().with_name("launch_svodka.py")

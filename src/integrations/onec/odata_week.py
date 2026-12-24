@@ -12,7 +12,7 @@ from uuid import UUID
 import httpx
 from pydantic import Field, StrictBool, ValidationError
 
-from src.analytics.wb_weekly import MOSCOW
+from src.core.config import MOSCOW
 from src.integrations.onec.odata import (
     ARCHIVE_SALE_FIELDS,
     ITEM_RESOURCE,

@@ -200,7 +200,7 @@ async def compare_actuals(store, report, row, projection, progress=None):
         or selection(row, projection.level, projection.horizon) != projection.key
     ):
         raise ValueError("Несовместимый прогноз")
-    from src.analytics.wb_weekly import MOSCOW
+    from src.core.config import MOSCOW
 
     today = datetime.now(MOSCOW).date()
     cutoff = min(

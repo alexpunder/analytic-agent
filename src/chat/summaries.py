@@ -56,11 +56,7 @@ async def run_card(runtime, card, history):
     app = runtime.settings
     archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
     service = working_report_service(app, archive, database=runtime.memory.database)
-    if not (
-        service.onec.enabled
-        or service.marketplace.rask_mode != "disabled"
-        or service.wb.enabled
-    ):
+    if not (service.onec.enabled or service.marketplace.rask_mode != "disabled"):
         return Message(
             role="assistant",
             content="Подключите 1С или РАСК в настройках.",
