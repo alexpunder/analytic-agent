@@ -242,9 +242,10 @@ class Chat:
                     else None,
                 )
                 parts = owner_parts(history[first:])
-                from src.chat.evidence import trace
+                from src.chat.evidence import trace, verify_steps
 
                 await trace(self.runtime.settings, answer, parts)
+                verify_steps(answer, parts, intent)
                 if (
                     answer.owner_report_id
                     and not answer.product_action

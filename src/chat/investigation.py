@@ -52,8 +52,14 @@ async def investigate(runtime, history, status):
         with duration("tools"):
             view = await validate_call(funcs[name])(**args)
         if view.run:
-            if ident and ident != view.run.id:
+            if (ident and ident != view.run.id) or (
+                intent.period and not intent.period.matches(view.run.period)
+            ):
                 raise PeriodIssue("Разные версии исследования")
+            if any(not f.source_refs for f in view.facts):
+                raise PeriodIssue(
+                    "Нет оснований для части показателей. Проверьте версию отчёта."
+                )
             ident = view.run.id
         messages.extend(
             [
@@ -106,7 +112,13 @@ async def investigate(runtime, history, status):
     if status is not None:
         status.execution = plan.model_dump(mode="json")
         status.grounding_policy = POLICY
-        status.grounding_status = "grounded" if count else "abstained"
+        status.grounding_status = (
+            "partial"
+            if count and plan.completed < len(jobs)
+            else "grounded"
+            if count
+            else "abstained"
+        )
         status.fact_count = count
         status.owner_report_id = ident
         status.finish_reason = "stop"

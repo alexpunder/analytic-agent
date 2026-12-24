@@ -45,6 +45,24 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
     old = prior.task if prior else None
     slots = []
     if (
+        not prior
+        and not task.metrics
+        and not task.article
+        and not task.actions
+        and task.channels
+    ):
+        raise Missing(
+            task, "metric", "Какой показатель посмотреть по выбранному каналу?"
+        )
+    if (
+        not prior
+        and task.actions == ("compare",)
+        and not task.metrics
+        and not task.article
+        and not re.search("канал|магазин", s)
+    ):
+        raise Missing(task, "metric", "Какой показатель сравнить?")
+    if (
         prior
         and prior.pending == "retry"
         and old.drill

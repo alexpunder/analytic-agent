@@ -203,3 +203,25 @@ async def test_forecast_does_not_change_after_detour(local):
     c = await local.ask("Тогда на восемь")
     assert c.forecast_ref and c.forecast_ref != a.forecast_ref
     assert c.owner_report_id == a.owner_report_id
+
+
+@pytest.mark.anyio
+async def test_unverified_step_is_not_published_or_saved(local):
+    async def no_trace(*args):
+        pass
+
+    with patch("src.chat.evidence.trace", no_trace):
+        answer = await local.ask("Сколько выручки у WB за ноябрь")
+    assert "основания" in answer.content and "200" not in answer.content
+    assert not local.dialog.history
+    assert not restore(local.dialog.messages)
+
+
+@pytest.mark.anyio
+async def test_ask_for_metric_then_period(local):
+    await local.ask("Только WB")
+    assert restore(local.dialog.messages).pending == "metric"
+    await local.ask("Выручка")
+    assert restore(local.dialog.messages).pending == "period"
+    result = await local.ask("За прошлую неделю")
+    assert "Wildberries" in result.content and "200 ₽" in result.content
