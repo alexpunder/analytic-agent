@@ -10,6 +10,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from src.agent.runtime import AgentRuntime
 from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
+from src.chat.dialogue import checkpoint
 from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.intents import current, period_question, understand
@@ -148,6 +149,7 @@ class Chat:
                 if view and view.period_required:
                     answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
+                checkpoint(self.dialog.messages[:-1], answer, intent, view)
                 parts = owner_parts(history[first:])
                 from src.chat.evidence import trace
 
