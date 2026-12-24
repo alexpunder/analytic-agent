@@ -2,7 +2,7 @@
 
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from src.tools.calendar import PeriodIssue, ResolvedPeriod, parse_period, resolved
 
@@ -54,11 +54,12 @@ class Intent:
 
     def check_request(self, request, *, refresh=False, reference=False):
         expected = self.reference if reference else self.period
-        if expected and (
-            resolved(request).start,
-            resolved(request).end,
-            resolved(request).kind,
-        ) != (expected.start, expected.end, expected.kind):
+        actual = resolved(request)
+        if expected and (actual.start, actual.end, actual.kind) != (
+            expected.start,
+            expected.end,
+            expected.kind,
+        ):
             raise PeriodIssue(
                 f"Нужен период {expected.label}. Запрос других дат отклонён."
             )
@@ -66,6 +67,15 @@ class Intent:
             raise PeriodIssue("Уточните базу сравнения.")
         if refresh and "refresh" not in self.actions:
             raise PeriodIssue("Для новой версии явно попросите обновить отчёт.")
+        if not expected and "forecast" in self.actions and not refresh:
+            from src.reports.owners.periods import report_request
+
+            if (
+                resolved(request).start
+                != report_request("week", period="last_closed").week_start
+                or resolved(request).kind != "week"
+            ):
+                raise PeriodIssue("Уточните базовый период прогноза.")
         if not expected and not refresh and "forecast" not in self.actions:
             raise PeriodIssue("Уточните период сводки.")
 
@@ -74,9 +84,20 @@ current: ContextVar[Intent | None] = ContextVar("current_request", default=None)
 
 
 def understand(prompt, anchor=None):
+    # Исправление меняет объект или дату, сохраняя исходный вид поручения.
     text = re.split(
         r"\b(?:нет,? лучше|поправка|точнее|я имел в виду)\b", prompt, flags=re.I
     )[-1].strip()
+    if text != prompt.strip() and not re.search(
+        "сводк|отч[её]т|сравн|покаж|сопостав|прогноз", text, re.I
+    ):
+        original = re.split(
+            r"\b(?:нет,? лучше|поправка|точнее|я имел в виду)\b", prompt, flags=re.I
+        )[0]
+        if head := re.search(
+            r"(?:сводк\w*|отч[её]т\w*|выручк\w*|прогноз\w*)", original, re.I
+        ):
+            text = head[0] + " " + text
     s = text.casefold().replace("ё", "е")
 
     def has(pattern):
@@ -151,7 +172,7 @@ def understand(prompt, anchor=None):
         ),
         ("plan", r"сырь|план\w* выпуск|необходим\w* выпуск"),
         ("forecast", r"прогноз|спрогноз"),
-        ("compare", r"сравн|изменил|против|вклад|динамик|год к году|отклонен"),
+        ("compare", r"сравн|сопостав|изменил|против|вклад|динамик|год к году|отклонен"),
         ("product", r"товар|артикул|\bsku\b|ассортимент"),
         ("report", r"сводк|отчет|pdf|пдф"),
         ("refresh", r"\bобнови(?:ть|те)?\b|пересобер|заново из источников"),
@@ -181,4 +202,30 @@ def understand(prompt, anchor=None):
         else "previous",
         has(r"pdf|пдф"),
         reference,
+    )
+
+
+def available_period(intent, through, today):
+    """Только текущий неявный календарный срез можно укоротить по дате 1С."""
+    from src.reports.owners.models import calendar_start
+    from src.reports.owners.periods import report_request
+
+    p = intent.period
+    if not p or p.kind == "week" or through >= p.end:
+        return intent
+    if (
+        p.start != calendar_start(today, p.kind)
+        or through < p.start
+        or re.search(
+            r"по вчера|\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2}", intent.prompt, re.I
+        )
+    ):
+        raise PeriodIssue(
+            f"Запрошены даты {p.label}, а данные 1С доступны по {through:%d.%m.%Y}. Уточните период."
+        )
+    return replace(
+        intent,
+        period=resolved(
+            report_request(p.kind, start=p.start, available=through, today=today)
+        ),
     )

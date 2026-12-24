@@ -387,9 +387,19 @@ def register_products(
                 if intent.article:
                     query = intent.article
                     level = "product"
-                if action == "predict":
-                    import re
+                import re
 
+                if match := re.search(r"топ[ -]?(\d+)", intent.prompt, re.I):
+                    limit = int(match[1])
+                    if not 1 <= limit <= 10:
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="В чате доступны от одной до десяти позиций рейтинга.",
+                        )
+                    action = "rank"
+                    if "units" in intent.metrics:
+                        sort_by = "units"
+                if action == "predict":
                     s = intent.prompt.lower()
                     if "групп" in s or "категори" in s:
                         level = "group"

@@ -130,6 +130,22 @@ def register_working_owner_tools(
             service = working_report_service(
                 app, archive, database=runtime.memory.database
             )
+            task = request_scope.get()
+            if task and task.period:
+                calendar_kind = task.period.kind
+                week_start = task.period.start if calendar_kind == "week" else None
+                month_start = task.period.start if calendar_kind != "week" else None
+                through = task.period.end if calendar_kind != "week" else None
+                period = None
+            if task and "refresh" in task.actions:
+                refresh = True
+                if not task.period:
+                    if not focus:
+                        return OwnerReportView(
+                            notice="Для обновления выберите отчёт или период.",
+                            clarification_required=True,
+                        )
+                    week_start = month_start = period = through = None
             kind = calendar_kind or ("month" if month_start else "week")
             day = week_start or month_start
             if refresh and not day and not period and focus:
@@ -175,7 +191,8 @@ def register_working_owner_tools(
             return OwnerReportView(notice=str(exc), clarification_required=True)
         except RaskError:
             return OwnerReportView(
-                notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках."
+                notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках.",
+                clarification_required=True,
             )
         except OwnerReportBusy:
             return OwnerReportView(
@@ -217,6 +234,14 @@ def register_working_owner_tools(
             ID, состояние и проверенные факты выбранного снимка.
         """
         intent = request_scope.get()
+        if (
+            intent
+            and selection == "latest"
+            and not any(
+                k in intent.prompt.lower() for k in ("последн", "архив", "свеж")
+            )
+        ):
+            selection = "active"
         if intent and intent.period:
             versions = await archive.recent_ready(all_versions=True)
             match = next(

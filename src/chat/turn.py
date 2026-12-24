@@ -76,6 +76,19 @@ class Chat:
                     else None
                 )
                 intent = understand(prompt, active.period if active else None)
+                if (
+                    intent.period
+                    and intent.period.kind != "week"
+                    and "open" not in intent.actions
+                ):
+                    from src.chat.intents import available_period
+                    from src.integrations.onec.odata import ODataSettings
+
+                    cfg = ODataSettings()
+                    if cfg.enabled and cfg.report_through:
+                        intent = available_period(
+                            intent, cfg.report_through, moscow_today()
+                        )
                 intent = bind(intent, self.dialog.messages, focus)
                 current.set(intent)
                 prompt = intent.prompt
@@ -122,6 +135,16 @@ class Chat:
                     )
                 ):
                     answer.attachment = True
+                if (
+                    answer.owner_report_id
+                    and not answer.product_action
+                    and "report" in intent.actions
+                    and re.search("собери|подготовь|сформируй|pdf|пдф", prompt, re.I)
+                    and not re.search("без (?:pdf|пдф)", prompt, re.I)
+                ):
+                    answer.attachment = True
+                if re.search("без (?:pdf|пдф)|только текст", prompt, re.I):
+                    answer.attachment = False
                 if answer.owner_report_id:
                     notify("Готовлю показатели для чата…")
                     await illustrate(self.runtime.settings, answer, prompt, view)

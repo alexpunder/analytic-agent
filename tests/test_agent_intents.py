@@ -37,3 +37,25 @@ def test_task_boundaries():
         )
     finally:
         turn_day.reset(token)
+
+
+def test_only_current_calendar_slice_can_be_capped():
+    from src.chat.intents import available_period
+
+    token = turn_day.set(date(2026, 12, 24))
+    try:
+        cap = date(2026, 12, 20)
+        assert (
+            available_period(
+                understand("Сводка за текущий месяц"), cap, date(2026, 12, 24)
+            ).period.end
+            == cap
+        )
+        with pytest.raises(PeriodIssue):
+            available_period(
+                understand("С начала месяца по вчера"), cap, date(2026, 12, 24)
+            )
+        assert understand("Сводка с 14 по 20 декабря 2026").period.end == cap
+        assert "compare" in understand("Сопоставь оборот с предыдущим периодом").actions
+    finally:
+        turn_day.reset(token)

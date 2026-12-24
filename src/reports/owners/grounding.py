@@ -156,7 +156,17 @@ def owner_answer(
         if isinstance(run.period, MonthPeriod)
         else "Недельный отчёт по подключённым источникам",
     }[run.mode]
-    text = f"{label} за **{period}**, версия {run.revision}.{completeness[run.data_status]} ID: `{run.id}`."
+    state = completeness[run.data_status]
+    if (
+        run.mode == "hybrid"
+        and run.data_status == "partial"
+        and view.notice
+        and view.notice.startswith("Выручка за ")
+    ):
+        state = ""
+    if isinstance(run.period, MonthPeriod) and run.period.partial:
+        state = " Календарный период ещё не закрыт." + state
+    text = f"{label} за **{period}**, версия {run.revision}.{state} ID: `{run.id}`."
     if run.mode == "live":
         text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:

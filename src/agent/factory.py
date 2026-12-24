@@ -30,6 +30,9 @@ def build_agent(
     timeout_seconds: float,
     instructions: str | None = None,
 ) -> Agent:
+    from src.chat.intents import current
+    from src.skills.routing import scope_tools, select
+
     if instructions is None:
         instructions = f"{SYSTEM_INSTRUCTIONS}\n\n{PRESENTATION_INSTRUCTIONS}"
         if OWNER_TOOLS.intersection(runtime.tools.names):
@@ -54,8 +57,6 @@ def build_agent(
                 "Последний отчёт всего архива — только по явной просьбе selection=latest."
             )
             instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel. Для прогноза используй action=predict. Слово «товар» требует level=product, даже если его название похоже на категорию. Для рейтинга товаров action=rank. Для задач с товарами и прогнозом вызывай сразу analyze_products, передавай даты в нём. Не повторяй одинаковые операции."
-        from src.chat.intents import current
-        from src.skills.routing import select
 
         intent = current.get()
         names, content = select(runtime, intent)
@@ -66,11 +67,15 @@ def build_agent(
             )
         if intent and intent.period:
             instructions += f"\nПроверенный основной период {intent.period.kind} {intent.period.label}."
+
     return Agent(
         model,
         instructions=instructions,
-        tools=runtime.tools.agent_tools(
-            reuse_results="analyze_products" in runtime.tools.names
+        tools=scope_tools(
+            runtime.tools.agent_tools(
+                reuse_results="analyze_products" in runtime.tools.names
+            ),
+            current.get(),
         ),
         retries={"output": 1, "tools": 0},
         model_settings={

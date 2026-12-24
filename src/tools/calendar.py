@@ -49,10 +49,16 @@ def parse_period(
     """Извлечь основной период. Сравнение с предыдущим и горизонт прогноза не меняют его."""
     now = today or periods.moscow_today()
     s = " ".join(text.lower().replace("ё", "е").split())
+    s = re.sub(r"\bнедел(?:ю|я) назад\b", "прошлую неделю", s)
+    if re.search(
+        r"\b(?:сегодня|позавчера|вчера|вчерашн\w*|прошедш\w+ сутки|квартал\w*)\b",
+        s.replace("по вчера", ""),
+    ):
+        raise PeriodIssue(LIMITATION)
     if re.search(
         r"\b(?:за вчера|вчерашн\w*|за сегодня|с понедельника|(?:за |за последние |последние )\d+ (?:дн\w*|сут\w*)|(?:эту|текущ\w*|нынешн\w*) недел\w*)\b",
         s,
-    ) or re.search(r"с \d+ (?:[а-я]+ )?(?:по|до) \d+ ", s):
+    ):
         raise PeriodIssue(LIMITATION)
 
     def build(kind, start):
@@ -65,6 +71,17 @@ def parse_period(
         if not anchor:
             raise PeriodIssue("Уточните, перед каким отчётом нужна неделя.")
         return build("week", anchor.start - timedelta(days=anchor.start.weekday() + 7))
+    if span := re.search(
+        r"\b(\d{1,2})\s*(?:–|—|-|по)\s*(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b(?: (\d{4}))?",
+        s,
+    ):
+        month = next(n for n, stem in enumerate(MONTHS, 1) if span[3].startswith(stem))
+        year = int(span[4] or now.year - (month > now.month))
+        s = (
+            s[: span.start()]
+            + f"{year}-{month:02}-{int(span[1]):02}–{year}-{month:02}-{int(span[2]):02}"
+            + s[span.end() :]
+        )
     iso = re.findall(r"\b(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", s)
     if iso:
         try:

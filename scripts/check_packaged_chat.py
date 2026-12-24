@@ -43,7 +43,26 @@ def main():
 
     if not Path(src.agent.runtime.__file__).is_relative_to(lib):
         parser.error("Не удалось загрузить код из пакета.")
-    with synthetic():
+    from scripts.check_agent_matrix import seed
+    from src.chat.turn import Chat
+
+    async def offline():
+        runtime = src.agent.runtime.create_runtime()
+        if len(runtime.skills.list()) != 23:
+            raise RuntimeError("Неполный комплект навыков.")
+        base, forecast = await seed(runtime)
+        for dialog, query, expected in [
+            (base, "Покажи ABC WB", "TEA6"),
+            (base, "Сценарий TEA6 WB цена +10%", "48,40"),
+            (forecast, "Сравни методы прогноза", "MAE"),
+        ]:
+            answer = await Chat(runtime, dialog).ask(query)
+            if answer.failed or expected not in answer.content or not answer.evidence:
+                raise RuntimeError("Не прошла проверка инструментов из пакета.")
+        print("23 procedures, summary PDF, ABC, forecast and scenario verified")
+
+    with synthetic(fixed=True):
+        asyncio.run(offline())
         tools = working_chat_tools(src.agent.runtime.create_runtime()).agent_tools(
             reuse_results=True
         )
@@ -53,7 +72,20 @@ def main():
         values = dotenv_values(root / ".env")
         for key in ("YANDEX_AISTUDIO_API_KEY", "YANDEX_AISTUDIO_FOLDER_ID"):
             os.environ[key] = values.get(key) or os.getenv(key, "")
-        asyncio.run(run(args.cases or range(1, 31)))
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        from scripts.desktop_score import valid
+
+        selected = args.cases or range(1, 31)
+        with redirect_stdout(io.StringIO()) as buffer:
+            asyncio.run(run(selected, series="packaged"))
+        records = [json.loads(line) for line in buffer.getvalue().splitlines()]
+        failed = [r["case"] for r in records if not valid(r)]
+        print(f"Packaged chat: {len(records)} runs, failed IDs {failed}")
+        if failed or len(records) != len(selected):
+            raise RuntimeError("Packaged chat did not match reference cases.")
     for handle in dll:
         handle.close()
 

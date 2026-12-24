@@ -43,3 +43,27 @@ def test_independent_tasks_and_recommendations():
             )
 
     asyncio.run(run())
+
+
+def test_cancelled_turn_preserves_previous_report(monkeypatch):
+    async def cancel(*args, **kwargs):
+        raise asyncio.CancelledError
+        yield ""
+
+    monkeypatch.setattr("src.chat.turn.stream_reply", cancel)
+
+    async def run():
+        with synthetic(fixed=True) as state:
+            chat = Chat(create_runtime(), new_dialog())
+            a = await chat.ask("отчёт", card=summary_cards()[0])
+            size = len(chat.dialog.history)
+            r = await chat.ask("Покажи выручку")
+            assert r.failed and "отменено" in r.content
+            saved = await open_dialog(chat.runtime.memory, chat.dialog.id)
+            assert (
+                len(saved.history) == size
+                and saved.messages[-3]["owner_report_id"] == a.owner_report_id
+            )
+            assert state.collections == 1
+
+    asyncio.run(run())

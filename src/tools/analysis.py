@@ -45,7 +45,10 @@ def tasks(intent):
 
     jobs = []
     if "scenario" in intent.actions:
-        return ["simulate_scenario"]
+        jobs.append("simulate_scenario")
+        if "quality" in intent.actions:
+            jobs.append("check_coverage")
+        return jobs
     if (
         has("по дням|по месяцам|временной ряд|дневн.*выруч")
         and not intent.article
@@ -202,6 +205,11 @@ class Analysis:
         if not cat or cat.report_id != self.report.id:
             raise PeriodIssue("Каталог этой версии недоступен.")
         self.catalog = cat
+        if bad := set(cat.incomplete).intersection(i.channels or cat.incomplete):
+            labels = ", ".join(CHANNELS[c] for c in sorted(bad))
+            raise PeriodIssue(
+                f"Товарные строки не прошли сверку со сводкой по каналам {labels}. Уточните другой канал или обновите данные. Итог по позициям не подтверждён."
+            )
         rows = [r for r in cat.rows if not i.channels or r.channel in i.channels]
         if not all_rows:
             rows = [

@@ -306,6 +306,7 @@ async def test_channel_contributions_and_zero_base(service):
     from src.reports.owners.comparison import deviation_facts
 
     drivers = deviation_facts(first, "previous", "drivers", "ozon")
+    assert drivers.show_all
     assert "30" in drivers.facts[0].text and "не установлена" in drivers.notice
     assert deviation_facts(first, "previous", "stores").notice
     assert deviation_facts(first, "selected", "drivers", "wb").notice

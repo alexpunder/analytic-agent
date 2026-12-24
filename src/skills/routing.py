@@ -65,3 +65,40 @@ def select(runtime, intent):
             content += step.instructions + "\n"
             chosen.append(name + "@" + step.info.version)
     return chosen, content
+
+
+def scope_tools(tools, intent):
+    """Исключить параллельный вызов нерелевантного инструмента для однозначных операций."""
+    if not intent:
+        return tools
+    s = intent.prompt.lower()
+    actions = set(intent.actions)
+    if "plan" in actions:
+        selected = {"plan_products"}
+    elif (
+        intent.article
+        or "product" in actions
+        or "forecast" in actions
+        or re.search("карточк|товарн|топ.*шт", s)
+    ):
+        selected = {"analyze_products"}
+    elif "compare" in actions or re.search("снижени|упали|падени", s):
+        selected = (
+            {"compare_revenue"}
+            if (not intent.metrics or intent.metrics == ("revenue",))
+            and "динамик" not in s
+            else {"get_owner_report", "create_owner_report"}
+        )
+    elif "refresh" in actions:
+        selected = {"create_owner_report"}
+    elif "open" in actions:
+        selected = {"get_owner_report"}
+    elif "report" in actions or intent.metrics:
+        selected = (
+            {"create_owner_report"}
+            if intent.period
+            else {"get_owner_report", "create_owner_report"}
+        )
+    else:
+        return tools
+    return [t for t in tools if t.name in selected] or tools

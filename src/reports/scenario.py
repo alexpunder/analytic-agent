@@ -100,7 +100,10 @@ async def scenario(a):
         old = before[key]
         new = getattr(result, key)
         lines.append(
-            f"{title} · факт {number(old)} → вариант {number(new)} {unit}, изменение {number(new - old)} {unit}."
+            f"{title} · факт {number(old)} → вариант {number(new)} {unit}, изменение {number(new - old)} {unit}".rstrip(
+                "."
+            )
+            + "."
             if old is not None
             else title + " · нет полной базы для сравнения."
         )
