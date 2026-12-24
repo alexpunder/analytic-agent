@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 from contextlib import redirect_stdout
@@ -91,11 +92,30 @@ async def regression(folder, meter):
         raise ValueError("Неполная контрольная серия")
 
 
-def report(folder):
+def read_cases(folder):
+    """Отбрасывать неполные серии и повторные попытки, даже при локальном чтении."""
     rows = [
         json.loads(line)
         for line in (folder / "cases.jsonl").read_text("utf8").splitlines()
     ]
+    keys = [r["case"] for r in rows]
+    if not keys:
+        raise ValueError("Нет завершённых сценариев")
+    if isinstance(keys[0], int):
+        expected = list(range(1, 181))
+    elif keys[0] == "L1":
+        expected = ["L1", "L2", "L3"]
+    else:
+        from scripts.agent_field_cases import protocol
+
+        expected = [case.key for case in protocol()]
+    if keys != expected or any(r["meter"]["uncertain"] for r in rows):
+        raise ValueError("Неполная серия, повторы или неопределённые расходы")
+    return rows
+
+
+def report(folder):
+    rows = read_cases(folder)
     for group in ("all", "qwen", "local"):
         sample = [
             r
@@ -117,8 +137,10 @@ def report(folder):
 
 
 def main():
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("regression", "report"))
+    parser.add_argument("action", choices=("regression", "field", "cold", "report"))
+    parser.add_argument("--paid-live", action="store_true")
     parser.add_argument("--series", required=True)
     parser.add_argument("--paid", action="store_true")
     args = parser.parse_args()
@@ -132,8 +154,24 @@ def main():
             meter = Measure(budget)
             if meter.usage()["http"]:
                 parser.error("Серия уже есть в журнале")
-            folder.mkdir(parents=True, exist_ok=False)
-            asyncio.run(regression(folder, meter))
+            if args.action == "regression":
+                folder.mkdir(parents=True, exist_ok=False)
+                asyncio.run(regression(folder, meter))
+            else:
+                if not args.paid_live:
+                    parser.error("Рабочий профиль требует --paid-live")
+                from scripts.agent_field import cold, field
+                from src.validation.archive import Run
+
+                folder.mkdir(
+                    parents=True,
+                    exist_ok=args.action == "field"
+                    and (folder / "versions.json").exists(),
+                )
+                if args.action == "cold":
+                    asyncio.run(cold(folder, meter))
+                else:
+                    asyncio.run(field(folder, meter, Run.open("final24")))
     report(folder)
 
 

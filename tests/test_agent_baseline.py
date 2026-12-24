@@ -39,3 +39,17 @@ def test_unknown_stops_paid_run_after_logging(tmp_path):
     with pytest.raises(RuntimeError):
         Regression(path, meter).write('{"case":32,"valid":false,"seconds":0}\n')
     assert json.loads(path.read_text("utf8"))["meter"]["uncertain"]
+
+
+@pytest.mark.parametrize("ids", [("L1", "L2"), ("L1", "L1", "L3"), ("L1", "L2", "L3")])
+def test_local_report_rejects_missing_or_repeated_cases(tmp_path, ids):
+    from scripts.agent_baseline import read_cases
+
+    with (tmp_path / "cases.jsonl").open("w") as log:
+        for key in ids:
+            print(json.dumps({"case": key, "meter": {"uncertain": False}}), file=log)
+    if ids == ("L1", "L2", "L3"):
+        assert len(read_cases(tmp_path)) == 3
+    else:
+        with pytest.raises(ValueError):
+            read_cases(tmp_path)
