@@ -24,6 +24,7 @@ TITLES = {
     "product_contributions": "Вклад товаров",
     "review_forecast": "Проверка прогноза",
     "evaluate_forecast": "Прогноз и факт",
+    "simulate_scenario": "Условный вариант",
     "check_coverage": "Полнота и источники",
     "define_metric": "Методика расчёта",
     "measure_performance": "Показатели и сравнение",
@@ -42,6 +43,8 @@ def tasks(intent):
         return bool(re.search(pattern, s))
 
     jobs = []
+    if "scenario" in intent.actions:
+        return ["simulate_scenario"]
     if (
         has("по дням|по месяцам|временной ряд|дневн.*выруч")
         and not intent.article
@@ -241,7 +244,11 @@ class Analysis:
         refs = ()
         from src.analytics.drivers import anomaly, breakdown, product_changes
 
-        if name in {"evaluate_forecast", "review_forecast"}:
+        if name == "simulate_scenario":
+            from src.reports.scenario import scenario
+
+            lines, refs = await scenario(self)
+        elif name in {"evaluate_forecast", "review_forecast"}:
             from src.reports.forecast_review import review
 
             lines, refs = await review(self, name == "evaluate_forecast")

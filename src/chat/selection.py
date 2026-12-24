@@ -22,6 +22,16 @@ def bind(intent, messages, focus):
         ),
         {},
     )
+    scenario_id = next(
+        (
+            m["selection"]["scenario"]
+            for m in reversed(messages)
+            if m.get("owner_report_id") == focus[0]
+            and m.get("selection", {}).get("scenario")
+        ),
+        None,
+    )
+    intent = replace(intent, scenario_id=scenario_id)
     text = intent.prompt.lower().replace("ё", "е")
     rank = re.search(
         r"\b(перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)\w* (?:позици|товар|строк|мест)|(?:позиц\w+|строк\w+|номер|место)\s*№?\s*(\d+)",

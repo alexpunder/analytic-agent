@@ -46,6 +46,7 @@ class Intent:
     reference: ResolvedPeriod | None = None
     catalog_id: str | None = None
     uid: str | None = None
+    scenario_id: str | None = None
 
     @property
     def channel(self):
@@ -126,7 +127,7 @@ def understand(prompt, anchor=None):
     for action, pattern in [
         (
             "scenario",
-            r"что (?:будет,? )?если|сценари|безубыточ|какую цену|на сколько может|при какой цене",
+            r"что (?:будет,? )?если|сценари|безубыточ|минимальн.*цен|минимальн.*объем|сколько нужно продать|какую цену|на сколько может|при какой цене",
         ),
         (
             "quality",
