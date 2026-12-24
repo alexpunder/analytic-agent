@@ -16,6 +16,11 @@ QLabel#brand {font-size:17pt;font-weight:700;color:#136860;}
 QLabel#hint {color:#576c82;font-size:9pt;}
 QLabel#warn {color:#98582f;background:#fff2df;padding:8px;border-radius:6px;}
 QLabel#copy {font-size:11pt;}
+QLabel#graphTitle {font-size:11pt;font-weight:600;}
+QFrame#metric {background:#f0f5f8;border-radius:9px;}
+QLabel#amount, QLabel#gain, QLabel#loss {font-size:13pt;font-weight:600;}
+QLabel#gain {color:#067366;}
+QLabel#loss {color:#b24d34;}
 QPushButton {background:#fff; border:1px solid #d7e0e9;padding:9px 13px;border-radius:8px;font-weight:500;}
 QPushButton:hover {background:#edf6f6;border-color:#98bebc;}
 QPushButton#primary {background:#116c64;color:white;border:1px solid #116c64;}

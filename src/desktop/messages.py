@@ -20,6 +20,7 @@ from src.chat.mail import DELIVERY_TEXT, send_document
 from src.chat.messages import Message, visible_text
 from src.desktop.widgets import button, panel, text
 from src.preferences.checks import AI, ONEC, RASK, SMTP
+from src.reports.formatting import exact_label
 
 
 class Editor(QPlainTextEdit):
@@ -122,17 +123,69 @@ def save(win, m):
         win.launch(copy, error="Выберите новое имя PDF и доступную папку.")
 
 
+def highlight_row(items):
+    from src.desktop.plots import number
+
+    widget, layout = panel("actions", True, 0)
+    for item in items:
+        value = number(item.value)
+        if value is None:
+            continue
+        block, stack = panel("metric", margin=9)
+        stack.setSpacing(3)
+        stack.addWidget(text(item.label, "hint"))
+        positive = item.signed and value > 0
+        negative = item.signed and value < 0
+        name = "gain" if positive else "loss" if negative else "amount"
+        prefix = "+" if positive else ""
+        stack.addWidget(text(f"{prefix}{exact_label(value)} {item.unit}", name))
+        layout.addWidget(block, 3 if not item.signed else 2)
+    return widget
+
+
+def response(layout, body, message):
+    # Скрываем только длинный список фактов, сохраняя заголовок и оговорки.
+    if not message.plots and not message.highlights:
+        layout.addWidget(text(body, "copy", markdown=True))
+        return
+    blocks = body.split("\n\n")
+    details = None
+    if message.plots and len(blocks) > 1 and blocks[1].startswith("- "):
+        rows = blocks[1].splitlines()
+        if len(rows) > 3 or len(blocks[1]) > 420 or message.highlights:
+            skip = 1 if rows[0].startswith("- Выручка за ") else 0
+            details = "\n".join(rows[skip:])
+            blocks[1] = "\n".join(rows[:skip])
+    layout.addWidget(text("\n\n".join(filter(None, blocks)), "copy", markdown=True))
+    if message.highlights:
+        layout.addWidget(highlight_row(message.highlights))
+    if details:
+        content = text(details, "copy", markdown=True)
+        content.hide()
+
+        def toggle():
+            content.setVisible(content.isHidden())
+            expand.setText(
+                "Показать подробности" if content.isHidden() else "Свернуть подробности"
+            )
+
+        expand = button("Показать подробности", toggle, "flat")
+        layout.addWidget(expand, 0, Qt.AlignLeft)
+        layout.addWidget(content)
+
+
 def bubble(win, raw):
-    from src.desktop.plots import plot
+    from src.desktop.plots import Charts
 
     m = Message.model_validate(raw)
     user = m.role == "user"
     widget, b = panel("you" if user else "panel")
     b.addWidget(text("Вы" if user else "Сводка", "hint"))
     body = visible_text(m.content) if not user else m.content
-    b.addWidget(
-        text(re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body), "copy", markdown=not user)
-    )
+    if user:
+        b.addWidget(text(body, "copy"))
+    else:
+        response(b, re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body), m)
     for warning in m.warnings:
         b.addWidget(text(warning, "warn"))
     if m.failed or any(
@@ -151,10 +204,8 @@ def bubble(win, raw):
         view.setMinimumHeight(190)
         view.resizeRowsToContents()
         b.addWidget(view)
-    for chart in m.plots:
-        b.addWidget(text(f"{chart.title} · {chart.unit}"))
-        b.addWidget(plot(chart))
-        b.addWidget(text("Пропуски означают отсутствие данных.", "hint"))
+    if m.plots:
+        b.addWidget(Charts(m.plots))
     if m.attachment:
         b.addWidget(text(m.document_name or "PDF по сохранённой версии"))
         actions, row = panel("actions", True, 0)

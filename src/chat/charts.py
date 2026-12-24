@@ -188,6 +188,21 @@ async def illustrate(app, message, prompt, view):
                 message.plots.append(build())
                 return
         if (
+            view
+            and not message.forecast_ref
+            and not message.attachment
+            and (
+                view.plan_id
+                or not view.facts
+                or any(
+                    f.section
+                    in {"Товары", "Методика", "Динамика", "Прогноз", "Прогноз спроса"}
+                    for f in view.facts
+                )
+            )
+        ):
+            return
+        if (
             not message.forecast_ref
             and not message.attachment
             and not re.search("выручк|марж|график|диаграмм|гистограмм", prompt, re.I)

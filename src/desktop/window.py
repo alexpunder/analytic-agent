@@ -133,7 +133,19 @@ class Window(QMainWindow):
             bubble(self, raw)
         self.feed.addStretch()
         self.input.setFocus()
-        QTimer.singleShot(0, self.bottom)
+        QTimer.singleShot(0, self.show_answer)
+
+    def show_answer(self):
+        if (
+            self.dialog.messages
+            and self.dialog.messages[-1].get("plots")
+            and self.feed.count() >= 2
+        ):
+            message = self.feed.itemAt(self.feed.count() - 2).widget()
+            if message:
+                self.scroll.verticalScrollBar().setValue(message.y())
+                return
+        self.bottom()
 
     def bottom(self):
         bar = self.scroll.verticalScrollBar()

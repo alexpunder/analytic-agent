@@ -191,3 +191,122 @@ def test_settings_and_summaries(qt, tmp_path, monkeypatch):
         win.select(win.history.item(0))
         assert win.dialog.messages[-1]["attachment"] and state.collections == 1
         win.close()
+
+
+def test_interactive_charts(qt):
+    from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from src.chat.messages import Chart
+    from src.desktop.plots import Charts
+
+    bars = Chart(
+        title="По каналам",
+        unit="₽",
+        series={
+            "Ранее": {"А": "0", "Б": None, "В": "-5"},
+            "Сейчас": {"А": "12000.0102", "Б": "12", "В": "0"},
+        },
+    )
+    line = Chart(
+        title="Динамика",
+        unit="шт.",
+        kind="line",
+        series={"Продажи": {"Пн": "10", "Вт": None, "Ср": "12"}},
+    )
+    graph = Charts([bars, line])
+    graph.resize(560, 400)
+    graph.show()
+    QTest.qWait(20)
+    canvas = graph.canvas
+    pos = canvas.getViewBox().mapViewToScene(QPointF(0, 0)).toPoint()
+    pos.setY(canvas.height() // 2)
+    QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=pos)
+    assert canvas.pinned and canvas.tip.isVisible()
+    assert "0 ₽" in canvas.tip.text() and "12\u202f000,0102 ₽" in canvas.tip.text()
+    canvas.hover(canvas.getViewBox().mapViewToScene(QPointF(1, 2)))
+    assert canvas.marker.value() == 0
+    QTest.mouseClick(canvas.viewport(), Qt.LeftButton, pos=pos)
+    assert not canvas.pinned
+    canvas.inspect(1)
+    assert "нет данных" in canvas.tip.text()
+
+    graph.switches["Ранее"].click()
+    canvas.inspect(1)
+    assert "Ранее" not in canvas.tip.text()
+    graph.switches["Сейчас"].click()
+    assert graph.switches["Сейчас"].isChecked()
+
+    def wheel(modifier):
+        event = QWheelEvent(
+            pos,
+            canvas.viewport().mapToGlobal(pos),
+            QPoint(),
+            QPoint(0, 120),
+            Qt.NoButton,
+            modifier,
+            Qt.ScrollUpdate,
+            False,
+        )
+        QApplication.sendEvent(canvas.viewport(), event)
+        return event
+
+    before = canvas.viewRange()
+    assert not wheel(Qt.NoModifier).isAccepted()
+    assert canvas.viewRange() == before
+    wheel(Qt.ControlModifier)
+    assert canvas.viewRange() != before and graph.reset.isVisible()
+    graph.reset.click()
+    assert graph.reset.isHidden()
+    graph.selector.setCurrentIndex(1)
+    assert list(canvas.items_by_name) == ["Продажи"] and not canvas.pinned
+    canvas.inspect(1)
+    assert "нет данных" in canvas.tip.text()
+    opened = []
+
+    def close_graph():
+        dialog = qt.activeModalWidget()
+        opened.append(dialog.findChild(Charts).selector.currentIndex())
+        dialog.reject()
+
+    QTimer.singleShot(20, close_graph)
+    graph.expand()
+    assert opened == [1]
+    graph.close()
+
+
+def test_restore_chart_bubble_and_toggle_details(qt, tmp_path):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    from src.chat.messages import Chart, Highlight, Message
+    from src.desktop.plots import Charts
+    from src.desktop.window import Window
+    from src.preferences.profile import Profile
+
+    win = Window(Profile(tmp_path))
+    win.resize(780, 530)
+    win.show()
+    answer = Message(
+        role="assistant",
+        content="Сводка. Данные частичные.\n\n- Детали",
+        highlights=[Highlight(label="Выручка", value="120000", unit="₽")],
+        plots=[Chart(title="Продажи", unit="шт.", series={"Сейчас": {"Товар": "12"}})],
+    )
+    win.dialog.messages = [{"role": "user", "content": "Покажи отчёт"}, answer.saved()]
+    win.render()
+    QTest.qWait(50)
+    assert win.scroll.findChild(Charts).isVisible()
+    assert not win.scroll.horizontalScrollBar().maximum()
+    toggle = next(
+        b
+        for b in win.scroll.findChildren(QPushButton)
+        if b.text() == "Показать подробности"
+    )
+    toggle.click()
+    assert toggle.text() == "Свернуть подробности"
+    win.render()
+    QTest.qWait(10)
+    win.close()
