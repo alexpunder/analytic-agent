@@ -318,25 +318,53 @@ class LiveRask:
         points = []
         if calendar:
             months = await self.months(market, seller)
+            # Отрезки РАСК заканчиваются и в воскресенье, и на границе месяца.
+            # Один пакет на несколько месяцев, покрытие проверяем для каждого.
+            try:
+                parts = await self.weekly(market, seller, start, end)
+            except RaskError:
+                parts = {}
             for a, b in slices(start, end):
-                if (
-                    a.day == 1
-                    and b.day == monthrange(a.year, a.month)[1]
-                    and a in months
-                ):
-                    points.append((a, months[a]))
-                    notes.append("ОПиУ")
-                    continue
-                try:
-                    parts = await self.weekly(market, seller, a, b)
-                    value = combine(parts, a, b)
-                except RaskHttpError:
-                    raise
-                if value is None:
-                    value, _ = await self.general(market, seller, a, b)
-                    notes.append("Общий")
+                base = (
+                    months.get(a)
+                    if a.day == 1 and b.day == monthrange(a.year, a.month)[1]
+                    else None
+                )
+                detail = combine(parts, a, b)
+                basis = "По неделям"
+                if detail is None:
+                    try:
+                        detail, _ = await self.general(market, seller, a, b)
+                        basis = "Общий"
+                    except (RaskError, KeyError, ValueError, TypeError):
+                        if base is None:
+                            raise
+                if base is None:
+                    value = detail
+                    notes.append(basis)
+                elif detail is None:
+                    value = base
+                    notes.append("ОПиУ без полной детализации заказов и прибыли")
                 else:
-                    notes.append("По неделям")
+                    # ОПиУ содержит EBITDA и чистую прибыль. Это другие показатели.
+                    changes = {"profit": detail.profit}
+                    if (
+                        detail.orders_units is not None
+                        and detail.orders_value is not None
+                    ):
+                        changes.update(
+                            orders_units=detail.orders_units,
+                            orders_value=detail.orders_value,
+                        )
+                        if (
+                            base.orders_units is not None
+                            and base.orders_units != detail.orders_units
+                        ):
+                            notes.append(
+                                f"{a:%m.%Y} заказы в ОПиУ {base.orders_units} шт., в «{basis}» {detail.orders_units} шт."
+                            )
+                    value = base.model_copy(update=changes)
+                    notes.append(f"ОПиУ, заказы и операционная прибыль из «{basis}»")
                 points.append((a, value))
         else:
             parts = await self.weekly(market, seller, start, end)

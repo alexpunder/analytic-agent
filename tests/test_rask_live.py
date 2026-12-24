@@ -94,3 +94,84 @@ async def test_live_all_pages(bad):
                 await api.products("wb", "2", start, end)
         else:
             assert len(await api.products("wb", "2", start, end)) == 101
+
+
+@pytest.mark.parametrize("complete", [True, False])
+async def test_calendar_keeps_opiu_sales_and_uses_matching_week_parts_for_orders_and_profit(
+    complete,
+):
+    from src.integrations.marketplaces.rask_live import GENERAL, OPIU
+
+    def handle(req):
+        if req.url.path == OPIU:
+            return httpx.Response(
+                200,
+                json={
+                    "currency": "RUB",
+                    "opiu": [
+                        {
+                            "nachaloMes": "2026-11-01T00:00:00Z",
+                            "realizaciyaDoSppSum": 100,
+                            "itogoKolvoRealizovannogoTovaraSht": 5,
+                            "operacionnayaPribylEbitdaSum": 99,
+                            "zakazySht": 40,
+                            "sebestoimostSum": -30,
+                        }
+                    ],
+                },
+            )
+        if req.url.path == GENERAL:
+            return httpx.Response(200, json={"details": []})
+        assert req.url.path == WEEKLY
+        stamps = req.url.params.get_list("dateEndWeekWb")
+        periods = [
+            {
+                "dateEndWeekWb": t,
+                "periodName": f"Месяц ({a:02}.11-{int(t[8:10]):02}.11)",
+            }
+            for t, a in zip(stamps, [1, 2, 9, 16, 23, 30], strict=True)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "currency": "RUB",
+                "periods": periods,
+                "details": [
+                    dict(
+                        p,
+                        realizatsiyaSht=1,
+                        realizatsiyaDoSppSum=20,
+                        zakazySht=3,
+                        zakazyDoSppSum=25,
+                        operatsionnayaPribylSum=-1,
+                    )
+                    for p in periods
+                    if complete or p != periods[1]
+                ],
+            },
+        )
+
+    async with LiveRask(
+        SecretStr("fixture"), transport=httpx.MockTransport(handle)
+    ) as api:
+        totals, notes, _ = await api.period(
+            "wb", "2", date(2026, 11, 1), date(2026, 11, 30), calendar=True
+        )
+        assert (totals.revenue, totals.realized_units, totals.cost, totals.ebitda) == (
+            100,
+            5,
+            30,
+            99,
+        )
+        if complete:
+            assert (totals.orders_units, totals.orders_value, totals.profit) == (
+                18,
+                150,
+                -6,
+            )
+            assert "40 шт." in notes
+        else:
+            assert (
+                totals.orders_units == 40
+                and totals.orders_value is totals.profit is None
+            )

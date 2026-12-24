@@ -324,7 +324,7 @@ async def read_live_sources(context, settings, trend):
                     period=period,
                     retrieved_at=datetime.now(UTC),
                     adapter_version=binding.provider,
-                    methodology_version="rask-calendar-v1"
+                    methodology_version="rask-calendar-v2"
                     if isinstance(period, MonthPeriod)
                     else "rask-week-v2",
                     data_status="complete" if values else "unavailable",

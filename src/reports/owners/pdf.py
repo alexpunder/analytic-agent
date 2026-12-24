@@ -1454,6 +1454,11 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     )
 
     chapter("Маркетплейсы")
+    calendar_detail = any(
+        src.methodology_version == "rask-calendar-v2"
+        and any("ОПиУ, заказы" in line for line in src.limitations)
+        for src in report.sources
+    )
     wb = next((row.series for row in markets.rows if row.channel == ChannelId.WB), ())
     ozon = next(
         (row.series for row in markets.rows if row.channel == ChannelId.OZON), ()
@@ -1519,6 +1524,9 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             Spacer(1, 5),
             _callout(
                 "Выручка — реализация до СПП. Реализация к заказам показывает отношение показателей одного периода.",
+                "Заказы в штуках и рублях и операционная прибыль взяты из детализации РАСК за те же даты. Данные могут отличаться от месячного ОПиУ."
+                if calendar_detail
+                else None,
                 size=8,
             ),
         )
