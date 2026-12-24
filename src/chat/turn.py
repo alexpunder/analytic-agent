@@ -19,6 +19,7 @@ from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
 from src.reports.owners.grounding import owner_parts
+from src.tools.calendar import PeriodIssue
 
 
 @dataclass
@@ -51,6 +52,9 @@ class Chat:
             ]
         )
         await self.runtime.memory.save_conversation(self.dialog)
+        from src.reports.owners.periods import moscow_today, turn_day
+
+        day_token = turn_day.set(moscow_today())
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
@@ -58,7 +62,24 @@ class Chat:
                 notify("Подбираю сводку за выбранный период…")
                 answer = await run_card(self.runtime, card, history)
             else:
-                notify("Анализирую запрос…")
+                from src.chat.actions import archive
+                from src.reports.owners.focus import report_focus
+                from src.tools.calendar import parse_period
+
+                focus = report_focus(history)
+                active = (
+                    await archive(self.runtime.settings).status(focus[0])
+                    if focus
+                    else None
+                )
+                requested = parse_period(
+                    prompt, anchor=active.period if active else None
+                )
+                notify(
+                    f"Период запроса · {requested.label}"
+                    if requested
+                    else "Анализирую запрос…"
+                )
                 status = ReplyStatus()
                 text = []
                 async for part in stream_reply(
@@ -67,6 +88,16 @@ class Chat:
                     chunk(part)
                     text.append(part)
                 view = last_view(history[first:])
+                if (
+                    requested
+                    and view
+                    and view.run
+                    and view.run.status == "ready"
+                    and not requested.matches(view.run.period)
+                ):
+                    raise PeriodIssue(
+                        f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
+                    )
                 answer = assistant_message("".join(text), status, view)
                 parts = owner_parts(history[first:])
                 if (
@@ -88,6 +119,8 @@ class Chat:
             if answer.attachment:
                 await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
+        except PeriodIssue as exc:
+            answer = Message(role="assistant", content=str(exc))
         except asyncio.CancelledError:
             answer = Message(
                 role="assistant", failed=True, content="Выполнение отменено."
@@ -115,6 +148,7 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)
         self.dialog.messages[-1] = answer.saved()

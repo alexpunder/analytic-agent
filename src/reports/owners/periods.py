@@ -1,6 +1,7 @@
 """Единый выбор календарных границ для рабочих отчётов и кнопок."""
 
 from calendar import monthrange
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -18,8 +19,11 @@ Relative = Literal["last_closed", "current"]
 Request = OwnerReportRequest | MonthlyOwnerReportRequest
 
 
+turn_day: ContextVar[date | None] = ContextVar("turn_day", default=None)
+
+
 def moscow_today() -> date:
-    return datetime.now(ZoneInfo(TIMEZONE)).date()
+    return turn_day.get() or datetime.now(ZoneInfo(TIMEZONE)).date()
 
 
 def report_request(

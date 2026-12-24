@@ -71,6 +71,14 @@ async def run_card(runtime, card, history):
             else "Не удалось собрать сводку. Проверьте подключения.",
             failed=True,
         )
+    from src.tools.calendar import resolved
+
+    if not resolved(card.request).matches(report.context.periods.current):
+        return Message(
+            role="assistant",
+            content="Архив вернул другую дату. Сводка не открыта.",
+            failed=True,
+        )
     view = snapshot_facts(report, SectionId.SUMMARY, "", "")
     text = f"**{card.title} · {card.dates}**. {DATA_STATES[report.data_status]}."
     if view.facts:

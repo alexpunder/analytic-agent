@@ -81,6 +81,10 @@ def register_working_owner_tools(
     app = runtime.settings
     archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
 
+    from src.tools.calendar import register_calendar
+
+    register_calendar(registry, archive)
+
     async def create_owner_report(
         week_start: Date | None = None,
         period: Relative | None = None,
