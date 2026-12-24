@@ -99,9 +99,15 @@ def tasks(intent):
         and intent.metrics
         and not intent.article
         and not jobs
-        and not has("топ|рейтинг|по магазинам|какие магазины")
+        and not has("по магазинам|какие магазины")
+        and (intent.detail == "channels" or not has("топ|рейтинг"))
         and (
-            not compare_revenue or has("по каналам") and "compare" not in intent.actions
+            not compare_revenue
+            or has("по каналам")
+            and "compare" not in intent.actions
+            or len(intent.channels) > 1
+            and intent.reference is None
+            and not has("вклад")
         )
     ):
         jobs.append("measure_performance")
@@ -167,6 +173,35 @@ def measure(report, intent):
             elif "compare" in intent.actions:
                 text += ". Сопоставимой базы нет"
         add(text + ".", refs)
+    if {"orders_value", "revenue"} <= set(intent.metrics):
+        add(
+            "Заказы — сумма оформленных заказов. Выручка отражает реализации за вычетом возвратов. Заказ и реализация могут приходиться на разные недели. По этим суммам нельзя определить выкуп одной группы заказов.",
+            (report.id,),
+        )
+    if (
+        len(intent.metrics) == 1
+        and len(result.rows) > 1
+        and re.search(
+            "больше|меньше|лидер|рейтинг|сравни|сопостав", intent.prompt, re.I
+        )
+    ):
+        values = [
+            (m.current.value, CHANNELS[c], m.current)
+            for (_, c), m in result.rows
+            if c and m and m.current.value is not None
+        ]
+        if (
+            len(values) == len(result.rows)
+            and len({(p.unit, p.currency) for _, _, p in values}) == 1
+        ):
+            low = "меньше" in intent.prompt.lower()
+            values.sort(key=lambda t: t[0], reverse=not low)
+            names = ", ".join(n for v, n, p in values if v == values[0][0])
+            highest = "Минимум" if low else "Максимум"
+            add(
+                f"{highest} среди выбранных каналов — {names}.",
+                tuple(ref for _, _, p in values for ref in p.source_refs),
+            )
     if len(facts) > 56:
         raise PeriodIssue("Уточните не более восьми показателей для всех каналов.")
     return OwnerReportView(

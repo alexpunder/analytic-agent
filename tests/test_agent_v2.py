@@ -119,3 +119,11 @@ def test_checked_metric_requires_source_period_and_consistent_value():
     report.id = "b"
     with pytest.raises(PeriodIssue):
         job.validate(report)
+
+
+def test_store_change_direction_is_not_a_bullet_or_zero():
+    from src.reports.owners.comparison import directed, no_match
+
+    assert [v for v in [2, -1, 0] if directed(v, "down")] == [-1]
+    assert [v for v in [2, -1, 0] if directed(v, "up")] == [2]
+    assert "снижения выручки нет" in no_match("магазинов", "down")

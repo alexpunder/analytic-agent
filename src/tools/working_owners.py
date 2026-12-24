@@ -310,7 +310,7 @@ def register_working_owner_tools(
         kind, start и reference_start. Неполные базы и отсутствующие данные не нули.
 
         Args:
-            detail: channels для вклада каналов, drivers для динамики канала, stores для худших магазинов или products для топа розницы и ИМ.
+            detail: channels для вклада каналов, drivers для динамики канала, stores для сопоставимых магазинов с фильтром знака по вопросу или products для топа розницы и ИМ.
             channel: Код канала для drivers. Детализация доступна для previous и year_ago.
             baseline: previous для прошлого периода, year_ago год к году, selected для двух обсуждённых версий.
             report_id: Версия вместо начала периода. По умолчанию активная в чате.
@@ -404,9 +404,26 @@ def register_working_owner_tools(
                 else None
             )
             progress.get()("Проверяю сопоставимость периодов и каналов…")
+            direction = None
+            if intent:
+                if intent.detail == "stores":
+                    detail = "stores"
+                elif (
+                    intent.channel
+                    and not intent.reference
+                    and "почему" in intent.prompt.lower()
+                ):
+                    detail = "drivers"
+                if detail == "stores" or (
+                    "каки" in intent.prompt.lower()
+                    and "вклад" not in intent.prompt.lower()
+                ):
+                    direction = intent.direction
             if detail != "channels":
-                return deviation_facts(current, baseline, detail, channel)
-            return compare_revenue_facts(current, baseline, base)
+                return deviation_facts(
+                    current, baseline, detail, channel, direction=direction
+                )
+            return compare_revenue_facts(current, baseline, base, direction=direction)
         except PeriodIssue as error:
             return OwnerReportView(notice=str(error), clarification_required=True)
         except (ValueError, sqlite3.Error, OSError):

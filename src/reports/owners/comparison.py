@@ -73,7 +73,11 @@ def _delta(left, right):
 
 
 def compare_revenue_facts(
-    report: OwnerReport, baseline: Base, reference: OwnerReport | None = None
+    report: OwnerReport,
+    baseline: Base,
+    reference: OwnerReport | None = None,
+    *,
+    direction=None,
 ) -> OwnerReportView:
     """Сравнить рабочие рублёвые показатели. Использовать пересечение проверенных источников."""
     current = report.context.periods.current
@@ -145,6 +149,17 @@ def compare_revenue_facts(
     ordered = sorted(
         matched, key=lambda c: abs(difference(now[c][1], old[c][1]).value), reverse=True
     )
+    if direction:
+        ordered = [
+            c
+            for c in ordered
+            if directed(difference(now[c][1], old[c][1]).value, direction)
+        ]
+        if not ordered:
+            facts.append(fact("no-change", no_match("каналов", direction)))
+            return OwnerReportView(
+                run=snapshot_ref(report), facts=tuple(facts), show_all=True
+            )
     for c in ordered:
         facts.append(
             fact(f"change-{c}", f"{CHANNELS[c]} · {_delta(now[c][1], old[c][1])}")
@@ -158,8 +173,25 @@ def compare_revenue_facts(
 Detail = Literal["channels", "drivers", "stores", "products"]
 
 
+def directed(change, direction):
+    """Отбор идёт по знаку изменения, до ограничения длины списка."""
+    return (
+        change > 0 if direction == "up" else change < 0 if direction == "down" else True
+    )
+
+
+def no_match(group, direction):
+    label = "роста" if direction == "up" else "снижения"
+    return f"Среди сопоставимых {group} {label} выручки нет."
+
+
 def deviation_facts(
-    report: OwnerReport, baseline: Base, detail: Detail, channel: str | None = None
+    report: OwnerReport,
+    baseline: Base,
+    detail: Detail,
+    channel: str | None = None,
+    *,
+    direction=None,
 ) -> OwnerReportView:
     """Раскрыть только рассчитанные изменения снимка, без утверждений о причинах."""
     if baseline == "selected":
@@ -236,13 +268,39 @@ def deviation_facts(
         return OwnerReportView(
             notice="В этой версии нет сопоставимой детализации. Причина изменения не установлена."
         )
-    for _, name, series in sorted(ranked, key=lambda row: row[0])[:10]:
+    if direction and detail != "drivers":
+        ranked = [row for row in ranked if directed(row[0], direction)]
+        if not ranked:
+            label = "магазинов" if detail == "stores" else "товаров"
+            return OwnerReportView(
+                run=snapshot_ref(report),
+                facts=(
+                    ReportFactView(
+                        id="no-change",
+                        section="Динамика",
+                        text=no_match(label, direction),
+                        source_refs=(report.id,),
+                    ),
+                ),
+                show_all=True,
+            )
+    for _, name, series in sorted(
+        ranked,
+        key=lambda row: row[0],
+        reverse=direction == "up" and detail != "drivers",
+    )[:10]:
         change = getattr(series, baseline + "_change")
+        prior = getattr(series, baseline)
+        values = (
+            f"{metric_value(prior)} → {metric_value(series.current)}"
+            if prior
+            else metric_value(series.current)
+        )
         facts.append(
             ReportFactView(
                 id=f"detail-{len(facts)}",
                 section="Динамика",
-                text=f"{name} · {metric_value(series.current)}. Изменение к {'прошлому году' if baseline == 'year_ago' else 'предыдущему периоду'} — {change_label(change)}.",
+                text=f"{name} · {values}. Изменение к {'прошлому году' if baseline == 'year_ago' else 'предыдущему периоду'} — {change_label(change)}.",
                 source_refs=tuple(
                     dict.fromkeys(
                         series.current.source_refs
