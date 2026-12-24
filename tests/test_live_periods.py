@@ -40,3 +40,45 @@ def test_period_rejects_bad_start(kind):
         MonthlyOwnerReportRequest(
             kind=kind, month_start="2026-03-01", through="2026-05-02"
         )
+
+
+@pytest.mark.anyio
+async def test_open_month_reloads_even_on_same_day_and_closed_period_reuses_cache(
+    tmp_path,
+):
+    from datetime import datetime, timedelta
+
+    from src.integrations.marketplaces.rask_data import RaskValues
+    from src.reports.owners.calendar_data import MOSCOW, cached
+    from src.reports.owners.models import DateSpan
+
+    calls = 0
+
+    async def load():
+        nonlocal calls
+        calls += 1
+        return RaskValues(revenue=calls)
+
+    now = datetime.now(MOSCOW).date()
+    current = DateSpan(start=now.replace(day=1), end=now)
+    last = current.start - timedelta(days=1)
+    previous = DateSpan(start=last.replace(day=1), end=last)
+
+    async def read(span):
+        return (
+            await cached(tmp_path / "months.db", "owner", span, RaskValues, load)
+        ).revenue
+
+    assert await read(current) == 1
+    assert await read(current) == 2
+    assert await read(previous) == 3
+    assert await read(previous) == 3
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(tmp_path / "months.db")) as db:
+        db.execute(
+            "UPDATE owner_month_cache SET captured=?", (f"{last}T13:00:00+00:00",)
+        )
+        db.commit()
+    assert await read(previous) == 4

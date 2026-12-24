@@ -9,7 +9,7 @@ from pathlib import Path
 import aiosqlite
 
 from src.integrations.marketplaces.rask_live import slices
-from src.integrations.onec.odata import ODataIssue
+from src.integrations.onec.odata import MOSCOW, ODataIssue
 from src.integrations.onec.odata_products import WeeklyProducts
 from src.integrations.onec.odata_week import ODataWeekSnapshot, _aggregate_stores
 from src.reports.owners.constants import TOP_PRODUCTS
@@ -29,6 +29,17 @@ def chunks(period):
 
 async def cached(path: Path, scope, period, model, loader, *, refresh=False):
     """Ключ включает владельца, публикацию, профиль, версию схемы и обе даты."""
+
+    # В открытом месяце УНФ меняет документы задним числом. При каждом
+    # новом сборе строки и итоги должны относиться к одной актуальной базе.
+    async def read_fresh():
+        data = await loader()
+        if isinstance(data, ODataWeekSnapshot) and data.audit.candidate is None:
+            raise ODataIssue("retail_incomplete")
+        return data
+
+    if period.end >= datetime.now(MOSCOW).date().replace(day=1):
+        return await read_fresh()
     key = hashlib.sha256(
         f"v2/{scope}/{model.__name__}/{period.start}/{period.end}".encode()
     ).hexdigest()
@@ -37,14 +48,14 @@ async def cached(path: Path, scope, period, model, loader, *, refresh=False):
            key TEXT PRIMARY KEY, captured TEXT NOT NULL, payload TEXT NOT NULL)""")
         if not refresh:
             async with db.execute(
-                "SELECT payload FROM owner_month_cache WHERE key=?", (key,)
+                "SELECT payload,captured FROM owner_month_cache WHERE key=?", (key,)
             ) as cur:
                 row = await cur.fetchone()
             if row:
-                return model.model_validate_json(row[0])
-        data = await loader()
-        if isinstance(data, ODataWeekSnapshot) and data.audit.candidate is None:
-            raise ODataIssue("retail_incomplete")
+                captured = datetime.fromisoformat(row[1]).astimezone(MOSCOW).date()
+                if captured.replace(day=1) > period.end:
+                    return model.model_validate_json(row[0])
+        data = await read_fresh()
         await db.execute(
             "INSERT OR REPLACE INTO owner_month_cache VALUES(?,?,?)",
             (key, datetime.now(UTC).isoformat(), data.model_dump_json()),
