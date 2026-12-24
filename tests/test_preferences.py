@@ -35,3 +35,26 @@ def test_failed_profile_save_keeps_previous(tmp_path, monkeypatch):
     assert (
         cfg.path.read_bytes() == original and cfg.env.read_text() == "SMTP_API_KEY=new"
     )
+
+
+@pytest.mark.anyio
+async def test_paid_check_is_explicit_and_bounded():
+    import httpx2
+
+    from src.preferences.checks import AI_WARNING, check_model
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx2.Response(429, json={"error": {"message": "secret"}})
+
+    values = {
+        "YANDEX_AISTUDIO_API_KEY": "fixture",
+        "YANDEX_AISTUDIO_FOLDER_ID": "a" * 20,
+    }
+    assert await check_model(values) == AI_WARNING and not seen
+    assert "лимиты" in await check_model(
+        values, paid=True, transport=httpx2.MockTransport(handler)
+    )
+    assert len(seen) == 1 and seen[0].method == "POST"
