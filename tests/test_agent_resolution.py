@@ -263,3 +263,51 @@ async def test_all_sections_and_methodology_are_available_offline(service):
     method = snapshot_facts(report, SectionId.METHODOLOGY, "average_check", "")
     assert any("число чеков" in f.text for f in method.facts)
     assert export_report_pdf(report).startswith(b"%PDF")
+
+
+async def test_channel_contributions_and_zero_base(service):
+    from src.reports.owners.comparison import compare_revenue_facts
+    from src.reports.owners.constants import ChannelId
+    from src.reports.owners.hybrid_sections import WeeklyObservation
+
+    async def make(day, seller):
+        ctx = service._context(
+            report_request("week", start=day),
+            *service._local_profiles()[-1],
+            {"wb": seller, "ozon": "2"},
+        )
+        claim = await service.store.claim(ctx, parent=None)
+        sources = []
+        rows = []
+        for channel, values in (
+            (ChannelId.WB, (100, 140, 0)),
+            (ChannelId.OZON, (80, 50, 0)),
+        ):
+            for period, v in zip(ctx.periods.distinct_periods, values, strict=True):
+                src = service._source(
+                    ctx, f"rask-{channel}", period, snapshot_id="fixture"
+                )
+                sources.append(src)
+                rows.append(
+                    WeeklyObservation(channel, "revenue", v, src, primary_revenue=True)
+                )
+        report = build_hybrid_report(
+            ctx,
+            report_id=claim.run.id,
+            created_at=claim.run.created_at,
+            sources=tuple(sources),
+            observations=tuple(rows),
+        )
+        await service.store.finish(claim.run, report)
+        return report
+
+    first = await make(date(2025, 12, 1), "1")
+    second = await make(date(2025, 11, 3), "3")
+    result = compare_revenue_facts(first, "previous")
+    assert "-10 ₽" in result.facts[0].text
+    assert "-40 ₽" in result.facts[1].text
+    assert "30 ₽" in result.facts[2].text
+    assert "нулевой" in compare_revenue_facts(first, "year_ago").facts[0].text
+    paired = compare_revenue_facts(first, "selected", second)
+    assert [f.id for f in paired.facts] == ["total", "change-ozon"]
+    assert compare_revenue_facts(first, "selected", first).notice

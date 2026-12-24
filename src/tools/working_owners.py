@@ -5,6 +5,7 @@ from typing import Literal
 
 from src.agent.runtime import AgentRuntime
 from src.reports.owners.base import ID, Date
+from src.reports.owners.comparison import Base, compare_revenue_facts
 from src.reports.owners.constants import SectionId
 from src.reports.owners.discussion import TextFilter, snapshot_facts
 from src.reports.owners.hybrid import hybrid_archive, working_report_service
@@ -194,6 +195,80 @@ def register_working_owner_tools(
             )
         return report_view(run, None)
 
+    async def compare_revenue(
+        baseline: Base = "previous",
+        report_id: ID | None = None,
+        reference_id: ID | None = None,
+        kind: Kind = "week",
+        start: Date | None = None,
+        reference_start: Date | None = None,
+        period: Relative | None = None,
+    ) -> OwnerReportView:
+        """Сравнить выручку в рублях и вклад каналов. За даты собирает недостающие версии.
+
+        Для текущей беседы параметры дат опусти. Для двух названных периодов укажи
+        kind, start и reference_start. Неполные базы и отсутствующие данные не нули.
+
+        Args:
+            baseline: previous для прошлого периода, year_ago год к году, selected для двух обсуждённых версий.
+            report_id: Версия вместо начала периода. По умолчанию активная в чате.
+            reference_id: Явная версия базы вместо reference_start.
+            kind: Тип периода для обеих дат.
+            start: Начало основного периода по Москве.
+            reference_start: Начало сравниваемого периода.
+            period: Относительный основной период вместо start.
+
+        Returns:
+            Сопоставимый итог, исключения и изменения по каналам либо причина отказа.
+        """
+        if (
+            (report_id and (start or period))
+            or (reference_id and reference_start)
+            or (start and period)
+        ):
+            return OwnerReportView(
+                notice="Укажите для каждого периода дату или версию."
+            )
+
+        async def resolve(ident, day, index, relative=None):
+            if day or relative:
+                service = working_report_service(
+                    app, archive, database=runtime.memory.database
+                )
+                req = report_request(
+                    kind,
+                    start=day,
+                    period=relative,
+                    available=service.onec.report_through
+                    if service.onec.enabled
+                    else None,
+                )
+                run = await service.resolve_owner_report(req)
+                ident = run.id
+            elif not ident and index < len(focus):
+                ident = focus[index]
+            return await archive.get(ident) if ident else None
+
+        try:
+            current = await resolve(report_id, start, 0, period)
+            if not current:
+                return OwnerReportView(notice="За какой период сравнить выручку?")
+            if reference_id or reference_start:
+                baseline = "selected"
+            base = (
+                await resolve(reference_id, reference_start, 1)
+                if baseline == "selected"
+                else None
+            )
+            return compare_revenue_facts(current, baseline, base)
+        except (ValueError, sqlite3.Error, OSError):
+            return OwnerReportView(
+                notice="Не удалось получить сопоставимые отчёты. Проверьте периоды и подключение."
+            )
+
+    registry.register(
+        compare_revenue, sequential=True, creates_local_snapshot=True, open_world=True
+    )
     registry.register(
         create_owner_report,
         sequential=True,
