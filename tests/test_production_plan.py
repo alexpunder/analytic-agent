@@ -109,6 +109,19 @@ def scenario():
     return forecast, inputs
 
 
+def test_delivery_sensitivity_keeps_production_conditional():
+    from src.validation.production import consequences
+
+    forecast, inputs = scenario()
+    plan = build_production_plan(forecast, inputs, "mean_4")
+    observed = {PRODUCT.key: [Decimal(50), Decimal(20)]}
+    regular = consequences(plan, observed)
+    delay = consequences(plan, observed, lag=True)
+    assert regular["lost_units"] > 0
+    assert delay["material_shortage"] and not regular["material_shortage"]
+    assert delay["output"] == regular["output"]
+
+
 def test_independent_replay_catches_altered_quantity():
     from src.validation.requirements import verify
 
