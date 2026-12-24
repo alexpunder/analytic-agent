@@ -425,8 +425,8 @@
 
 ### AD-08.1. Стек
 
-- [ ] Проверить совместимость PySide6 Essentials, Qt Widgets, Qt Style Sheets и PyQtGraph с Python проекта и cx_Freeze.
-- [ ] Зафиксировать зависимости и lock-файл. Проверить запуск окна и графика на Windows.
+- [x] Проверить совместимость PySide6 Essentials, Qt Widgets, Qt Style Sheets и PyQtGraph с Python проекта и cx_Freeze.
+- [x] Зафиксировать зависимости и lock-файл. Проверить запуск окна и графика на Windows.
 
 ### AD-08.2. Прикладной слой
 
