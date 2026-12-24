@@ -74,8 +74,21 @@ def month_delta(span, index):
 
 
 @contextmanager
-def synthetic():
+def synthetic(*, fixed=False):
     with TemporaryDirectory() as temp, ExitStack() as stack:
+        if fixed:
+
+            class FixtureTime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026, 12, 24, 12, tzinfo=UTC).astimezone(tz)
+
+            for module in (
+                "src.reports.owners.periods",
+                "src.reports.owners.hybrid",
+                "scripts.desktop_cases",
+            ):
+                stack.enter_context(patch(module + ".datetime", FixtureTime))
         folder = Path(temp)
         stack.enter_context(
             patch.dict(

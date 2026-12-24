@@ -3,21 +3,31 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 from time import perf_counter
 
 from pydantic_ai.messages import ToolCallPart
 
 from scripts.desktop_cases import CASES, synthetic
+from src.agent.budget import evaluation
 from src.agent.runtime import create_runtime
 from src.chat.history import open_dialog
 from src.chat.messages import new_dialog
 from src.chat.summaries import summary_cards
 from src.chat.turn import Chat
 from src.reports.owners.focus import last_view, report_focus
+from src.reports.owners.periods import moscow_today
 
 
-async def run(selected):
-    with synthetic() as state:
+async def run(selected, series="baseline"):
+    with evaluation(
+        Path(__file__).resolve().parents[1] / "data" / "ag-budget.sqlite3", series
+    ):
+        await run_cases(selected)
+
+
+async def run_cases(selected):
+    with synthetic(fixed=True) as state:
         runtime = create_runtime()
         chat = Chat(runtime, new_dialog())
         saved = None
@@ -70,6 +80,8 @@ async def run(selected):
             run = view.run if view else None
             record = {
                 "case": n,
+                "failed": answer.failed,
+                "today": moscow_today().isoformat(),
                 "seconds": round(elapsed, 2),
                 "calls": calls,
                 "usage": answer.model_usage,
@@ -90,5 +102,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--paid", action="store_true", required=True)
     parser.add_argument("cases", type=int, nargs="*")
+    parser.add_argument("--series", default="baseline")
     args = parser.parse_args()
-    asyncio.run(run(args.cases or range(1, 31)))
+    asyncio.run(run(args.cases or range(1, 31), args.series))
