@@ -33,6 +33,18 @@ async def investigate(runtime, history, status):
         focus = report_focus(history)
         if focus and forecast_focus(history, focus[0]):
             jobs = ["plan_products"]
+    if (
+        not jobs
+        and intent
+        and intent.uid
+        and intent.metrics
+        and intent.subject == "product"
+        and not intent.pdf
+        and not set(intent.actions).intersection({"compare", "recommend"})
+        and "analyze_products" in funcs
+        and "динамик" not in intent.prompt.lower()
+    ):
+        jobs = ["analyze_products"]
     if not jobs:
         return None
     messages = [ModelRequest(parts=[UserPromptPart(intent.prompt)])]
@@ -45,10 +57,17 @@ async def investigate(runtime, history, status):
     if len(jobs) > 11:
         raise PeriodIssue("Разделите задачу на два запроса.")
     for step, name in enumerate(jobs, 1):
-        title = TITLES.get(name, "Выпуск и сырьё")
+        title = TITLES.get(
+            name, "Карточка товара" if name == "analyze_products" else "Выпуск и сырьё"
+        )
         progress.get()(f"Шаг {step} из {len(jobs)} · {title}")
-        call = ToolCallPart(name, {})
-        view = await funcs[name]()
+        args = (
+            {"action": "read", "channel": intent.channel, "query": intent.article}
+            if name == "analyze_products"
+            else {}
+        )
+        call = ToolCallPart(name, args)
+        view = await funcs[name](**args)
         if view.run:
             if ident and ident != view.run.id:
                 raise ValueError("Разные версии исследования")

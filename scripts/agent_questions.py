@@ -159,7 +159,11 @@ async def supplement(checks, case, answer, row, store, report, previous, item):
         version=answer.owner_report_id == report.id, basis=row["evidence"] > 0
     )
     if case.key == "A01":
-        checks["three"] = row["evidence"] >= 3
+        checks["three"] = (
+            row["evidence"] >= 3
+            and text.count("изменение") >= 3
+            and "сопоставим" in text
+        )
     if case.key == "A08":
         checks["sku"] = normalize(item.article) in text and contains(
             text, item.margin_percent

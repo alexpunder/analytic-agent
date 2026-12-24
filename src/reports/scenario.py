@@ -58,8 +58,54 @@ async def production(a, req):
     ]
 
 
+async def explain_saved(a):
+    """Проверить итог ранее рассчитанного варианта по точной версии без новой записи."""
+    i = a.intent
+    saved = await latest(
+        a.store, a.report.id, "scenario", i.catalog_id, Result, version=i.scenario_id
+    )
+    cat = await latest(a.store, a.report.id, version=i.catalog_id)
+    if (
+        not saved
+        or not cat
+        or cat.report_id != a.report.id
+        or saved.request.report_id != a.report.id
+        or saved.request.catalog_id != cat.id
+    ):
+        raise PeriodIssue(
+            "Вариант относится к другому отчёту. Уточните исходный сценарий."
+        )
+    selected = {r.uid: r for r in cat.rows}
+    if not set(saved.request.keys) <= selected.keys():
+        raise PeriodIssue("Вариант нельзя проверить по этой версии каталога.")
+    rows = [selected[k] for k in saved.request.keys]
+    before, result = simulate(saved.request, rows, saved.id)
+    if result != saved:
+        raise PeriodIssue("Расчёт расходится с сохранённой версией. Нужна сверка.")
+    lines = [
+        "Условный расчёт по сохранённому варианту. Результат не гарантирован, изменение спроса отдельно не оценивалось."
+    ]
+    if result.gross is None:
+        lines.append("Маржа и прибыль неизвестны из-за неполной себестоимости.")
+    else:
+        lines.append(
+            f"Валовая маржа — {number(before['gross'])} → {number(result.gross)} ₽. Изменение {number(result.gross - before['gross'])} ₽."
+        )
+        if result.expenses is not None:
+            old = before["gross"] - before["expenses"]
+            new = result.gross - result.expenses
+            lines.append(
+                f"После учтённых расходов площадки — {number(old)} → {number(new)} ₽. Изменение {number(new - old)} ₽. Полная прибыль компании требует остальных статей расходов."
+            )
+        else:
+            lines.append("Прибыль после расходов площадки не определена.")
+    return lines, (cat.id, saved.id)
+
+
 async def scenario(a):
     intent = a.intent
+    if intent.revisit_scenario:
+        return await explain_saved(a)
     all_rows = not intent.article and bool(
         re.search("все[мх]? товар|весь ассортимент|всему каналу", intent.prompt, re.I)
     )

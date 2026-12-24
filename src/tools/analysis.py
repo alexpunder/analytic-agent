@@ -44,6 +44,12 @@ def tasks(intent):
         return bool(re.search(pattern, s))
 
     jobs = []
+    if (
+        has("главн.*вывод|ключев.*вывод|сделай вывод|что важн|на что обратить внимание")
+        and not intent.article
+        and not set(intent.actions).intersection({"forecast", "scenario", "plan"})
+    ):
+        return ["recommend_next_step"]
     if "scenario" in intent.actions:
         jobs.append("simulate_scenario")
         if "quality" in intent.actions:
@@ -403,9 +409,14 @@ class Analysis:
                 lines = catalog_gaps(r, catalog, i.channels) + lines
                 refs = (catalog.id, *refs)
         elif name == "define_metric":
-            lines = [
-                f.text for k in i.metrics for f in methodology_facts(r, k).facts[:1]
-            ]
+            lines = []
+            for key in i.metrics:
+                if key == "operating_profit":
+                    lines.append(
+                        "Операционная прибыль маркетплейса — реализация за вычетом себестоимости и учтённых расходов площадки по РАСК. Это не полная прибыль компании. Состав расходов зависит от канала."
+                    )
+                else:
+                    lines.extend(f.text for f in methodology_facts(r, key).facts[:1])
         elif name == "measure_performance":
             return measure(r, i)
         elif name == "classify_products":

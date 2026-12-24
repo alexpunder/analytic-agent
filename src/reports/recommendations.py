@@ -43,6 +43,29 @@ async def advise(a):
     def delta(c):
         return now[c][1].value - base[c][1].value
 
+    if any(
+        w in i.prompt.lower() for w in ("вывод", "главн", "важн", "итог", "внимани")
+    ):
+        ordered = sorted(matches, key=lambda c: abs(delta(c)), reverse=True)[:3]
+        lines = []
+        refs = []
+        for c in ordered:
+            before, after = base[c][1], now[c][1]
+            refs.extend((*before.refs, *after.refs))
+            action = (
+                "Проверьте возвраты и количество продаж."
+                if delta(c) < 0
+                else "Проверьте, сохранилась ли маржинальность."
+                if delta(c) > 0
+                else "Сопоставьте количество и среднюю цену."
+            )
+            lines.append(
+                f"{CHANNELS[c]} · выручка {number(before.value)} → {number(after.value)} ₽, изменение {number(delta(c))} ₽. {action}"
+            )
+        lines.append(
+            "В порядке абсолютного изменения среди сопоставимых каналов. Причина изменения по выручке не установлена."
+        )
+        return lines, tuple(dict.fromkeys(refs))
     c = min(matches, key=delta)
     before, after = base[c][1], now[c][1]
     action = (
