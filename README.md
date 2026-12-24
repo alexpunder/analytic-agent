@@ -5,6 +5,7 @@
 Обсуждённые идеи и будущие задачи — в [BACKLOG.md](BACKLOG.md).
 Структура, память и точки расширения описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 Методики, планы и материалы по источникам собраны в [research/](research/).
+Развитие чата, навыков и приложения Windows описано в [плане AD-01…10](research/AGENT_DESKTOP_ROADMAP.md).
 Текущая работа над полноценным отчётом описана в [плане MVP](research/OWNER_REPORT_MVP_PLAN.md).
 Требования полученной методики отчёта и открытые вопросы к расчётам — в
 [REPORT_METHODOLOGY.md](research/REPORT_METHODOLOGY.md).
