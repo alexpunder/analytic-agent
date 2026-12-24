@@ -65,3 +65,36 @@ def test_window_sizes(qt, tmp_path):
         assert window.width() == w and window.scroll.width() > 450
     window.close()
     assert window.geometry_path.is_file()
+
+
+def test_editor_and_bubbles(qt, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    from src.desktop.window import Window
+    from src.preferences.profile import Profile
+
+    win = Window(Profile(tmp_path))
+    win.show()
+    received = []
+    win.ask = received.append
+    win.input.setPlainText("Сводка")
+    QTest.keyClick(win.input, Qt.Key_Return, Qt.ShiftModifier)
+    assert not received
+    QTest.keyClick(win.input, Qt.Key_Return)
+    assert received == ["Сводка"]
+    win.dialog.messages = [
+        {
+            "role": "assistant",
+            "content": "**Ответ**\n\n" * 100,
+            "attachment": True,
+            "document_name": "Документ.pdf",
+        }
+    ]
+    win.render()
+    qt.processEvents()
+    assert any(b.text() == "Открыть" for b in win.findChildren(QPushButton))
+    QTest.qWait(60)
+    assert win.scroll.verticalScrollBar().maximum() > 0
+    win.close()

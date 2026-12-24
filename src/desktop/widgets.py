@@ -52,8 +52,15 @@ def icon():
     return QIcon(pix)
 
 
+class Wrapped(QLabel):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.wordWrap() and self.width() > 0:
+            self.setMinimumHeight(max(0, self.heightForWidth(self.width())))
+
+
 def text(value, name="", *, markdown=False):
-    w = QLabel()
+    w = Wrapped()
     w.setTextFormat(Qt.MarkdownText if markdown else Qt.PlainText)
     w.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
     w.setWordWrap(True)

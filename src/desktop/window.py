@@ -20,6 +20,7 @@ from src.agent.runtime import create_runtime
 from src.chat.actions import archive, discuss, label
 from src.chat.history import delete_dialog, open_dialog, rename_dialog
 from src.chat.messages import new_dialog
+from src.desktop.messages import Editor, bubble, welcome
 from src.desktop.widgets import STYLE, button, icon, panel, text
 from src.preferences.checks import AI
 from src.preferences.profile import Profile, atomic_write
@@ -79,8 +80,26 @@ class Window(QMainWindow):
         self.render()
 
     def compose(self, area):
-        self.editor = QWidget()
+        self.editor, row = panel("paper", True, 0)
+        self.input = Editor()
+        self.input.setPlaceholderText(
+            "Напишите сообщение…    Shift + Enter для переноса"
+        )
+        self.input.setFixedHeight(72)
+        self.input.submit.connect(self.submit)
+        row.addWidget(self.input, 1)
+        self.send = button("Отправить", self.submit, "primary")
+        self.stop = button("Остановить", lambda: self.task.cancel())
+        self.stop.hide()
+        row.addWidget(self.send)
+        row.addWidget(self.stop)
         area.addWidget(self.editor)
+
+    def submit(self):
+        if self.task or not (value := self.input.toPlainText().strip()):
+            return
+        self.input.clear()
+        self.ask(value)
 
     def reset(self, title, chat=True):
         self.title.setText(title if len(title) < 44 else title[:41] + "…")
@@ -102,7 +121,12 @@ class Window(QMainWindow):
 
     def render(self):
         self.reset(self.dialog.title if self.dialog.messages else "Чат")
+        if not self.dialog.messages:
+            welcome(self)
+        for raw in self.dialog.messages:
+            bubble(self, raw)
         self.feed.addStretch()
+        self.input.setFocus()
         QTimer.singleShot(0, self.bottom)
 
     def bottom(self):
