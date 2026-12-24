@@ -50,6 +50,12 @@ def parse_period(
     now = today or periods.moscow_today()
     s = " ".join(text.lower().replace("ё", "е").split())
     s = re.sub(r"\bнедел(?:ю|я) назад\b", "прошлую неделю", s)
+    if anchor and getattr(anchor, "kind", "week") == "week":
+        s = re.sub(
+            r"\b(?:(?:эт|данн|выбранн)\w* недел\w* (?:из )?отчета|недел\w* (?:этого |из )?отчета)\b",
+            "",
+            s,
+        )
     if re.search(
         r"\b(?:сегодня|позавчера|вчера|вчерашн\w*|прошедш\w+ сутки|квартал\w*)\b",
         s.replace("по вчера", ""),
@@ -71,6 +77,28 @@ def parse_period(
         if not anchor:
             raise PeriodIssue("Уточните, перед каким отчётом нужна неделя.")
         return build("week", anchor.start - timedelta(days=anchor.start.weekday() + 7))
+    month_names = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+    months = "|".join(month_names)
+    interval = re.search(
+        rf"\b(\d{{1,2}}) ({months})(?: (\d{{4}})(?: года)?)?\s*(?:–|—|-|по)\s*(\d{{1,2}}) ({months})(?: (\d{{4}}))?\b",
+        s,
+    )
+    if interval:
+        m1, m2 = (month_names.index(interval[k]) + 1 for k in (2, 5))
+        y2 = int(
+            interval[6]
+            or (
+                int(interval[3]) + (m1 > m2)
+                if interval[3]
+                else now.year - (m2 > now.month)
+            )
+        )
+        y1 = int(interval[3] or y2 - (m1 > m2))
+        try:
+            a, b = date(y1, m1, int(interval[1])), date(y2, m2, int(interval[4]))
+        except ValueError as exc:
+            raise PeriodIssue("Проверьте даты периода.") from exc
+        s = s[: interval.start()] + f"{a}–{b}" + s[interval.end() :]
     if span := re.search(
         r"\b(\d{1,2})\s*(?:–|—|-|по)\s*(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\b(?: (\d{4}))?",
         s,

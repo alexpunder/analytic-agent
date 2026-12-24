@@ -143,7 +143,7 @@ class Chat:
                     and not re.search("без (?:pdf|пдф)", prompt, re.I)
                 ):
                     answer.attachment = True
-                if re.search("без (?:pdf|пдф)|только текст", prompt, re.I):
+                if intent.delivery == "text":
                     answer.attachment = False
                 if answer.owner_report_id:
                     notify("Готовлю показатели для чата…")
