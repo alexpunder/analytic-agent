@@ -1,0 +1,191 @@
+"""Главное окно Windows. Только локальные действия до явного запроса."""
+
+import asyncio
+import os
+import sys
+
+from PySide6.QtCore import QByteArray, Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication,
+    QInputDialog,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QScrollArea,
+    QWidget,
+)
+
+from src.agent.runtime import create_runtime
+from src.chat.actions import archive, discuss, label
+from src.chat.history import delete_dialog, open_dialog, rename_dialog
+from src.chat.messages import new_dialog
+from src.desktop.widgets import STYLE, button, icon, panel, text
+from src.preferences.checks import AI
+from src.preferences.profile import Profile, atomic_write
+
+
+class Window(QMainWindow):
+    def __init__(self, profile=None):
+        super().__init__()
+        self.profile = profile or Profile()
+        self.runtime = create_runtime()
+        self.task = None
+        self.dialog = new_dialog()
+        self.geometry_path = self.profile.root / "config/window.bin"
+        self.setWindowTitle("Сводка")
+        self.setWindowIcon(icon())
+        self.setMinimumSize(780, 530)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1150, screen.width()), min(790, screen.height()))
+        if self.geometry_path.is_file():
+            self.restoreGeometry(QByteArray(self.geometry_path.read_bytes()))
+        root, layout = panel("paper", True, 0)
+        layout.setSpacing(0)
+        self.setCentralWidget(root)
+        self.rail, side = panel("rail", margin=16)
+        self.rail.setFixedWidth(238)
+        layout.addWidget(self.rail)
+        side.addWidget(text("Сводка", "brand"))
+        side.addSpacing(15)
+        side.addWidget(button("＋   Новый диалог", self.new, "primary"))
+        side.addWidget(button("Сводки", self.summaries))
+        side.addSpacing(15)
+        side.addWidget(text("НЕДАВНИЕ ДИАЛОГИ", "hint"))
+        self.history = QListWidget()
+        self.history.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.history.itemClicked.connect(self.select)
+        self.history.itemActivated.connect(self.select)
+        side.addWidget(self.history, 1)
+        side.addWidget(button("Открыть из архива", self.saved, "flat"))
+        side.addWidget(button("Настройки", self.settings, "flat"))
+        main, area = panel("paper", margin=22)
+        layout.addWidget(main, 1)
+        self.head, top = panel("paper", True, 0)
+        self.title = text("Чат", "title")
+        top.addWidget(self.title, 1)
+        self.rename = button("Переименовать", self.rename_chat)
+        self.remove = button("Удалить", self.delete_chat)
+        top.addWidget(self.rename)
+        top.addWidget(self.remove)
+        area.addWidget(self.head)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.addWidget(self.scroll, 1)
+        self.status = text("", "hint")
+        area.addWidget(self.status)
+        self.compose(area)
+        self.render()
+
+    def compose(self, area):
+        self.editor = QWidget()
+        area.addWidget(self.editor)
+
+    def reset(self, title, chat=True):
+        self.title.setText(title if len(title) < 44 else title[:41] + "…")
+        self.title.setToolTip(title)
+        self.status.clear()
+        for w in (self.rename, self.remove):
+            w.setVisible(chat and bool(self.dialog.messages))
+        self.editor.setVisible(chat)
+        body, self.feed = panel("paper", margin=4)
+        self.scroll.setWidget(body)
+        self.history.clear()
+        for item in asyncio.run(self.runtime.memory.list_conversations()):
+            entry = QListWidgetItem(item.title)
+            entry.setToolTip(item.title)
+            entry.setData(Qt.UserRole, item.id)
+            self.history.addItem(entry)
+            if chat and item.id == self.dialog.id:
+                self.history.setCurrentItem(entry)
+
+    def render(self):
+        self.reset(self.dialog.title if self.dialog.messages else "Чат")
+        self.feed.addStretch()
+        QTimer.singleShot(0, self.bottom)
+
+    def bottom(self):
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def new(self):
+        self.dialog = new_dialog()
+        self.render()
+
+    def select(self, item):
+        if self.task:
+            return
+        try:
+            self.dialog = asyncio.run(
+                open_dialog(self.runtime.memory, item.data(Qt.UserRole))
+            )
+            self.render()
+        except Exception:
+            self.status.setText("Не удалось открыть выбранный диалог.")
+
+    def rename_chat(self):
+        title, ok = QInputDialog.getText(
+            self, "Переименование", "Название", text=self.dialog.title
+        )
+        if ok and 0 < len(title.strip()) <= 200:
+            asyncio.run(rename_dialog(self.runtime.memory, self.dialog, title))
+            self.render()
+
+    def delete_chat(self):
+        if (
+            QMessageBox.question(
+                self,
+                "Удаление",
+                "Удалить беседу? Отчёты останутся в архиве.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            == QMessageBox.Yes
+        ):
+            asyncio.run(
+                delete_dialog(self.runtime.memory, self.dialog.id, confirmed=True)
+            )
+            self.new()
+
+    def saved(self):
+        runs = asyncio.run(archive(self.runtime.settings).recent_ready())
+        if not runs:
+            self.status.setText("В архиве ещё нет сводок.")
+            return
+        labels = [f"{n + 1}. {label(r)}" for n, r in enumerate(runs)]
+        choice, ok = QInputDialog.getItem(
+            self, "Обсудить сводку", "Сохранённые версии", labels, 0, False
+        )
+        if ok:
+            self.dialog = asyncio.run(discuss(self.runtime, runs[labels.index(choice)]))
+            self.render()
+
+    def settings(self, section=AI):
+        from src.desktop.preferences import Preferences
+
+        Preferences(self.profile, section, self).exec()
+        self.runtime = create_runtime()
+        self.render()
+
+    def summaries(self):
+        self.reset("Сводки", False)
+
+    def closeEvent(self, event):
+        try:
+            atomic_write(self.geometry_path, bytes(self.saveGeometry()))
+        except OSError:
+            pass
+        event.accept()
+
+
+def main():
+    os.environ["LLM_PROVIDER"] = "yandex"
+    profile = Profile()
+    profile.activate()
+    app = QApplication(sys.argv[:1])
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    window = Window(profile)
+    window.show()
+    return app.exec()

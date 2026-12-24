@@ -51,3 +51,17 @@ async def test_local_discussion(monkeypatch):
         dialog = await discuss(runtime, run)
         assert answer.owner_report_id == report_focus(dialog.history)[0]
         assert state.collections == 1
+
+
+def test_window_sizes(qt, tmp_path):
+    from src.desktop.window import Window
+    from src.preferences.profile import Profile
+
+    window = Window(Profile(tmp_path))
+    for w, h in ((800, 560), (1200, 820)):
+        window.resize(w, h)
+        window.show()
+        qt.processEvents()
+        assert window.width() == w and window.scroll.width() > 450
+    window.close()
+    assert window.geometry_path.is_file()
