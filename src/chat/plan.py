@@ -65,10 +65,10 @@ def build(task, available, forecast):
     if (
         not jobs
         and "plan" in task.actions
+        and not task.plan_id
         and forecast
         and not task.article
         and not task.period
-        and ("forecast" in task.actions or not task.plan_id)
     ):
         jobs = ["plan_products"]
     if (

@@ -10,17 +10,16 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from src.chat.dialogue import focus_for
 from src.chat.intents import current
 from src.chat.plan import LABELS, arguments, build
-from src.reports.owners.focus import forecast_focus, report_focus
 from src.reports.owners.grounding import POLICY, owner_answer
 from src.tools.working_owners import working_chat_tools
 
 
 async def investigate(runtime, history, status):
     intent = current.get()
-    focus = report_focus(history)
-    forecast = forecast_focus(history, focus[0]) if focus else None
+    _, forecast = focus_for(history)
     plan = build(intent, runtime.tools.names, forecast)
     if not plan:
         return None

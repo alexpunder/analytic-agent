@@ -12,7 +12,7 @@ from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.continuation import Missing, resolve
 from src.chat.decision import interpret
-from src.chat.dialogue import checkpoint, restore
+from src.chat.dialogue import checkpoint, recalled, restore, return_to, topic
 from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.intents import current, period_question, understand
@@ -72,6 +72,7 @@ class Chat:
         day_token = turn_day.set(moscow_today())
         row_token = selection.set({})
         intent_token = current.set(None)
+        recall_token = recalled.set(None)
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
@@ -91,12 +92,27 @@ class Chat:
                 from src.reports.owners.focus import report_focus
 
                 focus = report_focus(history)
+                target = topic(self.dialog.messages[:-2], prompt)
+                if target and target.report:
+                    focus = (target.report,)
                 active = (
                     await archive(self.runtime.settings).status(focus[0])
                     if focus
                     else None
                 )
                 anchor = active.period if active else None
+                if (
+                    target
+                    and target.report
+                    and (
+                        not active
+                        or active.status != "ready"
+                        or (target.period and not target.period.matches(anchor))
+                    )
+                ):
+                    raise PeriodIssue(
+                        "Прежняя версия недоступна. Выберите сводку заново."
+                    )
                 intent = understand(prompt, anchor)
                 if previous and not prior:
                     if not intent.period:
@@ -104,8 +120,16 @@ class Chat:
                             "Уточните неделю, месяц, полугодие или год для исходного вопроса."
                         )
                     intent = understand(f"{previous['content']} {prompt}", anchor)
-                intent, decision_usage = await interpret(intent, prior)
-                intent, inherited = resolve(intent, prior, prompt)
+                if target and not intent.period:
+                    recalled.set(target)
+                    prior = target
+                    decision_usage = None
+                    intent = return_to(intent, target)
+                    inherited = ("topic",)
+                    notify("Возвращаюсь к выбранной задаче…")
+                else:
+                    intent, decision_usage = await interpret(intent, prior)
+                    intent, inherited = resolve(intent, prior, prompt)
                 if (
                     intent.period
                     and intent.period.kind != "week"
@@ -119,7 +143,13 @@ class Chat:
                         intent = available_period(
                             intent, cfg.report_through, moscow_today()
                         )
-                intent = bind(intent, self.dialog.messages, focus)
+                if target and recalled.get():
+                    if target.choice.plan and "plan" in intent.actions:
+                        from dataclasses import replace
+
+                        intent = replace(intent, plan_id=target.choice.plan)
+                else:
+                    intent = bind(intent, self.dialog.messages, focus)
                 current.set(intent)
                 record("parse", start)
                 prompt = intent.prompt
@@ -177,6 +207,16 @@ class Chat:
                 answer = assistant_message("".join(text), status, view)
                 if status.execution:
                     answer.execution = status.execution
+                    if (
+                        "analyze_products" in status.execution["steps"]
+                        and answer.owner_report_id
+                        and "forecast" in intent.actions
+                    ):
+                        from src.reports.owners.focus import forecast_focus
+
+                        answer.forecast_ref = forecast_focus(
+                            history[first:], answer.owner_report_id
+                        )
                 if decision_usage:
                     usage = answer.model_usage or {}
                     answer.model_usage = {
@@ -192,6 +232,7 @@ class Chat:
                     intent,
                     view,
                     inherited=inherited,
+                    previous=prior,
                     pending="object"
                     if issue
                     and issue.clarification_required
@@ -286,6 +327,7 @@ class Chat:
             elapsed.reset(timer)
             selection.reset(row_token)
             current.reset(intent_token)
+            recalled.reset(recall_token)
             turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)

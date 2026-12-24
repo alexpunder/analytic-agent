@@ -99,10 +99,11 @@ async def stream_reply(
     используем локальный проверенный ответ. Неподтверждённый текст модели
     сохраняется отдельно для аудита.
     """
-    from src.reports.owners.focus import forecast_focus, last_view, report_focus
+    from src.chat.dialogue import focus_for
+    from src.reports.owners.focus import last_view, report_focus
 
     runtime = runtime or create_runtime()
-    focus = report_focus(history)
+    focus, selected_forecast = focus_for(history)
     if report_id is not None:
         runtime = replace(
             runtime, tools=discussion_tools(runtime, report_id, forecast_id)
@@ -110,9 +111,7 @@ async def stream_reply(
     else:
         runtime = replace(
             runtime,
-            tools=working_chat_tools(
-                runtime, focus, forecast_focus(history, focus[0]) if focus else None
-            ),
+            tools=working_chat_tools(runtime, focus, selected_forecast),
         )
     if report_id is None:
         from src.chat.intents import current

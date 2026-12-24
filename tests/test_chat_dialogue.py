@@ -89,6 +89,8 @@ async def test_two_dependent_steps_and_no_second_call_on_failure(local):
     }
     assert "прогноз" in answer.content.lower()
     assert "Лист" in answer.content
+    assert answer.forecast_ref
+    assert (await local.ask("Вернёмся к прогнозу")).forecast_ref == answer.forecast_ref
     denied = await local.ask(text.replace("TEA5", "MISSING77"))
     assert denied.execution["completed"] == 0 and "приостановлено" in denied.content
     assert "Лист" not in denied.content
@@ -161,3 +163,43 @@ def test_drilldown_tool_contract():
         assert tool.function_schema.json_schema.get("properties", {}) == {}
     finally:
         current.reset(token)
+
+
+@pytest.mark.anyio
+async def test_resume_exact_topic_beyond_history_window(local):
+    a = await local.ask("Вклад каналов в выручку за первую неделю июня")
+    await local.ask("Сколько выручки у WB в ноябре?")
+    for q in [
+        "Топ-3 товаров WB по штукам",
+        "А второй?",
+        "Нет, первый товар",
+        "Покажи выручку этого товара",
+        "Почему данные частичные?",
+    ]:
+        reply = await local.ask(q)
+        assert not reply.failed
+        if q.startswith("Нет"):
+            assert "TEA6" in reply.content
+    local.dialog = await open_dialog(local.runtime.memory, local.dialog.id)
+    latest = await local.ask("Вернёмся к анализу каналов")
+    assert (
+        latest.owner_report_id == a.owner_report_id and "01.06.2026" in latest.content
+    )
+    assert (await local.ask("Только Ozon")).owner_report_id == a.owner_report_id
+    independent = Chat(local.runtime, new_dialog())
+    assert (
+        "нет подходящей"
+        in (await independent.ask("Вернёмся к анализу каналов")).content
+    )
+
+
+@pytest.mark.anyio
+async def test_forecast_does_not_change_after_detour(local):
+    await local.ask("Покажи выручку Ozon за прошлую неделю")
+    a = await local.ask("Прогноз продаж артикула TEA5 на WB на 4 недели")
+    await local.ask("Покажи выручку WB за ноябрь")
+    b = await local.ask("Вернёмся к прогнозу, объясни метод")
+    assert b.forecast_ref == a.forecast_ref and b.forecast_ref
+    c = await local.ask("Тогда на восемь")
+    assert c.forecast_ref and c.forecast_ref != a.forecast_ref
+    assert c.owner_report_id == a.owner_report_id
