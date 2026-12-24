@@ -174,3 +174,17 @@ async def test_mail_confirmation_and_product_dedup(monkeypatch, tmp_path):
     mail = BytesParser(policy=policy.default).parsebytes(submit.call_args.args[2])
     assert not mail.get_body(("html",)) and len(list(mail.iter_attachments())) == 1
     assert "127.0.0.1" not in mail.get_body().get_content()
+
+
+def test_summary_cards_calendar():
+    from datetime import date
+
+    from src.chat.summaries import summary_cards
+
+    cards = summary_cards(today=date(2027, 1, 1))
+    assert [c.dates for c in cards] == [
+        "21.12.2026 – 27.12.2026",
+        "01.12.2026 – 31.12.2026",
+        "01.07.2026 – 31.12.2026",
+        "01.01.2026 – 31.12.2026",
+    ]
