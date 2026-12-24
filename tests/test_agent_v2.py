@@ -127,3 +127,36 @@ def test_store_change_direction_is_not_a_bullet_or_zero():
     assert [v for v in [2, -1, 0] if directed(v, "down")] == [-1]
     assert [v for v in [2, -1, 0] if directed(v, "up")] == [2]
     assert "снижения выручки нет" in no_match("магазинов", "down")
+
+
+def test_forecast_window_and_meaning():
+    from datetime import date, timedelta
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    import pytest
+
+    from src.reports.forecast_review import forecast_detail, requested_weeks
+    from src.tools.calendar import PeriodIssue
+
+    start = date(2026, 1, 5)
+    assert requested_weeks("с 5 по 9 неделю", 26) == (5, 6, 7, 8, 9)
+    assert requested_weeks("13-ю неделю", 26) == (13,)
+    assert requested_weeks("прогноз по неделям", 26) == tuple(range(1, 27))
+    with pytest.raises(PeriodIssue):
+        requested_weeks("27-ю неделю", 26)
+    p = SimpleNamespace(
+        label="Test",
+        horizon=26,
+        history={},
+        cutoff=start,
+        method="last_week",
+        issues=(),
+        scores=(),
+        predictions={start + timedelta(weeks=j): Decimal(j) for j in range(26)},
+    )
+    lines = forecast_detail(
+        p, "Что означает WAPE и есть ли гарантия на последнюю неделю?"
+    )
+    assert "25 шт." in lines[0]
+    assert "не гарантирует" in lines[1] and "абсолютных ошибок" in lines[2]

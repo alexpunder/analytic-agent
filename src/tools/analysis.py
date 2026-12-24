@@ -63,7 +63,13 @@ def tasks(intent):
         jobs.append("product_contributions")
     if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
         jobs.append("evaluate_forecast")
-    elif has(
+    elif (
+        "forecast" in intent.actions
+        and not has("сырь|план выпуск|запас|покрыти|аномал|выброс")
+        and has(
+            r"гарант|смещен|откуда|обосн|почему|последн\w* прогноз|(?:перв|втор|трет|четверт|последн|следующ)\w* недел|\d+-(?:ю|ую|й|я|ой) недел|недел\w* №|(?:с |недел\w* )\d+\s*(?:-й )?(?:по|до|[-–—])\s*\d+|по неделям|все недели|весь горизонт"
+        )
+    ) or has(
         "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор|(?:довер|ошиб|точн|над[её]жн|качеств|достоверн).*прогноз|прогноз.*(?:довер|ошиб|точн|над[её]жн|качеств|достоверн)"
     ):
         jobs.append("review_forecast")
@@ -306,6 +312,9 @@ class Analysis:
             from src.reports.forecast_review import review
 
             lines, refs = await review(self, name == "evaluate_forecast")
+            return evidence(r, name, lines, refs, limit=56).model_copy(
+                update={"forecast_ref": self.forecast}
+            )
         elif name == "decompose_change":
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":
@@ -426,7 +435,7 @@ class Analysis:
         return view
 
 
-def evidence(report, name, lines, refs):
+def evidence(report, name, lines, refs, *, limit=15):
     facts = tuple(
         ReportFactView(
             id=f"{name}-{j}",
@@ -434,14 +443,14 @@ def evidence(report, name, lines, refs):
             text=line[:500],
             source_refs=refs or (report.id,),
         )
-        for j, line in enumerate(lines[:15], 1)
+        for j, line in enumerate(lines[:limit], 1)
     )
     return OwnerReportView(
         run=snapshot_ref(report),
         facts=facts,
         show_all=True,
-        notice="Показаны первые 15 результатов. Уточните разрез."
-        if len(lines) > 15
+        notice=f"Показаны первые {limit} результатов. Уточните разрез."
+        if len(lines) > limit
         else None
         if facts
         else "Нет подтверждённых показателей.",
@@ -496,7 +505,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
         analyze.__name__ = name
         analyze.__doc__ = TITLES[name] + ". Параметры зафиксированы в текущем вопросе."
         descriptions = {
-            "review_forecast": "Объяснить метод и ошибку выбранного прогноза продаж. Ретроспектива в штуках и WAPE в процентах относится к сохранённой версии и горизонту. Без подтверждённых окон нельзя обещать точность. Для сверки с наступившим фактом нужен evaluate_forecast.",
+            "review_forecast": "Объяснить метод и ошибку выбранного прогноза продаж, выдать любую неделю или диапазон внутри горизонта 1–26 из вопроса с точной ссылкой forecast_ref. Ретроспектива в штуках и WAPE в процентах относится к сохранённой версии и горизонту. Без подтверждённых окон нельзя обещать точность. Для сверки с наступившим фактом нужен evaluate_forecast.",
             "check_coverage": "Проверить полноту источников сводки и доступной товарной версии. Отличие строк от итога площадки в рублях и штуках ограничивает доли и расчёт выпуска. Отсутствие каталога не означает совпадения.",
         }
         descriptions["measure_performance"] = (

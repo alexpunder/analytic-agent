@@ -1,5 +1,6 @@
 """Проверка закреплённого прогноза по полным неделям без переобучения."""
 
+import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -20,6 +21,77 @@ class ActualReview(Contract):
     captured: datetime
     actual: dict[Date, Exact]
     issues: tuple[str, ...]
+
+
+def requested_weeks(text, horizon):
+    """Позиции внутри закреплённого прогноза, с единицы и включительно."""
+    s = text.casefold().replace("ё", "е")
+    if interval := re.search(
+        r"(?:с\s+|недел\w*\s+)(\d+)(?:-й|-ой)?\s*(?:по|до|[-–—])\s*(\d+)(?:-ю|-ую)?(?:\s+недел\w*)?",
+        s,
+    ):
+        start, end = map(int, interval.groups())
+    elif re.search("все недели|весь горизонт|целиком|по неделям", s):
+        start, end = 1, horizon
+    elif m := re.search(
+        r"(перв|втор|трет|четверт|последн|следующ)\w* недел|(\d+)-(?:ю|ую|й|я|ой) недел|недел\w*\s*№\s*(\d+)",
+        s,
+    ):
+        start = end = (
+            {
+                "перв": 1,
+                "втор": 2,
+                "трет": 3,
+                "четверт": 4,
+                "последн": horizon,
+                "следующ": 1,
+            }[m[1]]
+            if m[1]
+            else int(m[2] or m[3])
+        )
+    else:
+        return ()
+    if not 1 <= start <= end <= horizon:
+        raise PeriodIssue(
+            f"У выбранного прогноза {horizon} нед. Укажите номер недели внутри горизонта."
+        )
+    return tuple(range(start, end + 1))
+
+
+def forecast_detail(f, text):
+    """Получить числа нужных недель и пояснить исторические показатели версии."""
+    lines = explain(f)
+    detail = []
+    for n in requested_weeks(text, f.horizon):
+        day = f.cutoff + (n - 1) * WEEK
+        amount = f.predictions.get(day)
+        value = (
+            "нет подтверждённого прогноза"
+            if amount is None
+            else number(amount) + " шт."
+        )
+        detail.append(f"Неделя {n} с {day:%d.%m.%Y} — {value}.")
+    if re.search(r"гарант|надеж|надёж|довер", text, re.I):
+        detail.append(
+            "Нет, прогноз не гарантирует объём продаж. Окна проверки относятся к прошлым неделям."
+        )
+    if "wape" in text.lower():
+        detail.append(
+            "WAPE — сумма абсолютных ошибок в штуках, делённая на сумму модулей фактических продаж, в процентах. При нулевой базе не определена. Чем ниже, тем меньше относительная ошибка."
+        )
+    if "mae" in text.lower():
+        detail.append(
+            "MAE — средняя абсолютная ошибка в шт. Показывает, на сколько штук в среднем прогноз расходился с фактом."
+        )
+    if "смещен" in text.lower():
+        detail.append(
+            "Смещение — среднее значение разности «прогноз минус факт». Плюс означает завышение, минус — занижение."
+        )
+    if f.predictions:
+        detail.append(
+            f"Суммарно за {f.horizon} нед. — {number(sum(f.predictions.values()))} шт."
+        )
+    return list(dict.fromkeys([*detail, *lines]))
 
 
 def explain(f):
@@ -137,9 +209,8 @@ async def review(analysis, check):
     ):
         raise PeriodIssue("Выбранный прогноз относится к другому товару или уровню.")
     refs = (f.catalog_id, f.id)
-    lines = explain(f)
     if not check:
-        return lines, refs
+        return forecast_detail(f, i.prompt), refs
     today = moscow_today()
     stop = min(f.cutoff + f.horizon * WEEK, today)
     stop = f.cutoff + ((stop - f.cutoff) // WEEK) * WEEK

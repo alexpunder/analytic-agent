@@ -65,11 +65,11 @@ def projection_facts(run, projection):
     ]
     lines.extend(
         f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
-        for day, value in sorted(projection.predictions.items())[:12]
+        for day, value in sorted(projection.predictions.items())
     )
     from src.reports.forecast_review import explain
 
-    lines.extend(explain(projection)[: max(0, 15 - len(lines))])
+    lines.extend(explain(projection)[: max(0, 40 - len(lines))])
     return OwnerReportView(
         run=report_view(run, None).run,
         forecast_ref=ForecastRef(
@@ -336,7 +336,7 @@ def register_products(
     ) -> OwnerReportView:
         """Показать товары, продажи и прогноз к рабочей сводке. Без ID используется сводка этого диалога.
 
-        read читает до 10 товаров по выручке, forecast читает готовый прогноз без сети. Для объяснения последнего прогноза вызови forecast без фильтров.
+        read читает до 10 товаров по выручке, forecast читает готовый прогноз без сети, включая до 26 недель в штуках. Для объяснения последнего прогноза вызови forecast без фильтров.
         По просьбе собрать историю отдельного артикула РАСК используй history и точный query.
         Только по просьбе собрать данные используй collect (все страницы РАСК) или
         predict (до 104 недель 1С или РАСК). Они сохраняют локальные версии.
