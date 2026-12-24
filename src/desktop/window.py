@@ -20,7 +20,9 @@ from src.agent.runtime import create_runtime
 from src.chat.actions import archive, discuss, label
 from src.chat.history import delete_dialog, open_dialog, rename_dialog
 from src.chat.messages import new_dialog
+from src.chat.turn import Chat, recover_interrupted
 from src.desktop.messages import Editor, bubble, welcome
+from src.desktop.task import Task
 from src.desktop.widgets import STYLE, button, icon, panel, text
 from src.preferences.checks import AI
 from src.preferences.profile import Profile, atomic_write
@@ -32,6 +34,7 @@ class Window(QMainWindow):
         self.profile = profile or Profile()
         self.runtime = create_runtime()
         self.task = None
+        self.closing = False
         self.dialog = new_dialog()
         self.geometry_path = self.profile.root / "config/window.bin"
         self.setWindowTitle("Сводка")
@@ -195,7 +198,84 @@ class Window(QMainWindow):
     def summaries(self):
         self.reset("Сводки", False)
 
+    def ask(self, value, card=None):
+        if self.task:
+            return
+        if card:
+            self.new()
+        self.reset(self.dialog.title if self.dialog.messages else "Чат")
+        for raw in self.dialog.messages:
+            bubble(self, raw)
+        bubble(self, {"role": "user", "content": value})
+        self.partial = text("", "copy")
+        self.feed.addWidget(self.partial)
+        self.feed.addStretch()
+        QTimer.singleShot(0, self.bottom)
+        chat = Chat(self.runtime, self.dialog)
+        self.launch(
+            lambda task: chat.ask(
+                value, task.progress.emit, task.chunk.emit, card=card
+            ),
+            chat=True,
+        )
+
+    def append_chunk(self, delta):
+        self.partial.setText(self.partial.text() + delta)
+        self.bottom()
+
+    def launch(
+        self,
+        operation,
+        *,
+        cancellable=True,
+        chat=False,
+        error="Не удалось выполнить операцию. Проверьте подключения и файл.",
+    ):
+        if self.task:
+            return
+        self.task = Task(self, operation, cancellable)
+        self.task.progress.connect(self.status.setText)
+        if chat:
+            self.task.chunk.connect(self.append_chunk)
+        self.task.finished.connect(self.finished)
+        self.error = error
+        self.stop.setVisible(cancellable)
+        self.send.hide()
+        self.status.setText("Выполняю…")
+        self.controls(False)
+        self.task.start()
+
+    def controls(self, enabled):
+        for widget in (self.rail, self.head, self.input):
+            widget.setEnabled(enabled)
+        from PySide6.QtWidgets import QPushButton
+
+        for button_ in self.scroll.findChildren(QPushButton):
+            button_.setEnabled(enabled)
+
+    def finished(self):
+        task, self.task = self.task, None
+        if recover_interrupted(self.dialog):
+            asyncio.run(self.runtime.memory.save_conversation(self.dialog))
+        self.controls(True)
+        self.stop.hide()
+        self.send.show()
+        self.render()
+        if task.failed:
+            self.status.setText(self.error)
+        elif isinstance(task.value, str):
+            self.status.setText(task.value)
+        task.deleteLater()
+        if self.closing:
+            self.close()
+
     def closeEvent(self, event):
+        if self.task:
+            self.closing = True
+            self.task.cancel()
+            self.status.setText("Завершаю текущую операцию…")
+            event.ignore()
+            return
         try:
             atomic_write(self.geometry_path, bytes(self.saveGeometry()))
         except OSError:

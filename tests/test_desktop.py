@@ -98,3 +98,33 @@ def test_editor_and_bubbles(qt, tmp_path):
     QTest.qWait(60)
     assert win.scroll.verticalScrollBar().maximum() > 0
     win.close()
+
+
+def test_stop_and_close(qt, tmp_path, monkeypatch):
+    import asyncio
+
+    from PySide6.QtTest import QTest
+
+    from src.desktop.window import Window
+    from src.preferences.profile import Profile
+
+    async def stream(*a, **kw):
+        yield "Начало"
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr("src.chat.turn.stream_reply", stream)
+    win = Window(Profile(tmp_path))
+    win.show()
+    win.ask("Тест отмены")
+    for _ in range(100):
+        QTest.qWait(20)
+        if win.partial.text():
+            break
+    assert win.partial.text() == "Начало" and not win.send.isVisible()
+    win.close()
+    for _ in range(100):
+        QTest.qWait(20)
+        if not win.task:
+            break
+    assert not win.task and not win.isVisible()
+    assert "отменено" in win.dialog.messages[-1]["content"]
