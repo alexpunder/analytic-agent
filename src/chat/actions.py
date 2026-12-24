@@ -33,6 +33,9 @@ async def discuss(runtime, run):
         attachment=True,
         document_name=f"Сводка_{run.period.start}_{run.period.end}_v{run.revision}.pdf",
     )
+    from src.chat.charts import add_summary
+
+    add_summary(answer, report)
     dialog.messages = [answer.saved()]
     dialog.history = [
         ModelRequest(parts=[UserPromptPart(title)]),

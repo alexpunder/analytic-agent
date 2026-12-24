@@ -3,6 +3,7 @@
 from decimal import Decimal
 from typing import Literal
 
+from src.chat.visuals import comparison_chart, with_chart
 from src.reports.owners.calculations import Point, difference, ratio, rounded, total
 from src.reports.owners.constants import METRIC_SPECS
 from src.reports.owners.discussion import snapshot_ref
@@ -141,13 +142,17 @@ def compare_revenue_facts(
             + (f" Исключены {excluded}." if excluded else ""),
         )
     ]
-    for c in sorted(
+    ordered = sorted(
         matched, key=lambda c: abs(difference(now[c][1], old[c][1]).value), reverse=True
-    ):
+    )
+    for c in ordered:
         facts.append(
             fact(f"change-{c}", f"{CHANNELS[c]} · {_delta(now[c][1], old[c][1])}")
         )
-    return OwnerReportView(run=snapshot_ref(report), facts=tuple(facts), show_all=True)
+    view = OwnerReportView(run=snapshot_ref(report), facts=tuple(facts), show_all=True)
+    return with_chart(
+        view, lambda: comparison_chart(ordered, old, now, earlier, current)
+    )
 
 
 Detail = Literal["channels", "drivers", "stores", "products"]

@@ -7,6 +7,7 @@ from pydantic import Field
 
 from src.analytics.sales_projection import Level
 from src.chat.events import progress
+from src.chat.visuals import product_ranking, product_trend, with_chart
 from src.integrations.marketplaces.rask_data import RaskError
 from src.reports.assortment import collect_catalog, historical_article, latest
 from src.reports.owners.base import ID, Date
@@ -257,9 +258,10 @@ async def product_facts(
             return OwnerReportView(notice="Для сортировки нет подтверждённых значений.")
         if len(known) != len(rows):
             notice = f"Исключено позиций без показателя — {len(rows) - len(known)}."
-        for r in sorted(
+        selected = sorted(
             known, key=lambda x: getattr(x, sort_by), reverse=direction == "desc"
-        )[:limit]:
+        )[:limit]
+        for r in selected:
             warning = (
                 r.coverage + " "
                 if r.coverage
@@ -272,13 +274,18 @@ async def product_facts(
             )
     if action == "rank":
         notice = (notice or "") + " Рейтинг по доступным данным."
-    return OwnerReportView(
+    view = OwnerReportView(
         run=report_view(run, None).run,
         facts=tuple(facts),
         notice=notice,
         product_action=attachment,
         show_all=margin_below is not None or action in {"trend", "rank"},
     )
+    if action == "trend":
+        return with_chart(view, lambda: product_trend(row))
+    if action == "rank" or (action == "read" and margin_below is not None):
+        return with_chart(view, lambda: product_ranking(selected, sort_by))
+    return view
 
 
 def register_products(

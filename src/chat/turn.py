@@ -15,6 +15,7 @@ from src.chat.events import progress
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
 from src.chat.summaries import run_card
+from src.chat.visuals import builders
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
@@ -52,6 +53,7 @@ class Chat:
         )
         await self.runtime.memory.save_conversation(self.dialog)
         token = progress.set(notify)
+        charts_token = builders.set([])
         try:
             if card is not None:
                 notify("Подбираю сводку за выбранный период…")
@@ -67,7 +69,6 @@ class Chat:
                     text.append(part)
                 view = last_view(history[first:])
                 answer = assistant_message("".join(text), status, view)
-                await illustrate(self.runtime.settings, answer, prompt, view)
                 parts = owner_parts(history[first:])
                 if (
                     answer.owner_report_id
@@ -82,6 +83,9 @@ class Chat:
                     )
                 ):
                     answer.attachment = True
+                if answer.owner_report_id:
+                    notify("Готовлю показатели для чата…")
+                    await illustrate(self.runtime.settings, answer, prompt, view)
             if answer.attachment:
                 await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
@@ -112,6 +116,7 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            builders.reset(charts_token)
             progress.reset(token)
         self.dialog.messages[-1] = answer.saved()
         await self.runtime.memory.save_conversation(self.dialog)

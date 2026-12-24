@@ -21,6 +21,15 @@ class Chart(BaseModel):
     # Точные значения в JSON. В числа с плавающей точкой их преобразует только виджет.
     series: dict[str, dict[str, str | None]]
     forecast_label: str | None = None
+    kind: Literal["bar", "line"] | None = None
+    caption: str = ""
+
+
+class Highlight(BaseModel):
+    label: str
+    value: str
+    unit: str
+    signed: bool = False
 
 
 class Message(BaseModel):
@@ -35,6 +44,7 @@ class Message(BaseModel):
     document_name: str | None = None
     warnings: list[str] = Field(default_factory=list)
     tables: list[Table] = Field(default_factory=list)
+    highlights: list[Highlight] = Field(default_factory=list)
     plots: list[Chart] = Field(default_factory=list)
     failed: bool = False
     pending: bool = False

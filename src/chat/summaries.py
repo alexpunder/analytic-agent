@@ -82,6 +82,9 @@ async def run_card(runtime, card, history):
     answer = Message(
         role="assistant", content=text, owner_report_id=run.id, attachment=True
     )
+    from src.chat.charts import add_summary
+
+    add_summary(answer, report)
     history.extend(
         [
             ModelRequest(
