@@ -197,3 +197,71 @@ def test_saved_password_cannot_follow_changed_address(tmp_path):
         {"ONEC_ODATA_WEB_URL": "https://other.local/", "ONEC_ODATA_PASSWORD": ""},
     )
     assert new["ONEC_ODATA_PASSWORD"] == ""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (401, "ключ"),
+        (403, "ключ"),
+        (402, "баланс"),
+        (429, "лимит"),
+        (503, "недоступен"),
+    ],
+)
+async def test_model_failure_codes(code, message):
+    import httpx2
+
+    from src.preferences.checks import check_model
+
+    def handler(request):
+        return httpx2.Response(code, json={"error": {"message": "private response"}})
+
+    values = {
+        "YANDEX_AISTUDIO_API_KEY": "fixture",
+        "YANDEX_AISTUDIO_FOLDER_ID": "a" * 20,
+    }
+    actual = await check_model(
+        values, paid=True, transport=httpx2.MockTransport(handler)
+    )
+    assert message in actual and "private" not in actual
+
+
+@pytest.mark.anyio
+async def test_sources_fail_independently():
+    import httpx
+
+    from src.preferences.checks import check_onec, check_rask
+
+    values = {
+        "ONEC_ODATA_WEB_URL": "https://example.test/base",
+        "ONEC_ODATA_USERNAME": "demo",
+        "ONEC_ODATA_PASSWORD": "demo",
+        "RASK_API_KEY": "fixture",
+    }
+
+    def denied(request):
+        assert request.method == "GET"
+        return httpx.Response(403, text="private")
+
+    assert "отклонён" in await check_onec(values, transport=httpx.MockTransport(denied))
+    assert "отклонил" in await check_rask(values, transport=httpx.MockTransport(denied))
+
+    def no_network(request):
+        raise httpx.ConnectError("private")
+
+    assert "сеть" in await check_rask(values, transport=httpx.MockTransport(no_network))
+
+
+@pytest.mark.parametrize(
+    "field", ["AGENT_OWNER_TIMESHEET_PATH", "AGENT_OWNER_COST_BOOK_PATH"]
+)
+def test_missing_and_corrupt_books(field, tmp_path):
+    from src.preferences.documents import BOOKS, document_status, install_document
+
+    profile = Profile(tmp_path)
+    assert "не выбран" in document_status(profile, field)
+    with pytest.raises(ValueError):
+        install_document(profile, field, b"broken")
+    assert not (tmp_path / "inputs" / BOOKS[field]).exists()
