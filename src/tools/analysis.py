@@ -19,6 +19,9 @@ from src.tools import products
 from src.tools.calendar import PeriodIssue
 
 TITLES = {
+    "decompose_change": "Факторы изменения выручки",
+    "detect_anomaly": "Отклонения от истории",
+    "product_contributions": "Вклад товаров",
     "check_coverage": "Полнота и источники",
     "define_metric": "Методика расчёта",
     "measure_performance": "Показатели и сравнение",
@@ -43,6 +46,12 @@ def tasks(intent):
         and "product" not in intent.actions
     ):
         jobs.append("metric_series")
+    if has("разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер"):
+        jobs.append("decompose_change")
+    if has("аномал|выброс|нетипичн"):
+        jobs.append("detect_anomaly")
+    if has("вклад.*(?:товар|артикул|sku)|товар.*вклад"):
+        jobs.append("product_contributions")
     if "quality" in intent.actions:
         jobs.append("check_coverage")
     if (
@@ -222,7 +231,68 @@ class Analysis:
         i = self.intent
         r = self.report
         refs = ()
-        if name == "metric_series":
+        from src.analytics.drivers import anomaly, breakdown, product_changes
+
+        if name == "decompose_change":
+            lines, refs = breakdown(r, i)
+        elif name == "detect_anomaly":
+            if (
+                not self.forecast
+                or not (
+                    f := await products.archived_projection(
+                        self.store, r.id, self.forecast
+                    )
+                )
+                or (i.channel and i.channel != f.channel)
+            ):
+                raise PeriodIssue(
+                    "Сначала выберите прогноз с историей продаж этого канала."
+                )
+            if i.article:
+                await self.load(forecast=True)
+                if self.projection is None or f.level != "product":
+                    raise PeriodIssue("Прогноз относится к другой позиции.")
+            lines = [f.label + " · " + anomaly(f.history)]
+            refs = (f.id,)
+        elif name == "product_contributions":
+            from src.reports.owners.comparison import _points
+
+            span = getattr(r.context.periods, i.baseline, None)
+            match = next(
+                (
+                    v
+                    for v in await self.store.recent_ready(all_versions=True)
+                    if v.period == span
+                ),
+                None,
+            )
+            if (
+                not match
+                or not (other := await self.store.get(match.id))
+                or not (old := await latest(self.store, match.id))
+            ):
+                raise PeriodIssue(
+                    "Нужны два сохранённых каталога за сопоставимые периоды."
+                )
+            await self.load(all_rows=True)
+            now, base = _points(r, "current"), _points(other, "current")
+            channels = i.channels or tuple(
+                {row.channel for row in (*self.rows, *old.rows)}
+            )
+            if any(
+                c not in now
+                or c not in base
+                or now[c][0] != base[c][0]
+                or c in old.incomplete
+                for c in channels
+            ):
+                raise PeriodIssue("Источники или состав каналов несопоставимы.")
+            before = [row for row in old.rows if row.channel in channels]
+            if any(row.coverage for row in before):
+                raise PeriodIssue("Базовый каталог неполон.")
+            lines = product_changes(before, self.rows)
+            refs = (self.catalog.id, other.id, old.id)
+        elif name == "metric_series":
             if i.metrics and i.metrics != ("revenue",):
                 raise PeriodIssue(
                     "В снимке доступен ряд выручки. Уточните товар для динамики продаж."
