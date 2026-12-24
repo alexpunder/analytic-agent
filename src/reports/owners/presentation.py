@@ -1,4 +1,4 @@
-"""Общие подписи экрана и письма с отчётом руководителя."""
+"""Подписи показателей и ограничений сохранённого отчёта."""
 
 from src.reports.formatting import exact_label
 from src.reports.owners.constants import COST_LIMITATIONS, ChannelId
@@ -17,12 +17,6 @@ DATA_STATES = {
     "complete": "Данные доступны",
     "partial": "Данные частичные",
     "unavailable": "Данные недоступны",
-}
-ORIGINS = {
-    "computed_from_mock": "Расчёт на демонстрационных данных",
-    "synthetic_stub": "Синтетический вход",
-    "unavailable": "Источник недоступен",
-    "computed_from_live": "Расчёт по рабочим данным",
 }
 
 

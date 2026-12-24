@@ -192,36 +192,3 @@ async def get_projection(store, catalog, row, level, horizon):
         catalog.id + "/" + selection(row, level, horizon),
         Projection,
     )
-
-
-async def compare_actuals(store, report, row, projection, progress=None):
-    if (
-        projection.report_id != report.id
-        or selection(row, projection.level, projection.horizon) != projection.key
-    ):
-        raise ValueError("Несовместимый прогноз")
-    from src.core.config import MOSCOW
-
-    today = datetime.now(MOSCOW).date()
-    cutoff = min(
-        today - timedelta(days=today.weekday()),
-        projection.cutoff + WEEK * projection.horizon,
-    )
-    if cutoff <= projection.cutoff:
-        return {}
-    if row.channel in MARKET_IDS:
-        values, _ = await market_history(
-            report, row, projection.level, projection.cutoff, cutoff
-        )
-    else:
-        values, _ = await onec_history(
-            store,
-            report,
-            row,
-            projection.level,
-            projection.cutoff,
-            cutoff,
-            progress,
-            True,
-        )
-    return values

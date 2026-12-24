@@ -1,5 +1,5 @@
 # Статическая проверка и административная распаковка без регистрации продукта.
-param([Parameter(Mandatory)][string]$Msi)
+param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat)
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
 $parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
@@ -15,8 +15,8 @@ try {
     $view.Execute()
     $targets = @{}
     while ($null -ne ($row = $view.Fetch())) { $targets[$row.StringData(1)] = $row.StringData(2) }
-    foreach ($name in @("DesktopFolder", "ProgramMenuFolder")) {
-        if ($targets[$name] -ne "[TARGETDIR]Svodka.exe") { throw "Shortcut $name" }
+    foreach ($shortcut in @("DesktopFolder", "ProgramMenuFolder")) {
+        if ($targets[$shortcut] -ne "[TARGETDIR]Svodka.exe") { throw "Shortcut $shortcut" }
     }
     $view = $db.OpenView("SELECT UpgradeCode FROM Upgrade")
     $view.Execute()
@@ -38,6 +38,10 @@ try {
     $env:PYDANTIC_AI_NO_BANNER = "1"
     & "$folder\Svodka-cli.exe" self-test
     if ($LASTEXITCODE) { throw "Self-test failed" }
+    if ($CheckChat) {
+        & python -I -S "$PSScriptRoot/../../scripts/check_packaged_chat.py" $folder
+        if ($LASTEXITCODE) { throw "Packaged chat failed" }
+    }
     if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "legacy") { throw "Profile migration" }
     Set-Content -LiteralPath "$folder/inputs/sentinel.txt" -Value "local" -Encoding ASCII
     & "$folder/Svodka-cli.exe" schedule --working --execute --use-profile

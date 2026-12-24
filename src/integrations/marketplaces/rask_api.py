@@ -1,4 +1,4 @@
-"""REST-клиент Раска и локальный транспорт для отчётного контура."""
+"""REST-клиент РАСК с проверкой ответов по кабинетам и периодам."""
 
 import json
 from datetime import date, timedelta
@@ -128,7 +128,7 @@ class RaskHttpError(RaskError):
 
 
 class RaskClient:
-    """Клиент отчётов. Для пилота вызывается с локальным MockTransport."""
+    """Чтение отчётов по проверенному кабинету и интервалу дат."""
 
     def __init__(self, http: httpx.AsyncClient, api_key: str):
         if not api_key:

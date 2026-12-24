@@ -75,12 +75,13 @@ uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pytest -q
 uv run --no-sync python deploy/windows/build_installer.py
-powershell.exe -NoProfile -File deploy/windows/check_msi.ps1 -Msi dist/Svodka-0.5.0-windows-x64.msi
+powershell.exe -NoProfile -File deploy/windows/check_msi.ps1 -CheckChat -Msi dist/Svodka-0.5.0-windows-x64.msi
 ```
 
 MSI появляется в `dist/`. Проверка распаковывает его во временный каталог,
 проверяет ярлыки, миграцию тестового профиля, окно, график, создание PDF
-и отключённое расписание. Она не устанавливает программу. Платные сценарии
+и отключённое расписание. С ключом `-CheckChat` проверяется и реестр чата
+из пакета через Python 3.12. Проверка не устанавливает программу. Платные сценарии
 T01–T30 запускаются только отдельной командой с явным флагом `--paid`.
 
 В каталоге установленной программы доступны команды

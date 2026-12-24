@@ -6,7 +6,6 @@ from zoneinfo import ZoneInfo
 
 from src.reports.owners.blueprint import build_periods
 from src.reports.owners.constants import (
-    METHODOLOGY_VERSION,
     SECTION_ORDER,
     SECTION_TITLES,
     TIMEZONE,
@@ -107,7 +106,7 @@ def create_empty_report(
             periods=periods,
             mode="mock",
             policy=policy,
-            methodology_version=METHODOLOGY_VERSION,
+            methodology_version="owners-demo-methodology-v1",
         ),
         sections=sections,
     )

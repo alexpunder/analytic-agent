@@ -18,7 +18,6 @@ from src.reports.owners.hybrid import hybrid_archive
 from src.reports.owners.models import WeekPeriod
 from src.storage.sqlite import SQLiteDatabase
 
-QUERY_KEY = "forecast_report"
 WEEK = timedelta(weeks=1)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS report_demand_forecasts (

@@ -1,4 +1,4 @@
-"""Локальные снимки пилотной розницы, полученной из рабочей УНФ."""
+"""Локальные снимки розницы по данным УНФ."""
 
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -348,48 +348,3 @@ ODATA_WEEK_ISSUES = {
     "retail_store_not_confirmed": "Справочник не подтвердил все розничные точки.",
     "stock_lines_not_reconciled": "Строки не прошли сверку с заголовками.",
 }
-
-
-def render_odata_week(result: ODataWeekResult) -> tuple[str, int]:
-    """Показать сохранённые значения и ограничения без интерпретации модели."""
-    report = result.report
-    if report is None:
-        return ODATA_WEEK_ISSUES.get(
-            result.issue, "Недельный сбор из 1С не завершён."
-        ), 0
-    audit = report.audit
-    end = audit.week_end_exclusive - timedelta(days=1)
-    lines = [
-        f"**Розница 1С через OData · {audit.week_start:%d.%m.%Y} — {end:%d.%m.%Y}**",
-        "Рабочая УНФ. Пилотный расчёт по видимым документам. Бизнес-приёмка ожидается.",
-    ]
-    candidate = audit.candidate
-    if candidate is None:
-        lines.append("Показатели розницы недоступны.")
-        lines.extend(
-            ODATA_WEEK_ISSUES[i]
-            for i in audit.candidate_issues
-            if i in ODATA_WEEK_ISSUES
-        )
-        return "\n\n".join(lines), 0
-    facts = (
-        f"Нетто-выручка: **{candidate.net_revenue:.2f} ₽**",
-        f"Чеки продажи после исключений: **{candidate.sale_documents_with_included_lines}**",
-        f"Возвраты после исключений: **{candidate.returns_after_exclusions:.2f} ₽**",
-        f"Нетто-количество товаров: **{candidate.net_stock_quantity:f}**",
-        f"Нетто-количество товаров и услуг: **{candidate.net_quantity_including_services:f}**",
-    )
-    lines.append("\n".join(f"- {fact}" for fact in facts))
-    comparison = report.previous
-    change_count = 0
-    if comparison:
-        lines.append(f"**К неделе с {comparison.week_start:%d.%m.%Y}**")
-        for label, change, unit in (
-            ("Нетто-выручка", comparison.net_revenue, "₽"),
-            ("Чеки продажи", comparison.sale_checks, "чеков"),
-        ):
-            percent = f" ({change.percent:+.2f}%)" if change.percent is not None else ""
-            lines.append(f"- {label}: {change.absolute:+f} {unit}{percent}.")
-            change_count += 1
-    lines.append(f"Методика: `{report.methodology_version}`.")
-    return "\n\n".join(lines), len(facts) + change_count

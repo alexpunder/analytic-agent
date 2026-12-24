@@ -35,7 +35,6 @@ from src.reports.owners.presentation import (
 )
 
 FONT, BOLD = "OwnerReport", "OwnerReport-Bold"
-PAPER = colors.HexColor("#F8F7F1")
 INK = colors.HexColor("#20262B")
 MUTED = colors.HexColor("#575F62")
 BLUE = colors.HexColor("#29536A")

@@ -119,6 +119,7 @@ class OwnerReportRequest(Contract):
     week_start: Date = Field(description="Понедельник завершённой недели YYYY-MM-DD")
     include_yoy: StrictBool = True
     template_version: Literal[LAYOUT_VERSION] = LAYOUT_VERSION
+    # Поле прежнего формата сохранено для чтения архивов и проверки ключа версии.
     demo_scenario: DemoScenario = DemoScenario.FULL
 
     @model_validator(mode="after")

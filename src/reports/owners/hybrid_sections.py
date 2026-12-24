@@ -58,7 +58,6 @@ REVENUE_SCOPE = (
     ChannelId.OZON,
     ChannelId.YANDEX,
 )
-ONEC_SHIPMENT_CHANNELS = (ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE)
 NO_COMMERCIAL_PROFILE = (
     "Для каждого канала нужны сверенные правила отбора документов УНФ. "
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."

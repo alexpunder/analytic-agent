@@ -6,8 +6,6 @@ from types import MappingProxyType
 SCHEMA_VERSION = 1
 LAYOUT_VERSION = "owners-layout-v1"
 ANALYSIS_POLICY_VERSION = "owners-facts-v1"
-METHODOLOGY_VERSION = "owners-demo-methodology-v1"
-PROVIDER_ADAPTER_VERSION = "owners-adapters-v1"
 RATIO_PLACES = 2
 CALCULATION_PRECISION = 64
 TIMEZONE = "Europe/Moscow"
@@ -16,8 +14,6 @@ MAX_SERIES = 32
 MAX_ROWS = 100
 TOP_PRODUCTS = 5
 MAX_FACTS = 100
-FACTS_PER_SECTION = 6
-SUMMARY_FACTS_LIMIT = 9
 ECONOMIC_METRICS = (
     "revenue",
     "cost",
@@ -26,15 +22,6 @@ ECONOMIC_METRICS = (
     "operating_profit",
 )
 RETAIL_METRICS = ("revenue", "sale_checks", "units", "average_check", "items_per_check")
-COMMERCIAL_METRICS = (
-    "revenue",
-    "shipment_documents",
-    "units",
-    "clients",
-    "average_shipment",
-    "revenue_per_client",
-    "top5_share",
-)
 MARKETPLACE_METRICS = (
     "revenue",
     "orders_units",
