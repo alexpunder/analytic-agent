@@ -84,7 +84,7 @@ def owner_answer(
         elif model_failed:
             text = "Модель остановилась до подтверждения запуска отчёта."
         else:
-            text = "Уточните неделю для отчёта или укажите ID готового отчёта."
+            text = "За какой период нужна сводка?"
         return GroundedAnswer(text, "unconfirmed", 0, POLICY), None
     run = view.run
     if run.status != "ready":
@@ -136,7 +136,7 @@ def owner_answer(
         text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:
         text += "\n\n" + "\n".join(f"- {_literal(facts[id_].text)}" for id_ in ids)
-    elif discussion:
+    elif discussion or view.notice:
         text += "\n\n" + _literal(
             view.notice or "В этом снимке не удалось подтвердить ответ на вопрос."
         )

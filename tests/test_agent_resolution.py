@@ -246,3 +246,20 @@ async def test_failure_is_not_a_ready_snapshot_and_retry_is_possible(
     retry = await service.resolve_owner_report(week)
     assert retry.status == "ready" and retry.attempt == 2
     assert retry.id == broken.id
+
+
+async def test_all_sections_and_methodology_are_available_offline(service):
+    from src.reports.owners.constants import SectionId
+    from src.reports.owners.discussion import snapshot_facts
+    from src.reports.owners.pdf_exports import export_report_pdf
+
+    report = await snapshot(
+        service, service._context(week, *service._local_profiles()[-1], {"wb": "42"})
+    )
+    for section in SectionId:
+        answer = snapshot_facts(report, section, "", "")
+        assert answer.run.id == report.id
+        assert answer.facts or answer.notice
+    method = snapshot_facts(report, SectionId.METHODOLOGY, "average_check", "")
+    assert any("число чеков" in f.text for f in method.facts)
+    assert export_report_pdf(report).startswith(b"%PDF")

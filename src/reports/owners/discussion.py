@@ -62,6 +62,89 @@ TextFilter = Annotated[str, Field(min_length=1, max_length=100)]
 NO_MATCH = "В выбранном снимке нет показателей с таким фильтром."
 
 
+def snapshot_ref(report: OwnerReport) -> ReportRunRef:
+    return ReportRunRef(
+        id=report.id,
+        revision=report.revision,
+        status=report.status,
+        data_status=report.data_status,
+        mode=report.context.mode,
+        period=report.context.periods.current,
+    )
+
+
+def methodology_facts(report: OwnerReport, metric: str) -> OwnerReportView:
+    """Сформировать короткое описание методики без идентификаторов кабинетов."""
+
+    facts = []
+
+    def add(text, refs=()):
+        if text and len(facts) < 12:
+            facts.append(
+                ReportFactView(
+                    id=f"method-{len(facts) + 1}",
+                    section="Методика",
+                    text=text[:500],
+                    source_refs=refs,
+                )
+            )
+
+    formulas = {
+        "average_check": "Выручка розницы / число чеков продажи.",
+        "items_per_check": "Количество товаров и услуг / число чеков продажи.",
+        "revenue": "Продажи по первичному источнику канала с учётом возвратов. Для РАСК используется реализация до СПП.",
+        "covered_revenue": "Сумма по доступным рабочим каналам без повторного учёта отгрузок на склады площадок.",
+        "gross_margin": "Выручка минус себестоимость по покрытым данным.",
+        "margin_percent": "Валовая маржа / выручка × 100 %. При нулевой выручке не определена.",
+        "average_price": "Выручка / реализация в штуках.",
+        "productivity": "Выпуск / отработанные часы.",
+    }
+    for block in report.sections:
+        if metric:
+            for series in block.metric_series():
+                point = series.current
+                key = point.definition_id
+                title = METRIC_SPECS[key][0]
+                if metric not in (key, title.casefold()):
+                    continue
+                names = tuple(
+                    dict.fromkeys(
+                        source.binding_key
+                        for source in report.sources
+                        if source.id in point.source_refs
+                    )
+                )
+                sources = ", ".join(
+                    dict.fromkeys(
+                        "РАСК"
+                        if name.startswith("rask-")
+                        else "1С"
+                        if name.startswith(("onec-", "retail-"))
+                        else "табель"
+                        if name.startswith("production-")
+                        else "калькулятор"
+                        if name == "owner-calculator"
+                        else "площадка"
+                        for name in names
+                    )
+                )
+                caption = CHANNELS.get(point.channel, block.title)
+                add(
+                    f"{caption} · {title}. {formulas.get(key, '')} Источники — {sources or 'нет подтверждённых данных'}.",
+                    point.source_refs,
+                )
+        elif block.id == SectionId.METHODOLOGY:
+            for line in block.payload.exclusions:
+                add(line, block.source_refs)
+        elif block.limitations:
+            add(f"{block.title} — {block.limitations[0]}", block.source_refs)
+    return OwnerReportView(
+        run=snapshot_ref(report),
+        facts=tuple(facts),
+        notice=None if facts else NO_MATCH,
+    )
+
+
 def snapshot_facts(
     report: OwnerReport,
     section: SectionId | None,
@@ -79,6 +162,8 @@ def snapshot_facts(
             if title.casefold() == metric
         }
     )
+    if section == SectionId.METHODOLOGY:
+        return methodology_facts(report, metric)
     for selected in report.sections:
         if section is not None and selected.id != section:
             continue
@@ -184,14 +269,7 @@ def snapshot_facts(
         if len(facts) == 12:
             break
     return OwnerReportView(
-        run=ReportRunRef(
-            id=report.id,
-            revision=report.revision,
-            status=report.status,
-            data_status=report.data_status,
-            mode=report.context.mode,
-            period=report.context.periods.current,
-        ),
+        run=snapshot_ref(report),
         facts=tuple(facts),
         notice=NO_MATCH if not facts else None,
     )
