@@ -63,6 +63,12 @@ def main() -> None:
         st.error("Проверьте настройки в .env: адрес модели, лимиты и параметры памяти.")
         st.stop()
 
+    if settings.uses_yandex:
+        from src.ui.workspace import render_workspace
+
+        render_workspace(runtime)
+        return
+
     requested_section = st.session_state.pop("requested_section", None)
     if requested_section:
         st.session_state["app_section"] = requested_section
