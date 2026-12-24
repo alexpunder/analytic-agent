@@ -168,3 +168,18 @@ def test_custom_schedule_without_credentials_in_command(tmp_path):
     )
     assert slot.phase == "due" and str(slot.period.start) == "2026-12-14"
     assert schedule_from({}).ready_by.isoformat() == "12:00:00"
+
+
+def test_setup_preserves_masked_fields(tmp_path, monkeypatch):
+    from src.preferences.checks import RASK
+    from src.preferences.profile import Profile
+    from src.preferences.setup import DEFAULTS, overview, save_section
+
+    monkeypatch.setattr(Profile, "activate", lambda self: None)
+    monkeypatch.setattr("src.preferences.profile.protect", lambda data, **kw: data)
+    profile = Profile(tmp_path)
+    assert "Нужно заполнить" in overview(DEFAULTS).values()
+    save_section(profile, RASK, {"RASK_API_KEY": "synthetic"})
+    save_section(Profile(tmp_path), RASK, {"RASK_API_KEY": ""})
+    assert Profile(tmp_path).values()["RASK_API_KEY"] == "synthetic"
+    assert Profile(tmp_path).values()["RASK_MODE"] == "live"
