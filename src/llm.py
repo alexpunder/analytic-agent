@@ -12,7 +12,11 @@ from urllib.parse import urlsplit
 import httpx2
 from pydantic import Field, HttpUrl, SecretStr
 from pydantic_ai import capture_run_messages
-from pydantic_ai.exceptions import AgentRunError, OutputTokenLimitExceeded
+from pydantic_ai.exceptions import (
+    AgentRunError,
+    ModelHTTPError,
+    OutputTokenLimitExceeded,
+)
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -414,6 +418,8 @@ async def stream_reply(
                 # Восстанавливаем только законченные пары, не незавершённые вызовы.
                 new_messages = list(captured[len(context) :])
                 owner_scope = owner_scope or bool(owner_parts(new_messages))
+                if isinstance(exc, ModelHTTPError) and not owner_parts(new_messages):
+                    raise
                 forecast_fallback = bool(forecast_parts(new_messages))
                 forecast_scope = forecast_scope or forecast_fallback
                 legacy_fallback = isinstance(exc, OutputTokenLimitExceeded) and (

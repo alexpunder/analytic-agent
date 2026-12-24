@@ -18,6 +18,7 @@ def verify():
     from src.desktop.window import STYLE, Window
     from src.preferences.profile import Profile
     from src.reports.owners.pdf_exports import weasyprint_executable
+    from src.tools.working_owners import working_chat_tools
 
     app = QApplication([])
     app.setStyleSheet(STYLE)
@@ -39,6 +40,12 @@ def verify():
         app.processEvents()
         renderer = weasyprint_executable()
         checks = {
+            "tools": any(
+                tool.name == "create_owner_report"
+                for tool in working_chat_tools(win.runtime).agent_tools(
+                    reuse_results=True
+                )
+            ),
             "window": not win.grab().isNull(),
             "settings": not dialog.grab().isNull(),
             "plot": not graph.grab().isNull(),

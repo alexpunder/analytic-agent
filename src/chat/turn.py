@@ -5,7 +5,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from pydantic_ai.exceptions import ModelHTTPError
+
 from src.agent.runtime import AgentRuntime
+from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
@@ -84,6 +87,22 @@ class Chat:
         except asyncio.CancelledError:
             answer = Message(
                 role="assistant", failed=True, content="Выполнение отменено."
+            )
+        except YandexConfigurationError:
+            answer = Message(
+                role="assistant",
+                failed=True,
+                content="Укажите ключ и каталог Yandex AI Studio в настройках ИИ-ассистента. Сводки и архив доступны без модели.",
+            )
+        except ModelHTTPError as exc:
+            if exc.status_code in (401, 403):
+                reason = "Проверьте ключ, каталог и права доступа к модели."
+            elif exc.status_code in (402, 429):
+                reason = "Проверьте баланс и лимиты запросов."
+            else:
+                reason = "Сервис модели временно недоступен."
+            answer = Message(
+                role="assistant", failed=True, content="Yandex AI Studio. " + reason
             )
         except Exception:
             answer = Message(
