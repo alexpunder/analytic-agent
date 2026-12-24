@@ -934,6 +934,7 @@ class HybridWeekService:
                 book,
                 profile,
                 period,
+                comparison_for=context.periods.current,
                 costs=costs,
             )
             if not values:
@@ -945,16 +946,22 @@ class HybridWeekService:
                 else "Локальная карта SKU и карточек имеет неверный формат"
             )
             return [self._source(context, key, period, note=(note[:500],))], [], ()
-        extended = period.end > profile.valid_through
+        extended = (
+            period.start < profile.valid_from or period.end > profile.valid_through
+        )
         notes = [
             f"Калькулятор SHA-256 {file.digest}. Карта SKU SHA-256 {profile_file.digest} ({profile.valid_from} — {profile.valid_through}).",
             "Для того же ID и названия SKU используются согласованные базовые карточки из других каналов.",
         ]
         if extended:
-            start = max(period.start, profile.valid_through + timedelta(days=1))
+            start = (
+                period.start
+                if period.start < profile.valid_from
+                else max(period.start, profile.valid_through + timedelta(days=1))
+            )
             notes.insert(
                 0,
-                f"Пилотная оценка за {start:%d.%m.%Y}–{period.end:%d.%m.%Y} по ценам калькулятора, действовавшим до {profile.valid_through:%d.%m.%Y}.",
+                f"Пилотная оценка за {start:%d.%m.%Y}–{period.end:%d.%m.%Y} в ценах калькулятора за {profile.valid_from:%d.%m.%Y}–{profile.valid_through:%d.%m.%Y}.",
             )
         notes.extend(
             f"{channel}: {COST_LIMITATIONS[result.reason]}; неоценённых SKU: {result.missing_count}."

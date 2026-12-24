@@ -1396,6 +1396,11 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
     cost_notes = [
         "Себестоимость площадок и их операционная прибыль — по данным Раска. Маржа компании требует полного покрытия каналов 1С."
     ]
+    cost_notes.extend(
+        note
+        for note in sections[SectionId.CHANNEL_ECONOMICS].limitations
+        if note.startswith("Пилотная оценка")
+    )
     if cohort:
         cost_notes.append(
             f"Итог Δ г/г рассчитан по сопоставимым каналам{cohort}. "

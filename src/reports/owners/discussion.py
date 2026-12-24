@@ -138,7 +138,7 @@ def snapshot_facts(
                 sources[ref].methodology_version == COST_PILOT_VERSION
                 for ref in point.source_refs
             ):
-                text = "Пилотная оценка по прежним ценам · " + text
+                text = "Пилотная оценка в ценах калькулятора · " + text
             if isinstance(selected.payload, SummaryPayload):
                 summary = selected.payload
                 if point.definition_id == "covered_revenue" and summary.total_channels:

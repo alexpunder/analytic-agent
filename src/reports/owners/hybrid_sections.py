@@ -43,7 +43,7 @@ from src.reports.owners.models import (
     SummaryPayload,
     WeekPeriod,
 )
-from src.reports.owners.workbooks import COST_PILOT_VERSION
+from src.reports.owners.workbooks import COST_PILOT_VERSION, COST_VERSION
 
 HYBRID_VERSION = "owners-weekly-sources-v15"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
@@ -204,7 +204,11 @@ def build_hybrid_report(
             channel=channel if isinstance(channel, ChannelId) else None,
             dimension=dimension,
             period=period,
-            methodology_version=found.source.methodology_version
+            # Пилот меняет период применимости цены, формула и книга
+            # в границах снимка остаются общими. В SourceRef сохраняем признак оценки.
+            methodology_version=COST_VERSION
+            if found and found.source.methodology_version == COST_PILOT_VERSION
+            else found.source.methodology_version
             if found
             else HYBRID_VERSION,
             data_status="complete" if found else "unavailable",
@@ -241,7 +245,10 @@ def build_hybrid_report(
             if historical.value is None:
                 continue
             if current.value is None:
-                if channel != "production" or metric not in HYBRID_PRODUCTION_METRICS:
+                if not (
+                    (channel == "production" and metric in HYBRID_PRODUCTION_METRICS)
+                    or historical.methodology_version == COST_VERSION
+                ):
                     continue
                 if not values:
                     current = current.model_copy(

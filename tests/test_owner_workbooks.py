@@ -203,6 +203,25 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         following,
     )
     assert continued == result
+    from src.reports.owners.models import MonthPeriod
+
+    current = MonthPeriod(kind="month", start=date(2026, 11, 1), end=date(2026, 11, 30))
+    previous = current.comparable(current.previous_start)
+    prices = pilot.model_copy(update={"valid_from": current.start})
+    assert (
+        calculate_costs(
+            sales,
+            {ChannelId.GOLDEN_APPLE: Decimal(210), ChannelId.RETAIL: Decimal(-200)},
+            book,
+            prices,
+            previous,
+            comparison_for=current,
+        )
+        == result
+    )
+    for other in (None, previous, current.comparable(date(2025, 11, 1))):
+        with pytest.raises(ValueError, match="не покрывает"):
+            calculate_costs(sales, {}, book, prices, previous, comparison_for=other)
     assert pilot.valid_through == WEEK.end
     beyond = WeekPeriod(
         start=following.start + timedelta(days=7), end=following.end + timedelta(days=7)
