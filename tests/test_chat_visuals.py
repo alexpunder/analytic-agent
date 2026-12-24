@@ -105,3 +105,32 @@ async def test_only_final_tool_result_is_shown(monkeypatch):
         saved = await runtime.memory.load_conversation(chat.dialog.id)
         assert Message.model_validate(saved.messages[-1]).plots == trend.plots
         assert state.collections == 1
+
+
+def test_margin_uses_pdf_priority_and_identifies_partial_coverage():
+    from src.chat.charts import margin_chart
+
+    def row(channel, **metrics):
+        return SimpleNamespace(
+            channel=channel,
+            series=[
+                SimpleNamespace(current=SimpleNamespace(definition_id=k, value=v))
+                for k, v in metrics.items()
+            ],
+        )
+
+    payload = SimpleNamespace(
+        rows=[
+            row("retail", margin_percent=None, margin_percent_covered_rows=0),
+            row("wb", rask_margin_percent="14.01"),
+            row("online", margin_percent_covered_rows="70", margin_percent="58"),
+            row("wholesale", margin_percent=None),
+        ]
+    )
+    graph = margin_chart(payload)
+    assert graph.series["Выбранный период"] == {
+        "* Розница": "0",
+        "Wildberries": "14.01",
+        "Интернет-магазин": "58",
+    }
+    assert "* Только" in graph.caption and "РАСК — Wildberries" in graph.caption

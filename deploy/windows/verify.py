@@ -13,7 +13,7 @@ def verify():
     from PySide6.QtWidgets import QApplication
 
     from src.chat.messages import Chart
-    from src.desktop.plots import plot
+    from src.desktop.plots import Charts
     from src.desktop.preferences import Preferences
     from src.desktop.window import STYLE, Window
     from src.preferences.profile import Profile
@@ -36,8 +36,31 @@ def verify():
         dialog = Preferences(profile, parent=win)
         dialog.setAttribute(Qt.WA_DontShowOnScreen)
         dialog.show()
-        graph = plot(Chart(title="Ряд", unit="шт.", series={"Факт": {"A": "2"}}))
+        graph = Charts(
+            [
+                Chart(title="Выручка", unit="₽", series={"Канал": {"A": "2"}}),
+                Chart(
+                    title="По неделям",
+                    unit="шт.",
+                    forecast_label="Прогноз",
+                    series={
+                        "Факт": {"A": "0", "B": None},
+                        "Прогноз": {"A": None, "B": "12.5"},
+                    },
+                ),
+            ]
+        )
+        graph.setAttribute(Qt.WA_DontShowOnScreen)
+        graph.resize(560, 400)
+        graph.show()
+        win.activity.begin("Начало проверки")
+        win.activity.show_stage("Проверяю графики")
+        win.activity.expand()
         app.processEvents()
+        graph.selector.setCurrentIndex(1)
+        graph.switches["Факт"].click()
+        app.processEvents()
+        graph.canvas.inspect(1)
         renderer = weasyprint_executable()
         checks = {
             "tools": any(
@@ -49,12 +72,17 @@ def verify():
             "window": not win.grab().isNull(),
             "settings": not dialog.grab().isNull(),
             "plot": not graph.grab().isNull(),
+            "interactive": "12,5 шт." in graph.canvas.tip.text()
+            and "Факт" not in graph.canvas.tip.text(),
+            "progress": win.activity.timer.isActive()
+            and "Начало проверки" in win.activity.history.text(),
             "renderer": bool(renderer and renderer.is_file()),
             "native": not any(
                 name in sys.modules
                 for name in ("streamlit", "plotly", "fastapi", "uvicorn")
             ),
         }
+        win.activity.end()
         graph.close()
         dialog.close()
         win.close()

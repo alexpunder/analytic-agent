@@ -69,6 +69,45 @@ def revenue_trend(report):
         )
 
 
+def margin_chart(payload):
+    """Тот же приоритет показателей, что у строки маржи в PDF."""
+    values = {}
+    marketplaces = []
+    partial = False
+    for row in payload.rows:
+        if row.channel not in CHANNELS:
+            continue
+        label = CHANNELS[row.channel]
+        points = {s.current.definition_id: s.current.value for s in row.series}
+        for key in (
+            "margin_percent",
+            "rask_margin_percent",
+            "margin_percent_covered_rows",
+        ):
+            if points.get(key) is None:
+                continue
+            if key == "rask_margin_percent":
+                marketplaces.append(label)
+            elif key == "margin_percent_covered_rows":
+                label = "* " + label
+                partial = True
+            values[label] = str(points[key])
+            break
+    if not values:
+        return None
+    notes = []
+    if partial:
+        notes.append("* Только по строкам с оценённой себестоимостью.")
+    if marketplaces:
+        notes.append("По базе РАСК — " + ", ".join(marketplaces) + ".")
+    return Chart(
+        title="Маржа по каналам",
+        unit="%",
+        series={"Выбранный период": values},
+        caption=" ".join(notes),
+    )
+
+
 def channel_chart(report, metric="revenue"):
     payload = next(
         (
@@ -80,6 +119,8 @@ def channel_chart(report, metric="revenue"):
     )
     if not payload:
         return None
+    if metric == "margin_percent":
+        return margin_chart(payload)
     earlier, current = {}, {}
     for row in payload.rows:
         if row.channel not in CHANNELS:
@@ -106,8 +147,8 @@ def channel_chart(report, metric="revenue"):
         result["Предыдущий период"] = earlier
     result["Выбранный период"] = current
     return Chart(
-        title="Выручка по каналам" if metric == "revenue" else "Маржа по каналам",
-        unit="₽" if metric == "revenue" else "%",
+        title="Выручка по каналам",
+        unit="₽",
         series=result,
         caption="Только каналы с известным значением за выбранный период.",
     )
