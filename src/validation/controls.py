@@ -111,7 +111,7 @@ async def controls(run, service):
         if not settings.permits_report(period.start, period.end):
             run.issue("control-" + key, "scope")
             continue
-        for kind in ("hours", "register", "invoices", "assemblies"):
+        for kind in ("hours", "allocated", "register", "invoices", "assemblies"):
             name = kind + "-" + key
             if name in run.meta["files"]:
                 continue
@@ -122,6 +122,22 @@ async def controls(run, service):
                             read_labor_hours(service.workbooks.timesheet, (period,))[
                                 first
                             ]
+                        )
+                    elif kind == "allocated":
+                        from src.integrations.marketplaces.rask_live import slices
+                        from src.integrations.onec.odata_timesheet import (
+                            read_workshop_hints,
+                        )
+
+                        hints = {}
+                        for a, b in slices(period.start, period.end):
+                            hints[a.year, a.month] = await read_workshop_hints(
+                                settings, a, b
+                            )
+                        data = asdict(
+                            read_labor_hours(
+                                service.workbooks.timesheet, (period,), hints
+                            )[first]
                         )
                     elif kind == "register":
                         data = (
