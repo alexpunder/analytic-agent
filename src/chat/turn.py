@@ -149,6 +149,21 @@ class Chat:
                         chunk(part)
                 rendering = perf_counter()
                 view = last_view(history[first:])
+                issue = view
+                if (
+                    status.execution
+                    and status.execution["completed"]
+                    and view
+                    and not view.run
+                ):
+                    view = next(
+                        (
+                            v
+                            for msg in reversed(history[first:])
+                            if (v := last_view([msg])) and v.run
+                        ),
+                        view,
+                    )
                 if (
                     requested
                     and view
@@ -160,17 +175,29 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
+                if status.execution:
+                    answer.execution = status.execution
                 if decision_usage:
                     usage = answer.model_usage or {}
                     answer.model_usage = {
                         k: usage.get(k, 0) + decision_usage.get(k, 0)
                         for k in usage.keys() | decision_usage.keys()
                     }
-                if view and view.period_required:
+                if issue and issue.period_required:
                     answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
                 checkpoint(
-                    self.dialog.messages[:-1], answer, intent, view, inherited=inherited
+                    self.dialog.messages[:-1],
+                    answer,
+                    intent,
+                    view,
+                    inherited=inherited,
+                    pending="object"
+                    if issue
+                    and issue.clarification_required
+                    and intent.subject in ("forecast", "product")
+                    and not issue.period_required
+                    else None,
                 )
                 parts = owner_parts(history[first:])
                 from src.chat.evidence import trace

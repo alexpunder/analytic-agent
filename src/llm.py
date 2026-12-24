@@ -68,6 +68,7 @@ class ReplyStatus:
     model_usage: dict[str, int] | None = None
     corrections: int = 0
     procedure: dict | None = None
+    execution: dict | None = None
 
 
 class ChatSettings(BaseSettings):

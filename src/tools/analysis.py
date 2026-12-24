@@ -122,7 +122,9 @@ def tasks(intent):
         precise
         and intent.metrics
         and not intent.article
-        and not jobs
+        and (
+            not jobs or jobs == ["check_coverage"] and has("покаж|сколько|назови|вывед")
+        )
         and not has("по магазинам|какие магазины")
         and (intent.detail == "channels" or not has("топ|рейтинг"))
         and (
@@ -137,7 +139,7 @@ def tasks(intent):
             and not intent.direction
         )
     ):
-        jobs.append("measure_performance")
+        jobs.insert(0, "measure_performance")
     if "recommend" in intent.actions:
         jobs.append("recommend_next_step")
     return jobs

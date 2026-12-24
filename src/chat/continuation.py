@@ -44,6 +44,16 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
     s = text.casefold().replace("ё", "е").strip()
     old = prior.task if prior else None
     slots = []
+    if (
+        prior
+        and prior.pending == "retry"
+        and re.fullmatch(r"(?:продолжай|продолжи|повтори|попробуй снова)[.!]?", s)
+    ):
+        return replace(
+            old,
+            period=None if prior.report else old.period,
+            resume_after=prior.steps[: prior.completed],
+        ), ("goal",)
     horizon = duration(s)
     group = re.search(r'(?:групп|категори)\w*\s+[«"]([^»"]{1,100})[»"]', text, re.I)
     if group:
@@ -95,7 +105,14 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
         ):
             task = replace(
                 old,
-                prompt=task.prompt,
+                prompt=(
+                    f"Прогноз продаж артикула {old.article}. "
+                    if old.article
+                    else "Прогноз группы. "
+                    if old.group
+                    else "Прогноз канала. "
+                )
+                + task.prompt,
                 channels=task.channels or old.channels,
                 actions=("forecast",),
                 period=None,
@@ -177,9 +194,13 @@ def resolve(task: Intent, prior: DialogueState | None, text: str):
         ):
             task = replace(task, channels=old.channels)
             slots.append("channels")
-    if "forecast" in task.actions and not re.search(
-        "метод|объясн|последн|качеств|факт|ошиб|почему|обосн|провер|исходн|сырь|план|wape|недел[еи] прогноз",
-        s,
+    if (
+        "forecast" in task.actions
+        and ("plan" not in task.actions or horizon is not None)
+        and not re.search(
+            "метод|объясн|последн|качеств|факт|ошиб|почему|обосн|провер|исходн|wape|недел[еи] прогноз",
+            s,
+        )
     ):
         if horizon is not None and horizon not in VALID:
             raise Missing(

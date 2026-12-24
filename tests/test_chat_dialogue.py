@@ -76,3 +76,32 @@ async def test_proposed_steps_use_verified_facts(local):
         }
         denied = await local.ask("Сколько денег принёс WB?")
         assert "Уточните" in denied.content
+
+
+@pytest.mark.anyio
+async def test_two_dependent_steps_and_no_second_call_on_failure(local):
+    await local.ask("Выручка WB за прошлую неделю")
+    text = "Сделай прогноз продаж артикула TEA5 на WB на 4 недели и рассчитай план выпуска и сырья"
+    answer = await local.ask(text)
+    assert answer.execution == {
+        "steps": ["analyze_products", "plan_products"],
+        "completed": 2,
+    }
+    assert "прогноз" in answer.content.lower()
+    assert "Лист" in answer.content
+    denied = await local.ask(text.replace("TEA5", "MISSING77"))
+    assert denied.execution["completed"] == 0 and "приостановлено" in denied.content
+    assert "Лист" not in denied.content
+
+
+def test_plan_has_no_cycles_or_unregistered_actions():
+    from src.chat.plan import TaskPlan
+
+    for jobs in (
+        ["measure_performance"] * 2,
+        ["email"],
+        ["plan_products", "analyze_products"],
+        ["check_coverage"] * 9,
+    ):
+        with pytest.raises(ValueError):
+            TaskPlan(steps=jobs)

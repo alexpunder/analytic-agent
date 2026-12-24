@@ -74,6 +74,9 @@ def checkpoint(
     if period and view and view.run and not period.matches(view.run.period):
         period = None
     choice = Choice.model_validate(getattr(answer, "selection", {}) or {})
+    plan = getattr(answer, "execution", {})
+    if not pending and plan and plan["completed"] < len(plan["steps"]):
+        pending = "retry"
     answer.dialogue = DialogueState(
         goal_id=prior.goal_id if prior and inherited else messages[-1]["id"],
         task=task,
@@ -81,6 +84,8 @@ def checkpoint(
         report=report,
         choice=choice,
         pending=pending,
+        steps=tuple(plan.get("steps", ())),
+        completed=plan.get("completed", 0),
         inherited=inherited,
         forecast=answer.forecast_ref
         or (
