@@ -45,7 +45,7 @@ from src.reports.owners.models import (
 )
 from src.reports.owners.workbooks import COST_PILOT_VERSION, COST_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v15"
+HYBRID_VERSION = "owners-weekly-sources-v17"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."

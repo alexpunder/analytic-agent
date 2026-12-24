@@ -1610,6 +1610,10 @@ def _report_story(report: OwnerReport) -> list[Flowable]:
             "* Показатель рассчитан по учтённым строкам выпуска или часам табеля. "
             "Изменение выпуска показывается при полном покрытии обоих периодов."
         )
+    for source in report.sources:
+        if source.binding_key == "production-timesheet" and source.limitations:
+            if source.limitations[0].startswith(("За ", "По регистру")):
+                production_notes.append(source.limitations[0])
     if any(
         source.binding_key == "production-labor-rate" and source.snapshot_id
         for source in report.sources

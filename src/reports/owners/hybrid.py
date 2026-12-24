@@ -29,7 +29,7 @@ from src.integrations.marketplaces.ozon_realization import (
     collect_ozon_realization,
 )
 from src.integrations.marketplaces.rask_data import RaskError
-from src.integrations.marketplaces.rask_live import LiveRask
+from src.integrations.marketplaces.rask_live import LiveRask, slices
 from src.integrations.marketplaces.rask_xlsm import RaskInput, load_rask_inputs
 from src.integrations.marketplaces.yandex_realization import (
     YANDEX_FINANCIAL_VERSION,
@@ -54,6 +54,7 @@ from src.integrations.onec.odata_shipments import (
     load_shipment_profile,
     read_shipment_totals,
 )
+from src.integrations.onec.odata_timesheet import read_workshop_hints
 from src.integrations.onec.odata_week import (
     ODataWeekSnapshot,
     read_odata_report_snapshot,
@@ -525,7 +526,7 @@ class HybridWeekService:
                     )
                     comparison_parts.append(prior_cost[:2])
             if self.workbooks is not None:
-                labor = self._labor(context, production_rows)
+                labor = await self._labor_with_departments(context, production_rows)
                 costing = self._costing(
                     context, products, retail[1] + shipments[1], period, costs=costs
                 )
@@ -743,12 +744,42 @@ class HybridWeekService:
             (),
         )
 
-    def _labor(self, context, production):
+    async def _labor_with_departments(self, context, production):
+        periods = (context.periods.current, context.periods.previous)
+        file = self.workbooks.timesheet
+        try:
+            sheets = read_labor_hours(file, periods)
+        except ValueError:
+            return self._labor(context, production)
+        for period in periods:
+            tab = sheets[period.start]
+            hints = {}
+            if tab.unknown_months and self.onec.permits_report(
+                period.start, period.end
+            ):
+                for first, last in slices(period.start, period.end):
+                    month = (first.year, first.month)
+                    if month not in tab.unknown_months:
+                        continue
+                    try:
+                        async with asyncio.timeout(25):
+                            hints[month] = await read_workshop_hints(
+                                self.onec, first, last
+                            )
+                    except (ODataIssue, TimeoutError):
+                        # Сохраняем исходную неполноту без догадок о цехе.
+                        continue
+            if hints:
+                sheets.update(read_labor_hours(file, (period,), hints))
+        return self._labor(context, production, sheets)
+
+    def _labor(self, context, production, sheets=None):
         periods = context.periods
         file = self.workbooks.timesheet
         results, rows = [], []
         try:
-            sheets = read_labor_hours(file, (periods.current, periods.previous))
+            if sheets is None:
+                sheets = read_labor_hours(file, (periods.current, periods.previous))
         except ValueError as exc:
             return [
                 self._source(
@@ -776,13 +807,37 @@ class HybridWeekService:
                 )
         for period in (periods.current, periods.previous):
             tab = sheets[period.start]
+            covered_days = (period.end - period.start).days + 1 - len(tab.missing_days)
+            notes = []
+            if not covered_days:
+                notes.append(
+                    f"За {period.start:%d.%m.%Y}–{period.end:%d.%m.%Y} в табеле нет смен. Часы, шт/час и ₽/шт недоступны."
+                )
+            elif len(tab.missing_days) >= 7:
+                notes.append(
+                    f"За {period.start:%d.%m.%Y}–{period.end:%d.%m.%Y} в табеле нет данных за {len(tab.missing_days)} дн. Показатели труда за весь период недоступны."
+                )
+            elif tab.assigned_by_register:
+                notes.append(
+                    f"По регистру «Табель» 1С уточнён участок для {tab.assigned_by_register:g} ч за {period.start:%d.%m}–{period.end:%d.%m}. Часы взяты из книги."
+                )
+            identity = (
+                hashlib.sha256(
+                    f"{file.digest}/{tab.hours}/{tab.assigned_by_register}".encode()
+                ).hexdigest()
+                if tab.assigned_by_register
+                else file.digest
+            )
             source = self._source(
                 context,
                 "production-timesheet",
                 period,
-                snapshot_id=file.digest if len(tab.missing_days) < 7 else None,
+                snapshot_id=identity
+                if covered_days and len(tab.missing_days) < 7
+                else None,
                 version=TAB_VERSION,
                 note=(
+                    *notes,
                     f"Отмеченных дней без данных: {len(tab.missing_days)}. Неясных отметок по участкам: {sum(tab.uncertain.values())}. Часов без распределения: {tab.unallocated_hours:f} ({tab.unallocated_entries} отметок). Только итог по участкам.",
                 ),
             )
@@ -832,7 +887,7 @@ class HybridWeekService:
                         )
                     )
             rate_source = None
-            if date(2026, 11, 23) <= period.start and period.end <= date(2026, 12, 31):
+            if date(2026, 11, 1) <= period.start and period.end <= date(2026, 12, 31):
                 rate_source = self._source(
                     context,
                     "production-labor-rate",
@@ -1039,7 +1094,7 @@ class HybridWeekService:
             if assemblies.output is not None
             else ASSEMBLIES_VERSION,
             note=(
-                "Готовые изделия из строк «Продукция» проведённых сборок по заказам, в штуках по участкам. Часы берутся из табеля."
+                "Готовые изделия из строк «Продукция» проведённых сборок, включая выпуск без заказа. Участок определён по изделию и папке. Часы берутся из табеля."
                 if assemblies.output is not None
                 else f"Число документов сборки по заказам. Выпуск в штуках: {profile_issue or 'профиль участков не настроен'}.",
             )

@@ -75,7 +75,7 @@ ASSEMBLY_PRODUCT_FIELDS = (
     "ЕдиницаИзмерения",
     "ЕдиницаИзмерения_Type",
 )
-ASSEMBLY_ITEM_FIELDS = ("Ref_Key", "Parent_Key", "ЕдиницаИзмерения_Key")
+ASSEMBLY_ITEM_FIELDS = ("Ref_Key", "Parent_Key", "ЕдиницаИзмерения_Key", "Description")
 LINE_FIELDS = (
     "Ref_Key",
     "LineNumber",
@@ -103,6 +103,19 @@ PRODUCT_CATALOG_FIELDS = (
 )
 ITEM_RESOURCE = "Catalog_Номенклатура"
 STORE_RESOURCE = "Catalog_СтруктурныеЕдиницы"
+TIME_RESOURCE = "AccumulationRegister_Табель_RecordType"
+STAFF_RESOURCE = "Catalog_Сотрудники"
+TIME_PROJECTIONS = {
+    TIME_RESOURCE: (
+        "Period",
+        "Active",
+        "СтруктурнаяЕдиница_Key",
+        "Сотрудник_Key",
+        "Часов",
+    ),
+    STAFF_RESOURCE: ("Ref_Key", "Description"),
+    STORE_RESOURCE: ("Ref_Key", "Description"),
+}
 WEEK_CATALOG_FIELDS = {
     ITEM_RESOURCE: ("Ref_Key", "ТипНоменклатуры"),
     STORE_RESOURCE: ("Ref_Key", "ТипСтруктурнойЕдиницы", "Description"),
@@ -266,6 +279,7 @@ async def require_read_only(
     demand_history: bool = False,
     shipments: bool = False,
     assemblies: bool = False,
+    timesheet: bool = False,
     products: bool = False,
 ) -> None:
     """Запретить любые операции вне читаемых ресурсов пилота до отправки."""
@@ -273,6 +287,8 @@ async def require_read_only(
     prefix = f"{base.path.rstrip('/')}/"
     resource = url.path.removeprefix(prefix) if url.path.startswith(prefix) else ""
     projections = dict.fromkeys(RECEIPTS, DATA_FIELDS)
+    if timesheet:
+        projections.update(TIME_PROJECTIONS)
     if shipments:
         projections[SHIPMENT_RESOURCE] = SHIPMENT_FIELDS
     if assemblies:
@@ -315,7 +331,7 @@ async def require_read_only(
     ):
         fields = ARCHIVE_SALE_FIELDS
     options = {"$format", "$select", "$filter", "$top"}
-    if (weekly or shipments or assemblies) and resource in projections:
+    if (weekly or shipments or assemblies or timesheet) and resource in projections:
         options.add("$inlinecount")
     try:
         body = request.content
@@ -347,6 +363,7 @@ def open_odata_client(
     demand_history: bool = False,
     shipments: bool = False,
     assemblies: bool = False,
+    timesheet: bool = False,
     products: bool = False,
 ) -> httpx.AsyncClient:
     """Создать клиент чтения для одного ограниченного запуска."""
@@ -362,6 +379,7 @@ def open_odata_client(
         demand_history=demand_history,
         shipments=shipments,
         assemblies=assemblies,
+        timesheet=timesheet,
         products=products,
     )
     return httpx.AsyncClient(

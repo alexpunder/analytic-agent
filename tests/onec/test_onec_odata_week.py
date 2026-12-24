@@ -189,7 +189,12 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         "ЕдиницаИзмерения": KEY,
         "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
     }
-    catalog = {"Ref_Key": OTHER, "Parent_Key": KEY, "ЕдиницаИзмерения_Key": KEY}
+    catalog = {
+        "Ref_Key": OTHER,
+        "Parent_Key": KEY,
+        "ЕдиницаИзмерения_Key": KEY,
+        "Description": "Свеча ароматическая",
+    }
 
     def handle(request):
         assert request.method == "GET"
@@ -205,7 +210,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
                 200, json={"odata.count": 1, "value": [projected[route]]}
             )
         assert route == ASSEMBLY_RESOURCE
-        assert (
+        linked = (
             f"ЗаказНаПроизводство_Key ne guid'{EMPTY}'" in request.url.params["$filter"]
         )
         return httpx.Response(
@@ -219,7 +224,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
                         "DeletionMark": False,
                         "Date": f"{MONDAY}T11:00:00",
                         "ВидОперации": "Сборка",
-                        "ЗаказНаПроизводство_Key": OTHER,
+                        "ЗаказНаПроизводство_Key": OTHER if linked else EMPTY,
                     }
                 ],
             },
@@ -237,6 +242,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
     output = await read_assembly_count(
         settings, period, transport=httpx.MockTransport(handle), profile=profile
     )
+    assert output.count == 0
     assert output.output == {"candles": 12, "diffusers": 0, "body": 0}
     overridden = await read_assembly_count(
         settings,
@@ -258,7 +264,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         profile=profile,
         allow_partial_output=True,
     )
-    assert partial.count == 1 and partial.untallied_rows == 1
+    assert partial.count == 0 and partial.untallied_rows == 1
 
 
 def test_december_production_keeps_previous_full_metrics_and_marks_partial_estimates(
@@ -1733,3 +1739,71 @@ def test_year_comparison_includes_only_shared_permanent_stores(settings, tmp_pat
     assert "Δ г/г" in html and "Выручка 2025" in html
     assert "сопоставимым каналам (1 из 2)" in html
     assert "К 2025 (1 из 2)" in html
+
+
+@pytest.mark.parametrize(
+    "label,folder,expected",
+    [
+        ("П/Ф Диффузор", "diffusers", "excluded"),
+        ("ПФ спрей", "body", "excluded"),
+        ("Набор свечей", "candles", "excluded"),
+        ("Палочки для диффузора", "diffusers", "excluded"),
+        ("АРХИВ Светлая 120, свеча - Океан", None, "candles"),
+        ("КРЕМ", "candles", "body"),
+        ("ДИФФУЗОР", "candles", "diffusers"),
+        ("Тестер диффузор (мини)", None, "diffusers"),
+        ("Стакан - аромат свеча", None, None),
+    ],
+)
+def test_mixed_assembly_folders(label, folder, expected):
+    from src.integrations.onec.odata_production import production_area
+
+    assert production_area(label, folder) == expected
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_timesheet_area_requires_unique_match(settings, duplicate):
+    from src.integrations.onec.odata import STAFF_RESOURCE, TIME_RESOURCE
+    from src.integrations.onec.odata_timesheet import read_workshop_hints
+
+    settings.report_from = MONDAY
+
+    def handle(request):
+        assert request.method == "GET" and not request.content
+        route = request.url.path.split("/")[-1]
+        keys = [OTHER, KEY] if duplicate else [OTHER]
+        if route == STORE_RESOURCE:
+            rows = [{"Ref_Key": KEY, "Description": "Производство свечей"}]
+        elif route == TIME_RESOURCE:
+            rows = [
+                {
+                    "Period": f"{MONDAY}T00:00:00",
+                    "Active": True,
+                    "Сотрудник_Key": id_,
+                    "СтруктурнаяЕдиница_Key": KEY,
+                    "Часов": 8,
+                }
+                for id_ in keys
+            ]
+        else:
+            assert route == STAFF_RESOURCE
+            rows = [
+                {"Ref_Key": id_, "Description": "Тестовый Сотрудник Отчество"}
+                for id_ in keys
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    hints = await read_workshop_hints(
+        settings, MONDAY, MONDAY, transport=httpx.MockTransport(handle)
+    )
+    assert hints.assignments == (
+        {} if duplicate else {("тестовый", "сотрудник"): "candles"}
+    )
+    assert "тестовый" not in repr(hints)
+    with pytest.raises(ODataIssue, match="week_not_enabled"):
+        await read_workshop_hints(
+            settings,
+            MONDAY,
+            MONDAY + timedelta(days=1),
+            transport=httpx.MockTransport(handle),
+        )

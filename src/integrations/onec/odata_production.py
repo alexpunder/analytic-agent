@@ -1,6 +1,7 @@
-"""Диагностика проведённых документов сборки по производственным заказам."""
+"""Выпуск готовых изделий и отдельный счётчик сборок по заказам производства."""
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -31,7 +32,7 @@ from src.reports.owners.models import DateSpan
 ASSEMBLIES_VERSION = "onec-odata-production-assemblies-v1"
 MAX_ASSEMBLIES = 500
 EMPTY_GUID = UUID(int=0)
-PIECES_VERSION = "onec-odata-production-pieces-v2"
+PIECES_VERSION = "onec-odata-production-pieces-v3"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
 Area = Literal["candles", "diffusers", "body"]
 Assignment = Area | Literal["excluded"]
@@ -75,6 +76,7 @@ class _Product(Contract):
 
 
 class _Item(Contract):
+    label: str = Field(alias="Description", min_length=1)
     id: UUID = Field(alias="Ref_Key")
     folder: UUID = Field(alias="Parent_Key")
     unit: UUID = Field(alias="ЕдиницаИзмерения_Key")
@@ -109,8 +111,40 @@ async def _by_keys(client, base, resource, projection, keys):
     return rows
 
 
+def production_area(
+    label: str, folder: Assignment | None, explicit: Assignment | None = None
+) -> Assignment | None:
+    """Категория изделия из начала названия, без поиска по аромату и заказчику."""
+    head = " ".join(label.casefold().replace("ё", "е").split()).removeprefix("архив ")
+    if re.match(
+        r"^(?:п/?ф|полуфабрикат|набор|палочки|услуга|тар|индивидуальная этикетка|основа для|ваза под диффузор)\b",
+        head,
+    ):
+        return "excluded"
+    if explicit is not None:
+        return explicit
+    if folder == "excluded":
+        return folder
+    if re.match(
+        r"^(?:(?:тестер |след )?(?:авто)?диффузор|жидкость для (?:аромамашины|аромастанции))\b",
+        head,
+    ):
+        return "diffusers"
+    if re.match(
+        r"^(?:крем|мыло|жидкое мыло|лосьон|бальзам|шампунь|гель для душа|антисептик|мист)\b",
+        head,
+    ):
+        return "body"
+    if re.match(
+        r"^(?:свеча|(?:темная|светлая) \d+[,]? свеча|(?:плитка )?саше)\b", head
+    ):
+        return "candles"
+    return folder
+
+
 async def _folder_areas(client, base, folders, profile):
     parents = {}
+    labels = {}
     frontier = set(folders) - profile.folders.keys() - {EMPTY_GUID}
     for _ in range(12):
         if not frontier:
@@ -123,6 +157,7 @@ async def _folder_areas(client, base, folders, profile):
             if folder_id not in frontier or folder_id in parents:
                 raise ODataIssue("invalid_assembly_catalog_folders")
             parents[folder_id] = parent
+            labels[folder_id] = raw.get("Description", "").casefold()
         frontier = (
             {parents[key] for key in frontier if key in parents}
             - profile.folders.keys()
@@ -131,11 +166,21 @@ async def _folder_areas(client, base, folders, profile):
         )
     areas = {}
     for folder in folders:
-        current, visited = folder, set()
+        current, visited = folder, []
         while current in parents and current not in visited:
-            visited.add(current)
+            visited.append(current)
             current = parents[current]
-        areas[folder] = profile.folders.get(current)
+        area = profile.folders.get(current)
+        if area is None:
+            for ancestor in visited:
+                title = labels[ancestor]
+                if title == "гшб":
+                    area = "body"
+                    break
+                if title.startswith("свеча в "):
+                    area = "candles"
+                    break
+        areas[folder] = area
     return areas
 
 
@@ -175,7 +220,9 @@ async def _finished_products(client, base, assembly_ids, profile, allow_partial)
     untallied = 0
     for row in products:
         item = items[row.item]
-        area = profile.items.get(row.item, areas[item.folder])
+        area = production_area(
+            item.label, areas[item.folder], profile.items.get(row.item)
+        )
         if area == "excluded":
             continue
         if (
@@ -192,6 +239,7 @@ async def _finished_products(client, base, assembly_ids, profile, allow_partial)
         values[area] += int(row.quantity)
     identity = (
         profile.model_dump_json()
+        + repr(sorted((str(x.id), x.label, areas[x.folder]) for x in catalog))
         + "\n"
         + "\n".join(
             r.model_dump_json()
@@ -214,6 +262,7 @@ async def read_assembly_count(
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
     seen = {}
+    linked_count = 0
     output = None
     identity = ""
     untallied = 0
@@ -227,9 +276,16 @@ async def read_assembly_count(
                 7,
                 settings.uses_archive(period.start, period.end),
             ):
+                # Выпуск включает готовую продукцию без заказа. Счётчик
+                # документов по заказам сохраняет прежнюю, более узкую базу.
+                linked_filter = (
+                    ""
+                    if profile
+                    else f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
+                )
                 condition = (
                     f"{document_state(archive)} and ВидОперации eq 'Сборка'"
-                    f" and ЗаказНаПроизводство_Key ne guid'{EMPTY_GUID}'"
+                    f"{linked_filter}"
                     f" and Date ge datetime'{first}T00:00:00'"
                     f" and Date lt datetime'{through + timedelta(days=1)}T00:00:00'"
                 )
@@ -248,11 +304,12 @@ async def read_assembly_count(
                         or row.posted == archive
                         or row.deleted != archive
                         or row.operation != "Сборка"
-                        or row.order_id == EMPTY_GUID
+                        or (profile is None and row.order_id == EMPTY_GUID)
                         or not first <= row.date.date() <= through
                     ):
                         raise ODataIssue("invalid_assembly_rows")
                     seen[row.id] = row.model_dump_json()
+                    linked_count += int(row.order_id != EMPTY_GUID)
             if profile is not None:
                 output, identity, untallied = await _finished_products(
                     client, base, seen, profile, allow_partial_output
@@ -263,7 +320,7 @@ async def read_assembly_count(
         raise ODataIssue("invalid_production_rows") from None
     content = "\n".join(seen[id_] for id_ in sorted(seen)) + identity
     return AssemblySnapshot(
-        count=len(seen),
+        count=linked_count,
         content_id=hashlib.sha256(content.encode()).hexdigest(),
         output=output,
         untallied_rows=untallied,

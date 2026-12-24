@@ -252,3 +252,19 @@ def test_cost_rejects_an_inconsistent_card():
     workbook["Карточки"]["E5"] = 85
     with pytest.raises(ValueError, match="расходится"):
         read_cost_book(_file(workbook))
+
+
+def test_timesheet_uses_department_only_for_unassigned_month():
+    from src.integrations.onec.odata_timesheet import WorkshopHints
+
+    book = Workbook()
+    tab = _month(book, "Ноябрь 2026")
+    tab.cell(9, 34, "Я")
+    tab.cell(10, 34, 6)
+    source = _file(book)
+    first = read_labor_hours(source, (WEEK,))[WEEK.start]
+    assert first.unknown_months == ((2026, 11),)
+    hints = {(2026, 11): WorkshopHints({("тестовый", "сотрудник"): "body"})}
+    second = read_labor_hours(source, (WEEK,), hints)[WEEK.start]
+    assert second.hours["body"] == second.assigned_by_register == 6
+    assert not second.unallocated_hours and "сотрудник" not in repr(second)
