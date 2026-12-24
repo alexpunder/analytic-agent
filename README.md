@@ -8,7 +8,7 @@
 
 ## Первый запуск
 
-1. Установите `Svodka-0.6.0-windows-x64.msi` в папку с правом записи для вашей
+1. Установите `Svodka-0.7.0-windows-x64.msi` в папку с правом записи для вашей
    учётной записи Windows x64. Запустите «Сводку» через ярлык. Python и
    отдельная установка WeasyPrint на компьютере пользователя не требуются.
 2. Откройте настройки. Для ассистента введите ключ Yandex AI Studio и ID
@@ -63,7 +63,15 @@
 См. [план](research/AGENT_INTELLIGENCE_ROADMAP.md),
 [методику вариантов](research/AGENT_SCENARIO_METHODOLOGY.md),
 [протокол проверок](research/AGENT_EVALUATION.md) и
-[результаты чата на рабочих данных](research/AGENT_FIELD_BASELINE.md).
+[первую проверку на рабочих данных](research/AGENT_FIELD_BASELINE.md).
+
+В версии 0.7.0 можно спросить «Какая выручка у WB и Ozon? Кто из них больше?»,
+уточнить неделю сохранённого прогноза или запросить баланс материала по номеру
+и дате понедельника. Если итог по компании недоступен, отдельно показывается
+сумма по каналам с подтверждёнными данными. Для сравнения год к году сначала
+откройте нужную сводку и проверьте обе даты в ответе.
+
+[План Agent 2.0](research/AGENT_V2_ROADMAP.md) · [Испытания](research/AGENT_V2_RESULTS.md) · [Проверка с сотрудником](research/AGENT_V2_PILOT.md)
 
 ## Файлы и доступ
 
@@ -101,14 +109,16 @@ uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pytest -q
 uv run --no-sync python deploy/windows/build_installer.py
-powershell.exe -NoProfile -File deploy/windows/check_msi.ps1 -CheckChat -Msi dist/Svodka-0.6.0-windows-x64.msi
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File deploy/windows/check_msi.ps1 -CheckChat -Msi dist/Svodka-0.7.0-windows-x64.msi
 ```
 
 MSI появляется в `dist/`. Проверка распаковывает его во временный каталог,
 проверяет ярлыки, миграцию тестового профиля, окно, график, создание PDF
 и отключённое расписание. С ключом `-CheckChat` проверяется и реестр чата
-из пакета через Python 3.12. Проверка не устанавливает программу. Платные сценарии
-T01–T30 запускаются только отдельной командой с явным флагом `--paid`.
+из пакета через Python 3.12. Проверка не устанавливает программу. Параметр
+`RemoteSigned` действует только в процессе проверки локального скрипта.
+`-PaidChat` отдельно включает восемь сценариев на синтетических данных с доступом
+к платной модели. Запускайте их только в рамках согласованного бюджета.
 
 В каталоге установленной программы доступны команды
 `.\Svodka-cli.exe report --help` и `.\Svodka-cli.exe schedule --help`.

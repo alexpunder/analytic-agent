@@ -14,6 +14,7 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--release", default="local")
     parser.add_argument("--paid", action="store_true")
     parser.add_argument("--cases", type=int, nargs="+")
     args = parser.parse_args()
@@ -59,7 +60,32 @@ def main():
             answer = await Chat(runtime, dialog).ask(query)
             if answer.failed or expected not in answer.content or not answer.evidence:
                 raise RuntimeError("Не прошла проверка инструментов из пакета.")
-        print("23 procedures, summary PDF, ABC, forecast and scenario verified")
+        from src.chat.intents import understand
+        from src.tools.calendar import parse_period
+
+        anchor = parse_period("за прошлую неделю")
+        intent = understand("Сравни с аналогичным периодом прошлого года", anchor)
+        if intent.period is not None or intent.baseline != "year_ago":
+            raise RuntimeError("Не сохранён период сравнения.")
+        for query, required in [
+            ("Какая выручка в этой версии?", ("только по доступным каналам", "300 ₽")),
+            (
+                "Сопоставь маржу WB и порекомендуй что проверить",
+                ("Маржинальность", "Рекомендация"),
+            ),
+        ]:
+            answer = await Chat(runtime, base).ask(query)
+            text = answer.content.replace("\xa0", " ")
+            if (
+                answer.failed
+                or not answer.evidence
+                or answer.model_usage
+                or not all(value in text for value in required)
+            ):
+                raise RuntimeError("Не прошла локальная проверка показателей.")
+        print(
+            "23 procedures, summary PDF, ABC, forecast, scenario, dates and metrics verified"
+        )
 
     with synthetic(fixed=True):
         asyncio.run(offline())
@@ -80,7 +106,7 @@ def main():
 
         selected = args.cases or range(1, 31)
         with redirect_stdout(io.StringIO()) as buffer:
-            asyncio.run(run(selected, series="packaged"))
+            asyncio.run(run(selected, series="packaged-" + args.release))
         records = [json.loads(line) for line in buffer.getvalue().splitlines()]
         failed = [r["case"] for r in records if not valid(r)]
         print(f"Packaged chat: {len(records)} runs, failed IDs {failed}")

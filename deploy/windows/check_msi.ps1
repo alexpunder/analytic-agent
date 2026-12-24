@@ -41,7 +41,7 @@ try {
     if ($CheckChat -or $PaidChat) {
         $checks = @()
         if ($PaidChat) { $checks = @("--paid","--cases","1","12","13","14","17","21","22","23") }
-        & python -I -S "$PSScriptRoot/../../scripts/check_packaged_chat.py" $folder @checks
+        & python -I -S "$PSScriptRoot/../../scripts/check_packaged_chat.py" $folder --release ([IO.Path]::GetFileNameWithoutExtension($package)) @checks
         if ($LASTEXITCODE) { throw "Packaged chat failed" }
     }
     if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "legacy") { throw "Profile migration" }
