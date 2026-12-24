@@ -103,7 +103,6 @@ class Chat:
                 async for part in stream_reply(
                     prompt, history, ChatSettings(), status=status, runtime=self.runtime
                 ):
-                    chunk(part)
                     text.append(part)
                 view = last_view(history[first:])
                 if (
@@ -148,6 +147,7 @@ class Chat:
                 if answer.owner_report_id:
                     notify("Готовлю показатели для чата…")
                     await illustrate(self.runtime.settings, answer, prompt, view)
+                chunk(answer.content)
             if answer.attachment:
                 await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history

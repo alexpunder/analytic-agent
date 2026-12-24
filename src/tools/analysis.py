@@ -80,17 +80,29 @@ def tasks(intent):
         jobs.append("classify_products")
     if has(r"покрыти\w* (?:запас|спрос|прогноз)|хватит ли|дефицит|остат[ок]+.*прогноз"):
         jobs.append("check_stock")
-    if (
-        not intent.article
-        and "product" not in intent.actions
-        and intent.metrics
-        and (
-            len(intent.metrics) > 1
-            or has(
-                "производительност|в процентных пунктах|по каналам|ряд показател|сопоставь марж"
-            )
+    # У вопроса о числе есть проверяемый адрес. Не поручать модели поиск
+    # нужного показателя по первым строкам произвольного раздела.
+    precise = (
+        not set(intent.actions).intersection(
+            {"forecast", "plan", "refresh", "open", "product", "recommend"}
         )
-        and "define_metric" not in jobs
+        and not intent.pdf
+    )
+    compare_revenue = intent.metrics == ("revenue",) and (
+        "compare" in intent.actions
+        or intent.baseline == "year_ago"
+        and not intent.channels
+        or has("почему|вклад|как измен|снижени")
+    )
+    if (
+        precise
+        and intent.metrics
+        and not intent.article
+        and not jobs
+        and not has("топ|рейтинг|по магазинам|какие магазины")
+        and (
+            not compare_revenue or has("по каналам") and "compare" not in intent.actions
+        )
     ):
         jobs.append("measure_performance")
     if "recommend" in intent.actions:
@@ -99,80 +111,72 @@ def tasks(intent):
 
 
 def measure(report, intent):
-    found = []
-    refs = []
-    for metric in intent.metrics:
-        key = metric
-        for channel in intent.channels or (None,):
-            target = channel in {"ozon", "wb", "yandex"}
-            key = (
-                "rask_" + metric
-                if target
-                and metric
-                in ("margin_percent", "operating_profit", "cost", "gross_margin")
-                else metric
+    """Выдать все запрошенные срезы со ссылкой и причиной каждого пропуска."""
+    from src.chat.requirements import AnswerRequirements
+
+    result = AnswerRequirements.from_intent(report, intent).validate(report)
+    facts = []
+
+    def add(text, refs):
+        facts.append(
+            ReportFactView(
+                id=f"measure-{len(facts)}",
+                text=text,
+                section=TITLES["measure_performance"],
+                source_refs=tuple(dict.fromkeys(refs)) or (report.id,),
             )
-            candidates = []
-            for section in report.sections:
-                for m in section.metric_series():
-                    p = m.current
-                    if p.definition_id != key or channel and p.channel != channel:
-                        continue
-                    if p.dimension and p.dimension.kind in (
-                        "store",
-                        "product",
-                        "client",
-                    ):
-                        continue
-                    if p.id.endswith(("/previous", "/year_ago")):
-                        continue
-                    candidates.append(m)
-            if not candidates:
-                found.append(
-                    f"{CHANNELS.get(channel, 'Все каналы')} · {METRIC_SPECS[key][0]} — нет подтверждённых данных."
-                )
-                continue
+        )
+
+    for slot, m in result.rows:
+        key, channel = slot
+        name = CHANNELS.get(channel, "Компания")
+        label = f"{name} · {METRIC_SPECS[key][0]}"
+        if m is None:
+            reason = (
+                "разные значения в разделах, нужна сверка"
+                if slot in result.conflicts
+                else "нет подтверждённых данных"
+            )
+            add(f"{label} — {reason}.", ())
+            continue
+        p = m.current
+        refs = list(p.source_refs)
+        text = f"{label} — {metric_value(p)}"
+        if p.value is None:
+            text += ". " + missing_reason(p)
+        elif intent.baseline != "selected":
+            base = getattr(m, intent.baseline)
+            delta = getattr(m, intent.baseline + "_change")
             if (
-                not channel
-                and "канал" not in intent.prompt.lower()
-                and any(not m.current.channel for m in candidates)
+                base
+                and base.value is not None
+                and base.channel == p.channel
+                and base.definition_id == key
+                and base.unit == p.unit
+                and delta
+                and delta.absolute is not None
             ):
-                candidates = [m for m in candidates if not m.current.channel]
-            labels = set()
-            for m in candidates:
-                p = m.current
-                label = (p.channel, p.dimension and p.dimension.id)
-                if label in labels:
-                    continue
-                labels.add(label)
-                refs.extend(p.source_refs)
-                name = CHANNELS.get(p.channel, "Компания")
-                if p.dimension:
-                    name += " · " + p.dimension.label
-                text = f"{name} · {METRIC_SPECS[key][0]} — {metric_value(p)}"
-                if p.value is None:
-                    text += ". " + missing_reason(p)
-                elif intent.baseline != "selected":
-                    base = getattr(m, intent.baseline)
-                    delta = getattr(m, intent.baseline + "_change")
-                    if (
-                        base
-                        and base.value is not None
-                        and delta
-                        and delta.absolute is not None
-                    ):
-                        refs.extend(base.source_refs)
-                        text += f". За {base.period.start:%d.%m.%Y}–{base.period.end:%d.%m.%Y} — {metric_value(base)}"
-                        if p.unit == "percent":
-                            text += f", изменение {number(p.value - base.value)} п.п."
-                        elif delta.percent is not None:
-                            text += f", изменение {number(delta.percent)} %"
-                        else:
-                            text += ", процент не определён"
-                    elif "compare" in intent.actions:
-                        text += ". Сопоставимой базы нет"
-                found.append(text + ".")
-    return found, tuple(dict.fromkeys(refs))
+                refs.extend(base.source_refs)
+                text += f". За {base.period.start:%d.%m.%Y}–{base.period.end:%d.%m.%Y} — {metric_value(base)}"
+                if p.unit == "percent":
+                    text += f", изменение {number(p.value - base.value)} п.п."
+                elif delta.percent is not None:
+                    text += f", изменение {number(delta.percent)} %"
+                else:
+                    text += ", процент не определён"
+            elif "compare" in intent.actions:
+                text += ". Сопоставимой базы нет"
+        add(text + ".", refs)
+    if len(facts) > 56:
+        raise PeriodIssue("Уточните не более восьми показателей для всех каналов.")
+    return OwnerReportView(
+        run=snapshot_ref(report),
+        facts=tuple(facts),
+        show_all=True,
+        notice=None
+        if result.status == "complete"
+        else "Часть значений не подтверждена. Пропуски не равны нулю.",
+    )
 
 
 @dataclass
@@ -359,7 +363,7 @@ class Analysis:
                 f.text for k in i.metrics for f in methodology_facts(r, k).facts[:1]
             ]
         elif name == "measure_performance":
-            lines, refs = measure(r, i)
+            return measure(r, i)
         elif name == "classify_products":
             await self.load(all_rows=True)
             count = re.search(r"топ[ -]?(\d+)", i.prompt, re.I)
@@ -460,6 +464,9 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
             "review_forecast": "Объяснить метод и ошибку выбранного прогноза продаж. Ретроспектива в штуках и WAPE в процентах относится к сохранённой версии и горизонту. Без подтверждённых окон нельзя обещать точность. Для сверки с наступившим фактом нужен evaluate_forecast.",
             "check_coverage": "Проверить полноту источников сводки и доступной товарной версии. Отличие строк от итога площадки в рублях и штуках ограничивает доли и расчёт выпуска. Отсутствие каталога не означает совпадения.",
         }
+        descriptions["measure_performance"] = (
+            "Показать только запрошенные показатели по всей компании, каналам и периоду из вопроса. Выводи все строки с единицами, источниками и явными пропусками. Расхождение значений требует сверки."
+        )
         if name in descriptions:
             analyze.__doc__ = (
                 descriptions[name]

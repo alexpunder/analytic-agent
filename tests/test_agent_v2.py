@@ -67,3 +67,55 @@ def test_restored_selection_cannot_cross_versions():
     ).revisit_scenario
     assert not bind(question, history, ("v2",)).uid
     assert not bind(question, [*history, {"owner_report_id": "v2"}], ("v",)).uid
+
+
+def test_checked_metric_requires_source_period_and_consistent_value():
+    from types import SimpleNamespace as Record
+
+    import pytest
+
+    from src.chat.intents import understand
+    from src.chat.requirements import AnswerRequirements
+    from src.reports.owners.constants import METRIC_SPECS
+    from src.tools.calendar import PeriodIssue
+
+    values = []
+    report = Record(
+        id="a",
+        context=Record(periods=Record(current="week")),
+        sections=[Record(metric_series=lambda: values)],
+        sources=[Record(id="src")],
+    )
+    job = AnswerRequirements.from_intent(
+        report, understand("Покажи выручку по всем семи каналам")
+    )
+    assert len(job.slots) == 7
+
+    def add(amount, source="src", period="week"):
+        values.append(
+            Record(
+                current=Record(
+                    definition_id="revenue",
+                    period=period,
+                    unit=METRIC_SPECS["revenue"][1],
+                    value=amount,
+                    currency="rub",
+                    source_refs=(source,),
+                    channel="wb",
+                    dimension=None,
+                    id="a",
+                )
+            )
+        )
+
+    add(127, period="old")
+    add(2, source="unknown")
+    assert job.validate(report).status == "absent"
+    add(0)
+    assert job.validate(report).status == "partial"
+    add(28)
+    assert job.validate(report).status == "conflict"
+    assert all(s is None for _, s in job.validate(report).rows)
+    report.id = "b"
+    with pytest.raises(PeriodIssue):
+        job.validate(report)
