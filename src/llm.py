@@ -127,6 +127,7 @@ async def stream_reply(
     settings: ChatSettings,
     *,
     status: ReplyStatus | None = None,
+    runtime=None,
     report_id: str | None = None,
     forecast_id: str | None = None,
 ) -> AsyncIterator[str]:
@@ -157,7 +158,7 @@ async def stream_reply(
     """
     from src.reports.owners.focus import forecast_focus, last_view, report_focus
 
-    runtime = create_runtime()
+    runtime = runtime or create_runtime()
     focus = report_focus(history) if settings.uses_yandex else ()
     if report_id is not None:
         runtime = replace(
@@ -277,6 +278,24 @@ async def stream_reply(
             else None,
         )
 
+        if (
+            focus
+            and settings.uses_yandex
+            and report_id is None
+            and hasattr(agent, "instructions")
+        ):
+
+            @agent.instructions
+            def active_snapshot() -> str:
+                return (
+                    "В диалоге уже есть активный отчёт. Для продолжения оставь даты, period и report_id пустыми, "
+                    "приложение подставит версию автоматически. Обязательно вызови инструмент для нового вопроса. "
+                    "При сравнении с предыдущим периодом baseline=previous, даже после вопроса год к году. "
+                    "Вклад каждого канала — один вызов compare_revenue detail=channels. "
+                    "Причина падения продаж канала — detail=drivers. Обоснование ранее построенного прогноза — analyze_products(action=forecast) без фильтров. "
+                    "Для обсуждения выпуска, сырья и ограничений плана вызови plan_products без параметров."
+                )
+
         context = recent_turns(
             history,
             runtime.settings.history_turns,
@@ -326,11 +345,22 @@ async def stream_reply(
         with capture_run_messages() as captured:
             try:
                 if settings.uses_yandex:
+
+                    def current_settings(ctx):
+                        options = request_settings(ctx)
+                        if (
+                            owner_scope
+                            and report_id is None
+                            and not owner_parts(ctx.messages[len(context) :])
+                        ):
+                            options["extra_body"]["tool_choice"] = "required"
+                        return options
+
                     result = await agent.run(
                         prompt,
                         message_history=context,
                         timeout=max(settings.timeout_seconds, 3600),
-                        model_settings=request_settings,
+                        model_settings=current_settings,
                         usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
                     )
                     new_messages = list(result.new_messages())

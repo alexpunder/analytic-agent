@@ -147,7 +147,7 @@ def compare_revenue_facts(
         facts.append(
             fact(f"change-{c}", f"{CHANNELS[c]} · {_delta(now[c][1], old[c][1])}")
         )
-    return OwnerReportView(run=snapshot_ref(report), facts=tuple(facts))
+    return OwnerReportView(run=snapshot_ref(report), facts=tuple(facts), show_all=True)
 
 
 Detail = Literal["channels", "drivers", "stores", "products"]

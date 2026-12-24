@@ -78,6 +78,7 @@ def synthetic():
                     "AGENT_MEMORY_DB_PATH": str(folder / "memory"),
                     "AGENT_OWNER_REPORTS_DB_PATH": str(folder / "owners"),
                     "AGENT_OWNER_ID": "synthetic",
+                    "AGENT_PRODUCTION_PLAN_DB_PATH": str(folder / "plans"),
                     "RASK_MODE": "live",
                     "RASK_API_KEY": "synthetic",
                     "WB_ENABLED": "false",
@@ -118,12 +119,31 @@ def synthetic():
                             WeeklyObservation(
                                 channel,
                                 "revenue",
-                                amount + i * 25,
+                                amount
+                                + (
+                                    25
+                                    if ctx.periods.current.start.isoformat()
+                                    == "2026-10-01"
+                                    else 0
+                                )
+                                + i * 25,
                                 s,
                                 primary_revenue=True,
                             )
                             for i, s in enumerate(sources)
                         ],
+                    )
+                )
+            from src.reports.owners.models import DimensionRef
+
+            for i, source in enumerate(result[0][0]):
+                result[0][1].append(
+                    WeeklyObservation(
+                        ChannelId.RETAIL,
+                        "revenue",
+                        50 + 10 * i,
+                        source,
+                        dimension=DimensionRef(kind="store", id="loc", label="Магазин"),
                     )
                 )
             return result
@@ -159,23 +179,45 @@ def synthetic():
         async def plan(app, store, report, cat, rows, horizon, *, pinned):
             if not pinned or not pinned.predictions:
                 raise ValueError
-            lines = [
-                SimpleNamespace(
-                    week=day, key=key, role=role, quantity=qty * factor, issues=()
-                )
-                for day, qty in pinned.predictions.items()
-                for key, role, factor in (("x", "manufacture", 1), ("y", "purchase", 2))
-            ]
-            return SimpleNamespace(
-                plan=SimpleNamespace(
-                    id="fixture-plan",
-                    rows=lines,
-                    items={
-                        "x": SimpleNamespace(label="Чай", unit="шт."),
-                        "y": SimpleNamespace(label="Лист", unit="г"),
-                    },
-                )
+            from uuid import UUID
+
+            from src.analytics.production_plan import (
+                Component,
+                Item,
+                PlanningInputs,
+                Recipe,
+                Stock,
             )
+            from src.reports.product_planning import MOSCOW, merge_demand
+            from src.reports.production_plan import ProductionPlanStore
+            from src.storage.sqlite import SQLiteDatabase
+
+            now = datetime.now(MOSCOW)
+            product = Item(id=UUID(int=1), label="Чай", unit="шт", piece=True)
+            raw = Item(id=UUID(int=2), label="Лист", unit="г")
+            link = SimpleNamespace(item=product.id, characteristic=UUID(int=0))
+            forecast = merge_demand([(rows[0], link, pinned)], now)
+            items = {i.key: i for i in (product, raw)}
+            inputs = PlanningInputs(
+                observed_at=now,
+                stock_at=pinned.cutoff,
+                scope_id="synthetic",
+                revision="fixture",
+                items=items,
+                recipes={
+                    product.key: Recipe(
+                        version_id="v1",
+                        components=(Component(key=raw.key, per_unit=2),),
+                    )
+                },
+                stock={k: Stock(physical=0) for k in items},
+                issues=("Проверить срок.",),
+            )
+            plans = ProductionPlanStore(
+                SQLiteDatabase(app.resolve_path(app.production_plan_db_path)),
+                app.owner_id,
+            )
+            return await plans.create(forecast, inputs, "selected")
 
         stack.enter_context(patch.object(LiveRask, "sellers", sellers))
         stack.enter_context(patch.object(HybridWeekService, "_marketplaces", observed))
@@ -187,7 +229,6 @@ def synthetic():
             ),
             "src.reports.product_forecast.market_history": history,
             "src.tools.working_plan.link_for": AsyncMock(return_value=True),
-            "src.tools.working_plan.review_flags": lambda _: ("Проверить срок.",),
             "src.tools.working_plan.create_product_plan": plan,
             "smtplib.SMTP": AsyncMock(side_effect=AssertionError),
             "smtplib.SMTP_SSL": AsyncMock(side_effect=AssertionError),

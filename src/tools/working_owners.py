@@ -4,6 +4,7 @@ import sqlite3
 from typing import Literal
 
 from src.agent.runtime import AgentRuntime
+from src.integrations.marketplaces.rask_data import RaskError
 from src.reports.owners.base import ID, Date
 from src.reports.owners.comparison import (
     Base,
@@ -123,14 +124,34 @@ def register_working_owner_tools(
             service = working_report_service(
                 app, archive, database=runtime.memory.database
             )
+            kind = calendar_kind or ("month" if month_start else "week")
+            day = week_start or month_start
+            if refresh and not day and not period and focus:
+                current = await archive.status(focus[0])
+                if current and current.period:
+                    day = current.period.start
+                    kind = getattr(current.period, "kind", "week")
+                    through = current.period.end if kind != "week" else None
             request = report_request(
-                calendar_kind or ("month" if month_start else "week"),
-                start=week_start or month_start,
+                kind,
+                start=day if not period else None,
                 period=period,
                 through=through,
                 available=service.onec.report_through if service.onec.enabled else None,
                 include_yoy=include_yoy,
             )
+            if (
+                day
+                and period
+                and day
+                != (
+                    getattr(request, "week_start", None)
+                    or getattr(request, "month_start", None)
+                )
+            ):
+                return OwnerReportView(
+                    notice="Дата начала не соответствует выбранному периоду."
+                )
             if not (
                 service.onec.enabled
                 or service.marketplace.rask_mode != "disabled"
@@ -140,6 +161,10 @@ def register_working_owner_tools(
                     notice="Подключите источники в настройках приложения."
                 )
             run = await service.resolve_owner_report(request, refresh=refresh)
+        except RaskError:
+            return OwnerReportView(
+                notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках."
+            )
         except OwnerReportBusy:
             return OwnerReportView(
                 notice="Сейчас собирается другой отчёт. Повторите запрос после завершения."

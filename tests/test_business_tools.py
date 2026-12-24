@@ -77,6 +77,13 @@ async def test_rank_and_ambiguous_article(tmp_path, monkeypatch):
 
     top = await ask("rank", sort_by="units", limit=5)
     assert len(top.facts) == 5 and "Чай 6" in top.facts[0].text
+    low = await ask("rank", margin_below=80)
+    assert (
+        len(low.facts) == 6
+        and "ниже 80" in low.notice
+        and "Чай 0" not in str(low.facts)
+    )
+    assert not (await ask("rank", margin_below=70)).facts
     bottom = await ask("rank", sort_by="margin_percent", direction="asc")
     assert len(bottom.facts) == 6 and "Исключено" in bottom.notice
     assert "Уточните" in (await ask("match", "Чай")).notice
@@ -234,3 +241,24 @@ async def test_repeated_operation_is_scoped_to_one_agent_turn():
     assert await invoke(day=2) == 2
     assert await tools.agent_tools(reuse_results=True)[0].function() == 3
     assert calls == [1, 2, 1]
+
+
+@pytest.mark.anyio
+async def test_ambiguity_stops_even_a_second_call_with_a_guessed_sku():
+    from src.reports.owners.summary import OwnerReportView
+    from src.tools.registry import ToolRegistry
+
+    trace = []
+
+    async def lookup(article: str):
+        trace.append(article)
+        return OwnerReportView(
+            notice="Уточните один товар", clarification_required=True
+        )
+
+    registry = ToolRegistry()
+    registry.register(lookup, sequential=True, creates_local_snapshot=True)
+    invoke = registry.agent_tools(reuse_results=True)[0].function
+    assert (await invoke("Чай")).clarification_required
+    assert (await invoke("Чай 0")).clarification_required
+    assert trace == ["Чай"]

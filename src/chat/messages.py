@@ -50,6 +50,7 @@ def new_dialog(title="Новый диалог"):
 
 def visible_text(text):
     """Оставить внутренние ссылки в метаданных сохранённого сообщения."""
+    text = re.sub(r"\s+`[a-f0-9]{64}`", "", text)
     return re.sub(r"\s*ID: `[^\n`]+`\.", "", text)
 
 

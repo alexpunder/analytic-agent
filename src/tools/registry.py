@@ -60,9 +60,10 @@ class ToolRegistry:
         return list(self._tools)
 
     def agent_tools(self, *, reuse_results: bool = False) -> list[Tool]:
+        stopped = []
         return [
             Tool(
-                _once(item.function)
+                _once(item.function, stopped)
                 if reuse_results and item.creates_local_snapshot
                 else item.function,
                 takes_ctx=False,
@@ -72,18 +73,22 @@ class ToolRegistry:
         ]
 
 
-def _once(function):
+def _once(function, stopped):
     """Исключить повтор одной и той же последовательной операции в одном ходе агента."""
     bound = signature(function)
     results = {}
 
     @wraps(function)
     async def invoke(*args, **kwargs):
+        if stopped:
+            return stopped[0]
         params = bound.bind(*args, **kwargs)
         params.apply_defaults()
         key = repr(params.arguments)
         if key not in results:
             results[key] = await function(*args, **kwargs)
+            if getattr(results[key], "clarification_required", False) is True:
+                stopped.append(results[key])
         return results[key]
 
     return invoke

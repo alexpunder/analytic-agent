@@ -57,7 +57,7 @@ class Chat:
                 status = ReplyStatus()
                 text = []
                 async for part in stream_reply(
-                    prompt, history, ChatSettings(), status=status
+                    prompt, history, ChatSettings(), status=status, runtime=self.runtime
                 ):
                     chunk(part)
                     text.append(part)

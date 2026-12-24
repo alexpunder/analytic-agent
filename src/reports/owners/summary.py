@@ -44,6 +44,7 @@ class OwnerReportView(Contract):
     forecast_ref: ForecastRef | None = None
     plan_id: ID | None = None
     show_all: bool = False
+    clarification_required: bool = False
 
 
 def report_view(run: ReportRunRef, report: OwnerReport | None) -> OwnerReportView:

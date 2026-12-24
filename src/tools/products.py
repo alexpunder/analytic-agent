@@ -116,6 +116,7 @@ async def product_facts(
     sort_by: Sort = "revenue",
     direction: Direction = "desc",
     limit: int = 10,
+    margin_below: int | None = None,
 ):
     """Извлечь проверенные факты одного снимка с ограничением объёма для модели."""
     if not report_id:
@@ -136,7 +137,7 @@ async def product_facts(
     else:
         catalog = await latest(store, report.id)
     if action == "collect" or (
-        not catalog and action in {"predict", "pdf", "match", "trend", "rank"}
+        not catalog and action in {"read", "predict", "pdf", "match", "trend", "rank"}
     ):
         catalog = await collect_catalog(store, report.id)
     if (
@@ -169,7 +170,8 @@ async def product_facts(
             f"{CHANNELS[r.channel]} · {r.article[:25]} {r.label[:32]}" for r in rows[:4]
         )
         return OwnerReportView(
-            notice=f"Уточните один товар и канал. Варианты — {choices}"
+            clarification_required=True,
+            notice=f"Уточните один товар и канал. Варианты — {choices}",
         )
     facts = []
     notice = None
@@ -192,7 +194,8 @@ async def product_facts(
             or (level == "group" and len({r.group for r in rows}) != 1)
         ):
             return OwnerReportView(
-                notice="Уточните один канал и точный артикул или группу для прогноза."
+                clarification_required=True,
+                notice="Уточните один канал и точный артикул или группу для прогноза.",
             )
         row = rows[0]
         projection = await get_projection(store, catalog, row, level, horizon)
@@ -233,6 +236,17 @@ async def product_facts(
         else:
             add(f"Для товарного PDF отобрано позиций — {len(rows)}.")
     else:
+        if margin_below is not None:
+            rows = [
+                r
+                for r in rows
+                if r.margin_percent is not None and r.margin_percent < margin_below
+            ]
+            notice = (
+                f"Маржа ниже {margin_below} %. Позиции без себестоимости исключены."
+            )
+            if not rows:
+                return OwnerReportView(notice=notice + " Нет подходящих позиций.")
         known = [r for r in rows if getattr(r, sort_by) is not None]
         if not known:
             return OwnerReportView(notice="Для сортировки нет подтверждённых значений.")
@@ -258,7 +272,7 @@ async def product_facts(
         facts=tuple(facts),
         notice=notice,
         product_action=attachment,
-        show_all=action in {"trend", "rank"},
+        show_all=margin_below is not None or action in {"trend", "rank"},
     )
 
 
@@ -287,6 +301,7 @@ def register_products(
         sort_by: Sort = "revenue",
         direction: Direction = "desc",
         limit: Limit = 10,
+        margin_below: int | None = None,
         start: Date | None = None,
         kind: Kind = "week",
         period: Relative | None = None,
@@ -309,6 +324,7 @@ def register_products(
             action: read, collect, history, forecast, predict, rank для рейтинга, trend для динамики, pdf для вложения или match для локального выбора связи с 1С. При отсутствии каталога возможен сбор из API.
             sort_by: Для rank выбери units (штуки), revenue (рубли), margin_percent, returned или stock.
             direction: asc для наименьших, desc для наибольших значений.
+            margin_below: Оставь только товары с маржой строго ниже указанного процента.
             limit: От 1 до 10 строк рейтинга.
             start: Начало отчётного периода вместо report_id.
             kind: Тип периода для start или period.
@@ -368,6 +384,7 @@ def register_products(
                 sort_by=sort_by,
                 direction=direction,
                 limit=limit,
+                margin_below=margin_below,
             )
         except (ValueError, sqlite3.Error, OSError) as exc:
             return OwnerReportView(
