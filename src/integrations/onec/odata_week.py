@@ -187,6 +187,8 @@ async def _counted_rows(client, base, resource, fields, filter_text, limit) -> l
         raise ODataIssue("count_missing")
     if not re.fullmatch(r"[0-9]{1,10}", str(count)):
         raise ODataIssue("invalid_count")
+    if resource in RECEIPTS and int(count) > limit and len(rows) <= limit + 1:
+        raise _BusyDay(int(count))
     if (
         len(rows) > limit
         or int(count) != len(rows)
@@ -194,6 +196,45 @@ async def _counted_rows(client, base, resource, fields, filter_text, limit) -> l
     ):
         raise ODataIssue("incomplete_collection")
     return rows
+
+
+class _BusyDay(ODataIssue):
+    def __init__(self, total):
+        self.total = total
+        super().__init__("incomplete_collection")
+
+
+async def _day_headers(client, base, resource, fields, condition, day):
+    """Делить только переполненный диапазон. Не доверять усечённой странице или nextLink."""
+
+    async def read(start, stop, query):
+        try:
+            rows = await _counted_rows(
+                client, base, resource, fields, query, MAX_DOCUMENTS
+            )
+        except _BusyDay as exc:
+            if stop - start <= timedelta(hours=1) or exc.total > MAX_DOCUMENTS * 24:
+                raise
+            mid = start + (stop - start) // 2
+            rows = []
+            for a, b in ((start, mid), (mid, stop)):
+                sub = f"{condition} and Date ge datetime'{a.isoformat()}' and Date lt datetime'{b.isoformat()}'"
+                rows.extend(await read(a, b, sub))
+            if len(rows) != exc.total:
+                raise ODataIssue("incomplete_collection") from None
+            return rows
+        if query != condition:
+            try:
+                if any(
+                    not start <= datetime.fromisoformat(x["Date"]) < stop for x in rows
+                ):
+                    raise ODataIssue("invalid_rows")
+            except (TypeError, KeyError, ValueError):
+                raise ODataIssue("invalid_rows") from None
+        return rows
+
+    start = datetime.combine(day, datetime.min.time())
+    return await read(start, start + timedelta(days=1), condition)
 
 
 async def _read_kind(
@@ -223,13 +264,13 @@ async def _read_kind(
             condition += (
                 " and Статус eq 'Пробит' and ЧекНеОплаченПослеПробития eq false"
             )
-        raw = await _counted_rows(
+        raw = await _day_headers(
             client,
             base,
             resource,
             ARCHIVE_SALE_FIELDS if sale else WEEK_HEADER_FIELDS,
             condition,
-            MAX_DOCUMENTS,
+            day,
         )
         model = _ArchiveSale if sale else _Header
         day_headers = tuple(model.model_validate(row) for row in raw)
