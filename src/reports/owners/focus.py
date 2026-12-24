@@ -28,3 +28,18 @@ def report_focus(history: list[ModelMessage]) -> tuple[str, ...]:
         if len(found) >= 2:
             break
     return tuple(found)[:2]
+
+
+def last_view(history: list[ModelMessage]) -> OwnerReportView | None:
+    """Извлечь только подтверждённый инструментами результат текущего хода."""
+    if parts := owner_parts(history):
+        content = parts[-1].content
+        try:
+            return (
+                OwnerReportView.model_validate_json(content)
+                if isinstance(content, str)
+                else OwnerReportView.model_validate(content)
+            )
+        except ValueError:
+            return None
+    return None

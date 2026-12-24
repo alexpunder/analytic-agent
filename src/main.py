@@ -181,7 +181,18 @@ def main() -> None:
                 st.caption("Данные и подписи показаны по результатам инструментов.")
             if message["content"]:
                 st.markdown(message["content"])
-            if report_id := message.get("owner_report_id"):
+            if (action := message.get("product_action")) and message.get(
+                "owner_report_id"
+            ):
+                from src.ui.assortment import render_product_action
+
+                render_product_action(
+                    runtime.settings,
+                    message["owner_report_id"],
+                    action,
+                    f"product-{message_index}",
+                )
+            elif report_id := message.get("owner_report_id"):
                 st.button(
                     "Открыть отчёт руководителя",
                     key=f"owner-link-{st.session_state.conversation_id}-{message_index}",
@@ -334,6 +345,7 @@ def main() -> None:
                         else None,
                         "model_draft": status.model_draft,
                         "owner_report_id": status.owner_report_id,
+                        "product_action": status.product_action,
                         "onec_odata_report_id": status.onec_odata_report_id,
                         "model_usage": status.model_usage,
                     }

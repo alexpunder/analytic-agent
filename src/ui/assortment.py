@@ -264,7 +264,7 @@ def render_catalog(settings):
         st.info("Для PDF укажите AGENT_WEASYPRINT_EXE или используйте Windows-сборку.")
 
 
-def render_link(store, report, catalog, row):
+def render_link(store, report, catalog, row, *, prefix=""):
     link = asyncio.run(link_for(store, report, row))
     if link:
         st.caption(f"Подтверждено · {link.label} · {link.evidence}")
@@ -277,9 +277,9 @@ def render_link(store, report, catalog, row):
     if not items:
         st.info("В сводке нет доступной номенклатуры 1С.")
         return
-    key = f"barcode_{catalog.id}_{row.uid}"
+    key = f"{prefix}barcode_{catalog.id}_{row.uid}"
     barcode = st.text_input("Штрихкод упаковки", max_chars=14, key=key)
-    if barcode and st.button("Найти по штрихкоду"):
+    if barcode and st.button("Найти по штрихкоду", key=key + "-lookup"):
         try:
             settings = ODataSettings()
             if odata_report_scope_key(settings) != scope(report):
@@ -307,19 +307,19 @@ def render_link(store, report, catalog, row):
         format_func=lambda k: (
             f"{matches.get(k, '')} · {items[k].label} · {items[k].article} · {k[:8]}"
         ),
-        key=f"item_{catalog.id}_{row.uid}",
+        key=f"{prefix}item_{catalog.id}_{row.uid}",
     )
     if chosen:
         variants = {v for item, v in found if item == chosen}
         variant = st.text_input(
             "ID характеристики 1С, если она используется",
             value=str(next(iter(variants))) if len(variants) == 1 else "",
-            key=f"variant_{row.uid}_{chosen}_{barcode}",
+            key=f"{prefix}variant_{row.uid}_{chosen}_{barcode}",
         )
         st.caption(
             "Подтверждайте только совпадение товара, характеристики и единицы 1 шт. Упаковки с иной кратностью исключаются."
         )
-        if st.button("Подтвердить соответствие 1 к 1"):
+        if st.button("Подтвердить соответствие 1 к 1", key=key + "-confirm"):
             try:
                 asyncio.run(
                     confirm(
@@ -501,3 +501,29 @@ def render_planning(settings, store, report, catalog, row, forecast):
             st.session_state["open_production_plan"] = saved.plan.id
             st.session_state["requested_section"] = PLAN_PAGE
             st.rerun()
+
+
+def render_product_action(settings, report_id, action, key):
+    from src.tools.products import selected_products
+
+    store = hybrid_archive(
+        settings.resolve_path(settings.owner_reports_db_path), settings.owner_id
+    )
+    try:
+        report, catalog, rows = asyncio.run(selected_products(store, report_id, action))
+        if action["kind"] == "match":
+            with st.expander("Сопоставить с номенклатурой 1С"):
+                render_link(store, report, catalog, rows[0], prefix=key)
+        elif weasyprint_executable():
+            st.download_button(
+                "Товарный PDF",
+                data=lambda: product_pdf(report, catalog, rows),
+                file_name="products.pdf",
+                mime="application/pdf",
+                on_click="ignore",
+                key=key,
+            )
+        else:
+            st.warning("Для товарного PDF нужен установленный компонент WeasyPrint.")
+    except (ValueError, OSError, sqlite3.Error):
+        st.warning("Не удалось открыть выбранную версию каталога.")

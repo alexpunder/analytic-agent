@@ -114,6 +114,9 @@ def owner_answer(
             if discussion
             else "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
         )
+    if view.show_all:
+        ids = tuple(facts)
+        limit = ""
     period = f"{run.period.start:%d.%m.%Y}–{run.period.end:%d.%m.%Y}"
     completeness = {
         "complete": "",

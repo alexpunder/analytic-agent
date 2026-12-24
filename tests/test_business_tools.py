@@ -32,3 +32,67 @@ async def test_working_capabilities_match_published_schemas(monkeypatch):
         )
     assert "refresh" in published["create_owner_report"].parameters["properties"]
     assert "selection" in published["get_owner_report"].parameters["properties"]
+
+
+@pytest.mark.anyio
+async def test_rank_and_ambiguous_article(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import AsyncMock
+
+    from src.reports.assortment import Catalog, Product, save_version
+    from src.reports.owners.hybrid import hybrid_archive
+    from src.reports.owners.models import ReportRunRef, WeekPeriod
+    from src.tools.products import matching_products, product_facts
+
+    store = hybrid_archive(tmp_path / "db", "x")
+    run = ReportRunRef(
+        id="one",
+        revision=1,
+        status="ready",
+        data_status="partial",
+        mode="hybrid",
+        period=WeekPeriod(start="2025-12-01", end="2025-12-07"),
+    )
+    for name in ("get", "status"):
+        monkeypatch.setattr(store, name, AsyncMock(return_value=run))
+    rows = tuple(
+        Product(
+            label=f"Чай {i}",
+            article=str(i),
+            key=str(i),
+            units=i,
+            channel="wb",
+            revenue=100 - i,
+            cost=20 if i else None,
+        )
+        for i in range(7)
+    )
+    catalog = Catalog(id="v1", report_id="one", captured=datetime.now(UTC), rows=rows)
+    await save_version(store, "one", "catalog", "", catalog)
+
+    async def ask(action, q=None, **kwargs):
+        return await product_facts(
+            store, "one", q, "wb", "product", 4, action, **kwargs
+        )
+
+    top = await ask("rank", sort_by="units", limit=5)
+    assert len(top.facts) == 5 and "Чай 6" in top.facts[0].text
+    bottom = await ask("rank", sort_by="margin_percent", direction="asc")
+    assert len(bottom.facts) == 6 and "Исключено" in bottom.notice
+    assert "Уточните" in (await ask("match", "Чай")).notice
+    action = (await ask("pdf", "1")).product_action
+    from src.tools.products import selected_products
+
+    await save_version(
+        store,
+        "one",
+        "catalog",
+        "",
+        catalog.model_copy(update={"id": "new", "rows": ()}),
+    )
+    _, original, selected = await selected_products(store, "one", action)
+    assert original.id == catalog.id and selected == [rows[1]]
+    assert action.catalog_id == catalog.id
+    assert matching_products(catalog, action.query, action.channel, action.level) == [
+        rows[1]
+    ]

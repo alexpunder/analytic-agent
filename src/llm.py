@@ -86,6 +86,7 @@ class ReplyStatus:
     fact_count: int = 0
     model_draft: str | None = None
     owner_report_id: str | None = None
+    product_action: dict | None = None
     onec_odata_report_id: str | None = None
     model_usage: dict[str, int] | None = None
 
@@ -153,7 +154,7 @@ async def stream_reply(
         OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
-    from src.reports.owners.focus import report_focus
+    from src.reports.owners.focus import last_view, report_focus
 
     runtime = create_runtime()
     focus = report_focus(history) if settings.uses_yandex else ()
@@ -454,6 +455,12 @@ async def stream_reply(
                 status.fact_count = answer.fact_count
                 status.model_draft = raw_response_text
                 status.owner_report_id = owner_report_id
+                if (
+                    owner_report_id
+                    and (view := last_view(new_messages))
+                    and view.product_action
+                ):
+                    status.product_action = view.product_action.model_dump(mode="json")
                 status.onec_odata_report_id = (
                     odata_report_id(new_messages) if onec_scope else None
                 )

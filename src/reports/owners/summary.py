@@ -1,5 +1,7 @@
 """Компактная проекция готовых фактов из сохранённого отчёта."""
 
+from typing import Literal
+
 from pydantic import Field
 
 from src.reports.owners.base import ID, Contract, Text
@@ -14,12 +16,24 @@ class ReportFactView(Contract):
     source_refs: tuple[ID, ...] = Field(max_length=MAX_SOURCES)
 
 
+class ProductAction(Contract):
+    """Параметры локального действия. Не содержат путей и не дают права на запись."""
+
+    kind: Literal["pdf", "match"]
+    catalog_id: ID
+    channel: str | None = None
+    level: Literal["product", "group", "channel"]
+    query: str = Field(default="", max_length=100)
+
+
 class OwnerReportView(Contract):
     """Ограниченный результат операции; исходные строки и таблицы остаются в SQLite."""
 
     run: ReportRunRef | None = None
     facts: tuple[ReportFactView, ...] = Field(default=(), max_length=15)
     notice: Text | None = None
+    product_action: ProductAction | None = None
+    show_all: bool = False
 
 
 def report_view(run: ReportRunRef, report: OwnerReport | None) -> OwnerReportView:

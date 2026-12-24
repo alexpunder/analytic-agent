@@ -1,7 +1,9 @@
 """Ограниченный инструмент товаров и прогноза по архиву владельца."""
 
 import sqlite3
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 from src.analytics.sales_projection import Level
 from src.integrations.marketplaces.rask_data import RaskError
@@ -19,7 +21,41 @@ Channel = Literal[
 Horizon = Literal[1, 4, 8, 13, 26]
 
 
-async def product_facts(store, report_id, query, channel, level, horizon, action):
+Sort = Literal["revenue", "units", "margin_percent", "returned", "stock"]
+Direction = Literal["asc", "desc"]
+Limit = Annotated[int, Field(ge=1, le=10)]
+
+
+def matching_products(catalog, query, channel, level):
+    term = (query or "").casefold().strip()
+    rows = [r for r in catalog.rows if (not channel or r.channel == channel)]
+    if level == "group":
+        rows = [r for r in rows if r.group and term in r.group.casefold()]
+    elif level == "product":
+        exact = [
+            r
+            for r in rows
+            if term and term in (r.label.casefold(), r.article.casefold())
+        ]
+        rows = exact or [
+            r for r in rows if term in (r.label + " " + r.article).casefold()
+        ]
+    return rows
+
+
+async def product_facts(
+    store,
+    report_id,
+    query,
+    channel,
+    level,
+    horizon,
+    action,
+    *,
+    sort_by: Sort = "revenue",
+    direction: Direction = "desc",
+    limit: int = 10,
+):
     """Извлечь проверенные факты одного снимка с ограничением объёма для модели."""
     if not report_id:
         reports = await store.recent_ready()
@@ -38,7 +74,9 @@ async def product_facts(store, report_id, query, channel, level, horizon, action
         catalog = await historical_article(store, report, channel, query.strip())
     else:
         catalog = await latest(store, report.id)
-    if action == "collect" or (not catalog and action == "predict"):
+    if action == "collect" or (
+        not catalog and action in {"predict", "pdf", "match", "trend", "rank"}
+    ):
         catalog = await collect_catalog(store, report.id)
     if (
         query
@@ -56,24 +94,25 @@ async def product_facts(store, report_id, query, channel, level, horizon, action
             catalog = card
     if not catalog:
         return OwnerReportView(
-            notice="Товарный отчёт ещё не собран. Откройте раздел «Товары»."
+            notice="Товарный отчёт ещё не собран. Запросите сбор товарного отчёта."
         )
-    term = (query or "").casefold().strip()
-    rows = [r for r in catalog.rows if (not channel or r.channel == channel)]
-    if level == "group":
-        rows = [r for r in rows if r.group and term in r.group.casefold()]
-    elif level == "product":
-        exact = [
-            r
-            for r in rows
-            if term and term in (r.label.casefold(), r.article.casefold())
-        ]
-        rows = exact or [
-            r for r in rows if term in (r.label + " " + r.article).casefold()
-        ]
+    term = (query or "").strip()
+    rows = matching_products(catalog, query, channel, level)
     if not rows:
         return OwnerReportView(notice="В товарном отчёте нет подходящих позиций.")
+    if (
+        action in ("trend", "match")
+        or (action in ("read", "pdf") and term and level == "product")
+    ) and len(rows) != 1:
+        choices = ", ".join(
+            f"{CHANNELS[r.channel]} · {r.article[:25]} {r.label[:32]}" for r in rows[:4]
+        )
+        return OwnerReportView(
+            notice=f"Уточните один товар и канал. Варианты — {choices}"
+        )
     facts = []
+    notice = None
+    attachment = None
 
     def add(text):
         facts.append(
@@ -116,8 +155,42 @@ async def product_facts(store, report_id, query, channel, level, horizon, action
             add(
                 f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
             )
+    elif action == "trend":
+        row = rows[0]
+        if not row.daily:
+            return OwnerReportView(
+                notice="Для этого товара нет дневных значений выручки."
+            )
+        for day, value in sorted(row.daily.items())[-10:]:
+            add(f"{row.label[:100]} · {day:%d.%m.%Y} — {number(value)} ₽")
+        notice = (
+            "Последние доступные даты. Пропущенные дни не считаются нулевыми продажами."
+        )
+    elif action in ("match", "pdf"):
+        from src.reports.owners.summary import ProductAction
+
+        attachment = ProductAction(
+            kind=action,
+            catalog_id=catalog.id,
+            channel=channel,
+            level=level,
+            query=query or "",
+        )
+        if action == "match":
+            add(
+                f"Подтвердите соответствие с 1С для {rows[0].label[:100]} · {rows[0].article[:60]} ({CHANNELS[rows[0].channel]})."
+            )
+        else:
+            add(f"Для товарного PDF отобрано позиций — {len(rows)}.")
     else:
-        for r in sorted(rows, key=lambda x: -x.revenue)[:10]:
+        known = [r for r in rows if getattr(r, sort_by) is not None]
+        if not known:
+            return OwnerReportView(notice="Для сортировки нет подтверждённых значений.")
+        if len(known) != len(rows):
+            notice = f"Исключено позиций без показателя — {len(rows) - len(known)}."
+        for r in sorted(
+            known, key=lambda x: getattr(x, sort_by), reverse=direction == "desc"
+        )[:limit]:
             warning = (
                 r.coverage + " "
                 if r.coverage
@@ -126,21 +199,42 @@ async def product_facts(store, report_id, query, channel, level, horizon, action
                 else ""
             )
             add(
-                f"{warning}{CHANNELS[r.channel]} · {r.label[:110]} · {r.article[:60]} · реализация {number(r.units)} шт., выручка {number(r.revenue)} ₽, возвраты {number(r.returned)} шт., себестоимость {number(r.cost)} ₽, маржа {number(r.margin)} ₽, операционная прибыль {number(r.profit)} ₽, остаток {number(r.stock)} шт."
+                f"{warning}{CHANNELS[r.channel]} · {r.label[:110]} · {r.article[:60]} · реализация {number(r.units)} шт., выручка {number(r.revenue)} ₽, возвраты {number(r.returned)} шт., себестоимость {number(r.cost)} ₽, маржа {number(r.margin)} ₽ ({number(r.margin_percent)} %), операционная прибыль {number(r.profit)} ₽, остаток {number(r.stock)} шт."
             )
-    return OwnerReportView(run=report_view(run, None).run, facts=tuple(facts))
+    if action == "rank":
+        notice = (notice or "") + " Рейтинг по доступным данным."
+    return OwnerReportView(
+        run=report_view(run, None).run,
+        facts=tuple(facts),
+        notice=notice,
+        product_action=attachment,
+        show_all=action in {"trend", "rank"},
+    )
 
 
 def register_products(registry, store, *, active_report=None):
     """Зарегистрировать общий для MCP и чата инструмент чтения и сбора по запросу."""
 
     async def analyze_products(
-        action: Literal["read", "collect", "forecast", "predict", "history"] = "read",
+        action: Literal[
+            "read",
+            "collect",
+            "forecast",
+            "predict",
+            "history",
+            "trend",
+            "rank",
+            "pdf",
+            "match",
+        ] = "read",
         report_id: ID | None = None,
         query: TextFilter | None = None,
         channel: Channel | None = None,
         level: Level = "product",
         horizon: Horizon = 4,
+        sort_by: Sort = "revenue",
+        direction: Direction = "desc",
+        limit: Limit = 10,
     ) -> OwnerReportView:
         """Показать товары, продажи и прогноз к рабочей сводке. Без ID используется сводка этого диалога.
 
@@ -157,7 +251,10 @@ def register_products(registry, store, *, active_report=None):
             channel: Код одного канала, например wb, ozon, yandex или retail.
             level: product, group или channel для прогноза.
             horizon: 1, 4 (по умолчанию), 8, 13 или 26 недель с понедельника после последней полной недели отчёта по Москве.
-            action: read (по умолчанию), collect, history, forecast или predict. Загрузка может занять несколько минут.
+            action: read, collect, history, forecast, predict, rank для рейтинга, trend для динамики, pdf для вложения или match для локального выбора связи с 1С. При отсутствии каталога возможен сбор из API.
+            sort_by: Для rank выбери units (штуки), revenue (рубли), margin_percent, returned или stock.
+            direction: asc для наименьших, desc для наибольших значений.
+            limit: От 1 до 10 строк рейтинга.
 
         Returns:
             run с ID и датами, facts с выручкой в ₽, продажами в штуках и ссылкой
@@ -175,6 +272,9 @@ def register_products(registry, store, *, active_report=None):
                 level,
                 horizon,
                 action,
+                sort_by=sort_by,
+                direction=direction,
+                limit=limit,
             )
         except (ValueError, sqlite3.Error, OSError) as exc:
             return OwnerReportView(
@@ -190,3 +290,18 @@ def register_products(registry, store, *, active_report=None):
         idempotent=False,
         open_world=True,
     )
+
+
+async def selected_products(store, report_id, action):
+    """Восстановить именно ту версию каталога, с которой работал инструмент."""
+    from src.reports.owners.summary import ProductAction
+
+    selected = ProductAction.model_validate(action)
+    report = await store.get(report_id)
+    catalog = await latest(store, report_id, version=selected.catalog_id)
+    if not report or not catalog or catalog.report_id != report_id:
+        raise ValueError("Исходный каталог недоступен.")
+    rows = matching_products(catalog, selected.query, selected.channel, selected.level)
+    if not rows or (selected.kind == "match" and len(rows) != 1):
+        raise ValueError("Уточните выбор товара.")
+    return report, catalog, rows
