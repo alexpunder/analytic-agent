@@ -131,7 +131,15 @@ async def product_facts(
     if not run or not report:
         return OwnerReportView(notice="Сводка недоступна.")
     progress.get()("Проверяю товарные данные…")
-    if action == "history":
+    from src.chat.intents import current
+    from src.chat.selection import remember
+
+    task = current.get()
+    if task and task.catalog_id:
+        catalog = await latest(store, report.id, version=task.catalog_id)
+        if not catalog or catalog.report_id != report.id:
+            return OwnerReportView(notice="Закреплённая версия каталога недоступна.")
+    elif action == "history":
         if channel not in {"wb", "ozon", "yandex"} or not query or not query.strip():
             return OwnerReportView(
                 notice="Для истории РАСК укажите точный артикул и одну площадку."
@@ -164,6 +172,8 @@ async def product_facts(
         )
     term = (query or "").strip()
     rows = matching_products(catalog, query, channel, level)
+    if task and task.uid:
+        rows = [r for r in rows if r.uid == task.uid]
     if not rows:
         return OwnerReportView(notice="В товарном отчёте нет подходящих позиций.")
     if (
@@ -177,6 +187,8 @@ async def product_facts(
             clarification_required=True,
             notice=f"Уточните один товар и канал. Варианты — {choices}",
         )
+    if len(rows) == 1:
+        remember(catalog, rows)
     facts = []
     notice = None
     attachment = None
@@ -261,6 +273,7 @@ async def product_facts(
         selected = sorted(
             known, key=lambda x: getattr(x, sort_by), reverse=direction == "desc"
         )[:limit]
+        remember(catalog, selected)
         for r in selected:
             warning = (
                 r.coverage + " "
@@ -279,7 +292,7 @@ async def product_facts(
         facts=tuple(facts),
         notice=notice,
         product_action=attachment,
-        show_all=margin_below is not None or action in {"trend", "rank"},
+        show_all=margin_below is not None or action in {"trend", "rank", "read"},
     )
     if action == "trend":
         return with_chart(view, lambda: product_trend(row))

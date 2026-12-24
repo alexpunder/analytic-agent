@@ -44,6 +44,8 @@ class Intent:
     baseline: str
     pdf: bool
     reference: ResolvedPeriod | None = None
+    catalog_id: str | None = None
+    uid: str | None = None
 
     @property
     def channel(self):

@@ -14,6 +14,7 @@ from src.chat.events import progress
 from src.chat.intents import current, understand
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
+from src.chat.selection import bind, capture, selection
 from src.chat.summaries import run_card
 from src.chat.visuals import builders
 from src.llm import ChatSettings, ReplyStatus, stream_reply
@@ -56,6 +57,7 @@ class Chat:
         from src.reports.owners.periods import moscow_today, turn_day
 
         day_token = turn_day.set(moscow_today())
+        row_token = selection.set({})
         intent_token = current.set(None)
         token = progress.set(notify)
         charts_token = builders.set([])
@@ -74,6 +76,7 @@ class Chat:
                     else None
                 )
                 intent = understand(prompt, active.period if active else None)
+                intent = bind(intent, self.dialog.messages, focus)
                 current.set(intent)
                 prompt = intent.prompt
                 requested = intent.period
@@ -101,6 +104,7 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
+                capture(answer, view, intent, focus, history)
                 parts = owner_parts(history[first:])
                 if (
                     answer.owner_report_id
@@ -150,6 +154,7 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            selection.reset(row_token)
             current.reset(intent_token)
             turn_day.reset(day_token)
             builders.reset(charts_token)
