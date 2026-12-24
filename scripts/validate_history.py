@@ -1,0 +1,43 @@
+"""Команды локального аудита. Только collect явно обращается к источникам."""
+
+import argparse
+import asyncio
+
+from src.validation.archive import Run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action",
+        choices=(
+            "collect",
+            "seal",
+            "analytics",
+            "forecast",
+            "production",
+            "protocol",
+            "replay",
+        ),
+    )
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    if args.action == "collect" and not args.live:
+        parser.error("Для сбора укажите --live")
+    run = Run.open(args.run, create=args.action == "collect")
+    if args.action == "collect":
+        from src.validation.collect import collect
+
+        asyncio.run(collect(run))
+    elif args.action == "seal":
+        run.seal()
+    else:
+        from src.validation.pipeline import execute
+
+        execute(run, args.action)
+    print("Наборов", len(run.meta["files"]), "ограничений", len(run.meta["issues"]))
+
+
+if __name__ == "__main__":
+    main()
