@@ -1,4 +1,4 @@
-"""Подготовка письма отчёта и доставка демонстрационных снимков в Mailpit."""
+"""Формирование письма для отправки отчёта."""
 
 import asyncio
 import smtplib
@@ -100,83 +100,3 @@ def report_message(
             cte="quoted-printable",
         )
     return msg.as_bytes()
-
-
-def _submit(message: bytes) -> MailOutcome:
-    try:
-        smtp = smtplib.SMTP("127.0.0.1", 1025, timeout=10)
-    except smtplib.SMTPResponseException as exc:
-        return "retry" if 400 <= exc.smtp_code < 500 else "rejected"
-    except OSError:
-        return "retry"
-    try:
-        smtp.sendmail(SENDER, [RECIPIENT], message)
-    except smtplib.SMTPRecipientsRefused as exc:
-        code, _ = exc.recipients[RECIPIENT]
-        return "retry" if 400 <= code < 500 else "rejected"
-    except smtplib.SMTPResponseException as exc:
-        return "retry" if 400 <= exc.smtp_code < 500 else "rejected"
-    except OSError:
-        # Соединение могло пропасть после приёма DATA. Повтор мог бы создать дубликат.
-        return "uncertain"
-    else:
-        return "sent"
-    finally:
-        smtp.close()
-
-
-async def deliver_demo_report(store: OwnerReportStore, report_id: str) -> MailStatus:
-    """Доставить сохранённый mock-снимок в localhost Mailpit.
-
-    Повтор после временного сбоя использует прежнее сохранённое MIME.
-    Финальный или неопределённый статус блокирует
-    повторную отправку того же снимка.
-    """
-    claim = await store.claim_mail(report_id)
-    if claim is None:
-        report = await store.get(report_id)
-        if report is None or report.context.mode != "mock" or report.status != "ready":
-            raise ValueError("Mailpit принимает только готовый демонстрационный отчёт")
-        claim = await store.claim_mail(report_id, report_message(report))
-    if claim is None:
-        raise RuntimeError("Письмо не удалось сохранить перед отправкой")
-    status, message = claim
-    if message is None:
-        return status
-    status = await asyncio.to_thread(_submit, message)
-    await store.finish_mail(report_id, status)
-    return status
-
-
-async def deliver_demo_delay(
-    store: OwnerReportStore,
-    period: WeekPeriod,
-    reason: str | None = None,
-    previous: ReportRunRef | None = None,
-) -> MailStatus | None:
-    """Доставить одно уведомление о задержке для своей недели и области.
-
-    Без причины повторяется только уже сформированное письмо.
-    """
-    message = None
-    if reason is not None:
-        key = uuid5(NAMESPACE_URL, f"analytic-agent:delay:{store.scope}:{period.start}")
-        msg = _header(f"[Демо] Задержка отчёта за {period_label(period)}", str(key))
-        latest = (
-            f"Последний готовый снимок за {period_label(previous.period)}, "
-            f"версия {previous.revision}.\n"
-            f"Открыть отчёт в приложении — {_report_url(previous.id)}\n"
-            if previous is not None
-            else "В архиве пока нет готового снимка.\n"
-        )
-        msg.set_content(f"{DEMO_NOTICE}\nПричина задержки — {reason}\n{latest}")
-        message = msg.as_bytes()
-    claim = await store.claim_delay_mail(period.start, message)
-    if claim is None:
-        return None
-    status, reserved = claim
-    if reserved is None:
-        return status
-    status = await asyncio.to_thread(_submit, reserved)
-    await store.finish_delay_mail(period.start, status)
-    return status
