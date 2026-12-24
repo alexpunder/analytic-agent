@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 LIMIT = 8_000_000
+MULTITURN_LIMIT = 2_000_000
 CONTEXT = 1_048_576
 MAX_OUT = 2048
 RESERVE = CONTEXT + 3 * MAX_OUT
@@ -34,6 +35,13 @@ class Budget:
             spent = db.execute("SELECT coalesce(sum(charge),0) FROM calls").fetchone()[
                 0
             ]
+            if self.series.startswith("mt-"):
+                total, uncertain = db.execute(
+                    """SELECT coalesce(sum(charge),0),count(*) FILTER(WHERE state!='counted')
+                    FROM calls WHERE series GLOB 'mt-*'"""
+                ).fetchone()
+                if uncertain or total + RESERVE > MULTITURN_LIMIT:
+                    raise BudgetExceeded("Лимит диалогов или незавершённое списание.")
             if spent + RESERVE > LIMIT:
                 raise BudgetExceeded(
                     "Недостаточно резерва для следующего запроса Qwen4."
