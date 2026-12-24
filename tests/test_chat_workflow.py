@@ -85,3 +85,25 @@ def test_worker_cancel_without_interface():
     job.cancel()
     with pytest.raises(asyncio.CancelledError):
         job.result.result(timeout=3)
+
+
+def test_chart_preserves_zero_gaps_and_forecast():
+    from datetime import date
+    from types import SimpleNamespace
+
+    from src.chat.charts import forecast_chart
+
+    day = date(2025, 12, 8)
+    chart = forecast_chart(
+        SimpleNamespace(
+            cutoff=day,
+            horizon=4,
+            label="Пример",
+            history={date(2025, 12, 1): 0},
+            predictions={day: 12},
+        )
+    )
+    assert chart.series["Факт"]["2025-12-01"] == "0"
+    assert chart.series["Факт"]["2025-11-24"] is None
+    assert chart.series[chart.forecast_label]["2025-12-08"] == "12"
+    assert len(chart.series["Факт"]) == 30

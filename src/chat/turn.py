@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.agent.runtime import AgentRuntime
+from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.messages import Message, assistant_message
@@ -49,6 +50,7 @@ class Chat:
                 text.append(part)
             view = last_view(history[first:])
             answer = assistant_message("".join(text), status, view)
+            await illustrate(self.runtime.settings, answer, prompt, view)
             parts = owner_parts(history[first:])
             if (
                 answer.owner_report_id
