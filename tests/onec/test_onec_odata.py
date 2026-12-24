@@ -1,4 +1,4 @@
-"""Автономные проверки временного live-инструмента 1С."""
+"""Автономные проверки защиты чтения OData 1С."""
 
 from datetime import date
 from decimal import Decimal
@@ -14,12 +14,9 @@ from src.integrations.onec.odata import (
     RECEIPTS,
     ODataIssue,
     ODataSettings,
-    read_odata_receipt_probe,
+    open_odata_client,
     require_read_only,
 )
-
-DAY = date(2025, 12, 18)
-CURRENCY = "00000000-0000-0000-0000-000000000001"
 
 pytestmark = pytest.mark.anyio
 
@@ -29,56 +26,10 @@ def settings():
     return ODataSettings(
         _env_file=None,
         enabled=True,
-        pilot_day=DAY,
         web_url="https://onec.example.test/base/ru_RU/index.html",
         username="read-only",
         password="demo-secret",
     )
-
-
-def receipt(number=1, **values):
-    return {
-        "Ref_Key": f"00000000-0000-0000-0000-{number:012}",
-        "Date": "2025-12-18T14:00:00",
-        "Posted": True,
-        "DeletionMark": False,
-        "СуммаДокумента": "102.97",
-        "ВалютаДокумента_Key": CURRENCY,
-    } | values
-
-
-async def test_exact_projected_read_and_rub_resolution(settings):
-    requests = []
-
-    def endpoint(request):
-        requests.append(request)
-        assert request.method == "GET" and request.url.host == "onec.example.test"
-        assert request.url.path.startswith("/base/odata/standard.odata/")
-        assert request.headers["authorization"].startswith("Basic ")
-        if "Catalog_" in request.url.path:
-            assert request.url.params["$select"] == "Code"
-            return httpx.Response(200, json={"Code": "643"})
-        assert b"%20" in request.url.query and b"+" not in request.url.query
-        assert "2025-12-18T00:00:00" in request.url.params["$filter"]
-        assert "2025-12-19T00:00:00" in request.url.params["$filter"]
-        assert request.url.params["$top"] == str(MAX_DOCUMENTS + 1)
-        assert "Телефон" not in request.url.params["$select"]
-        rows = (
-            [receipt(2, СуммаДокумента="9.01")]
-            if request.url.path.endswith(RECEIPTS[1])
-            else [receipt(), receipt(2, СуммаДокумента="1.03")]
-        )
-        return httpx.Response(200, json={"value": rows})
-
-    result = await read_odata_receipt_probe(
-        settings, DAY, transport=httpx.MockTransport(endpoint)
-    )
-    assert len(requests) == 3
-    assert result.status == "complete" and result.currency == "RUB"
-    assert result.sales.documents == 2 and result.returns.documents == 1
-    assert result.sales.document_amount_sum == Decimal("104")
-    assert result.returns.document_amount_sum == Decimal("9.01")
-    assert "Ref_Key" not in result.model_dump_json()
 
 
 async def test_read_only_request_guard_blocks_before_the_transport(settings):
@@ -125,61 +76,12 @@ async def test_redirect_is_not_followed_even_on_the_same_publication(settings):
             307, headers={"Location": f"{settings.endpoint()}/$batch"}
         )
 
-    result = await read_odata_receipt_probe(
-        settings, DAY, transport=httpx.MockTransport(endpoint)
-    )
-    assert [path.rsplit("/", 1)[-1] for path in paths] == list(RECEIPTS)
-    assert result.status == "unavailable"
-    assert result.sales.http_status == result.returns.http_status == 307
-
-
-@pytest.mark.parametrize(
-    ("response", "status", "reason"),
-    [
-        (
-            {"value": [], "odata.nextLink": "https://other.invalid/private"},
-            "partial",
-            "document_limit",
-        ),
-        ({"value": [receipt(), receipt()]}, "unavailable", "invalid_rows"),
-        (
-            {"value": [receipt(Date="2025-12-19T00:00:00")]},
-            "unavailable",
-            "invalid_rows",
-        ),
-        ({"value": [receipt(Телефон="redacted")]}, "unavailable", "invalid_rows"),
-    ],
-)
-async def test_incomplete_or_unexpected_results_are_not_totals(
-    settings, response, status, reason
-):
-    paths = []
-
-    def endpoint(request):
-        paths.append(request.url.host)
-        return httpx.Response(200, json=response)
-
-    result = await read_odata_receipt_probe(
-        settings, DAY, transport=httpx.MockTransport(endpoint)
-    )
-    assert paths == ["onec.example.test", "onec.example.test"]
-    assert result.sales.status == status and result.sales.issue == reason
-    assert result.sales.documents is None and result.sales.document_amount_sum is None
-
-
-async def test_401_stops_second_read_and_date_is_gated(settings):
-    hits = []
-
-    def endpoint(request):
-        hits.append(request.url)
-        return httpx.Response(401)
-
-    transport = httpx.MockTransport(endpoint)
-    with pytest.raises(ODataIssue, match="day_not_enabled"):
-        await read_odata_receipt_probe(
-            settings, date(2025, 12, 17), transport=transport
+    base = settings.endpoint()
+    async with open_odata_client(
+        settings, base, httpx.MockTransport(endpoint)
+    ) as client:
+        response = await client.get(
+            f"{base}/{RECEIPTS[0]}", params={"$select": ",".join(DATA_FIELDS)}
         )
-    assert not hits
-    result = await read_odata_receipt_probe(settings, DAY, transport=transport)
-    assert result.status == "unavailable" and result.sales.http_status == 401
-    assert len(hits) == 1
+    assert response.status_code == 307
+    assert len(paths) == 1

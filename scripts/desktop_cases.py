@@ -88,8 +88,6 @@ def synthetic():
                     "AGENT_PRODUCTION_PLAN_DB_PATH": str(folder / "plans"),
                     "RASK_MODE": "live",
                     "RASK_API_KEY": "synthetic",
-                    "WB_ENABLED": "false",
-                    "ONEC_ENABLED": "false",
                     "AGENT_PRODUCTION_PLANNING_ENABLED": "true",
                     **{
                         "AGENT_" + key + "_PATH": str(folder / "missing")

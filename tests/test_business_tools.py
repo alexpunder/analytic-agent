@@ -7,9 +7,7 @@ from src.tools.working_owners import working_chat_tools
 
 
 @pytest.mark.anyio
-async def test_working_capabilities_match_published_schemas(monkeypatch):
-    monkeypatch.setenv("WB_ENABLED", "true")
-    monkeypatch.setenv("ONEC_ENABLED", "true")
+async def test_working_capabilities_match_published_schemas():
     runtime = create_runtime()
     tools = working_chat_tools(runtime)
     defs = {item.name: item.function for item in tools.definitions}

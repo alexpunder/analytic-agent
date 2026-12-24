@@ -104,7 +104,8 @@ def _line():
 
 
 async def test_shipments_read_only_and_outside_scope_rows_are_rejected(settings):
-    settings.pilot_week_start = MONDAY
+    settings.report_from = MONDAY
+    settings.report_through = MONDAY + timedelta(days=6)
     rule = ShipmentRule(
         domain="online",
         organization=KEY,
@@ -155,7 +156,8 @@ async def test_shipments_read_only_and_outside_scope_rows_are_rejected(settings)
 
 
 async def test_assemblies_count_only_documents_linked_to_manufacturing(settings):
-    settings.pilot_week_start = MONDAY
+    settings.report_from = MONDAY
+    settings.report_through = MONDAY + timedelta(days=6)
     unit = {"Ref_Key": KEY, "Code": "796", "Description": "шт"}
     product = {
         "Ref_Key": KEY,
@@ -390,7 +392,8 @@ def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
 async def test_hybrid_report_uses_only_configured_sources(
     settings, tmp_path, monkeypatch
 ):
-    settings.pilot_week_start = MONDAY
+    settings.report_from = MONDAY
+    settings.report_through = MONDAY + timedelta(days=6)
     settings.shipments_profile_path = tmp_path / "shipment-profile.json"
     settings.shipments_profile_path.write_text(
         ShipmentProfile(
@@ -813,8 +816,15 @@ async def test_week_comparison_uses_saved_prior_version_and_source_scope(
     monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
     runtime = create_runtime()
     reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
-    prev_settings = settings.model_copy(update={"pilot_week_start": previous_week})
-    current_settings = settings.model_copy(update={"pilot_week_start": MONDAY})
+    prev_settings = settings.model_copy(
+        update={
+            "report_from": previous_week,
+            "report_through": previous_week + timedelta(days=6),
+        }
+    )
+    current_settings = settings.model_copy(
+        update={"report_from": MONDAY, "report_through": MONDAY + timedelta(days=6)}
+    )
     first = (await reports.collect(prev_settings, previous_week)).report
     current = (await reports.collect(current_settings, MONDAY)).report
     assert first.previous is None
@@ -840,7 +850,8 @@ async def test_week_comparison_uses_saved_prior_version_and_source_scope(
 async def test_offline_store_control_detects_offsetting_errors(
     settings, monkeypatch, tmp_path, capsys
 ):
-    settings.pilot_week_start = MONDAY
+    settings.report_from = MONDAY
+    settings.report_through = MONDAY + timedelta(days=6)
 
     async def read(config, day):
         return await read_odata_week_snapshot(
