@@ -198,11 +198,24 @@ async def test_planning_requires_confirmed_unique_products(tmp_path, monkeypatch
         "src.tools.working_plan.review_flags", lambda _: ("Проверить срок",)
     )
     monkeypatch.setattr("src.tools.working_plan.snapshot_ref", lambda _: run)
+    from decimal import Decimal
+
     plan = SimpleNamespace(
         id="plan",
         rows=[
             SimpleNamespace(
-                week=date(2025, 12, 8), key="a", role=role, quantity=3, issues=()
+                week=date(2025, 12, 8),
+                key="a",
+                role=role,
+                quantity=3,
+                issues=(),
+                demand=Decimal("5"),
+                opening=2,
+                receipts=0,
+                shortage=3,
+                requirements=(),
+                timing=None,
+                order_by=None,
             )
             for role in ("manufacture", "purchase")
         ],
@@ -212,6 +225,7 @@ async def test_planning_requires_confirmed_unique_products(tmp_path, monkeypatch
     answer = await tool(items=[item])
     assert len(answer.facts) == 2 and "Проверить срок" in answer.notice
     assert "Выпуск" in answer.facts[0].text and "закупке" in answer.facts[1].text
+    assert "потребность 5 шт." in answer.facts[1].text
     create.assert_awaited_once()
 
 

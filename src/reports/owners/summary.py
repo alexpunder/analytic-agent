@@ -38,7 +38,7 @@ class OwnerReportView(Contract):
     """Ограниченный результат операции; исходные строки и таблицы остаются в SQLite."""
 
     run: ReportRunRef | None = None
-    facts: tuple[ReportFactView, ...] = Field(default=(), max_length=15)
+    facts: tuple[ReportFactView, ...] = Field(default=(), max_length=56)
     notice: Text | None = None
     product_action: ProductAction | None = None
     forecast_ref: ForecastRef | None = None

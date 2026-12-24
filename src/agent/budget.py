@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-LIMIT = 5_000_000
+LIMIT = 8_000_000
 CONTEXT = 1_048_576
 MAX_OUT = 2048
 RESERVE = CONTEXT + 3 * MAX_OUT

@@ -139,10 +139,18 @@ async def stream_reply(
         if last_response
         else None
     )
+    if (
+        report_id is None
+        and (bound := current.get())
+        and not bound.period
+        and not bound.article
+        and not bound.channels
+    ):
+        last_plan = last_plan or bound.plan_id
     plan_followup = bool(
         last_plan
         and re.search(
-            r"сырь|материал|срок|ограничен|сверк|над[её]ж|риск|по плану|провер|почему.*\d{4}-\d{2}-\d{2}",
+            r"сырь|материал|закуп|срок|ограничен|сверк|над[её]ж|риск|по плану|провер|почему.*\d{4}-\d{2}-\d{2}",
             prompt,
             re.I,
         )
@@ -284,7 +292,7 @@ async def stream_reply(
                     message_history=context,
                     timeout=max(settings.timeout_seconds, 3600),
                     model_settings=current_settings,
-                    usage_limits=UsageLimits(request_limit=8, tool_calls_limit=12),
+                    usage_limits=UsageLimits(request_limit=5, tool_calls_limit=8),
                 )
                 new_messages = list(result.new_messages())
                 finish_reason = result.response.finish_reason

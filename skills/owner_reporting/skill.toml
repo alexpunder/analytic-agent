@@ -1,4 +1,4 @@
 name = "owner_reporting"
 description = "Сводка и версии PDF"
-version = "2.0"
+version = "2.1"
 required_tools = ["create_owner_report", "get_owner_report"]

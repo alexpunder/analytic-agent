@@ -86,7 +86,10 @@ def _once(function, stopped):
         params.apply_defaults()
         key = repr(params.arguments)
         if key not in results:
-            results[key] = await function(*args, **kwargs)
+            from src.core.timing import duration
+
+            with duration("tools"):
+                results[key] = await function(*args, **kwargs)
             if getattr(results[key], "clarification_required", False) is True:
                 stopped.append(results[key])
         return results[key]

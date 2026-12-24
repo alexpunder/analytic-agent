@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx2
 import pytest
 
-from src.agent.budget import RESERVE, Budget, BudgetExceeded
+from src.agent.budget import LIMIT, RESERVE, Budget, BudgetExceeded
 
 
 def test_concurrent_restart(tmp_path):
@@ -19,7 +19,7 @@ def test_concurrent_restart(tmp_path):
             return None
 
     with ThreadPoolExecutor(8) as pool:
-        assert sum(bool(x) for x in pool.map(reserve, range(9))) == 4
+        assert sum(bool(x) for x in pool.map(reserve, range(9))) == LIMIT // RESERVE
     with pytest.raises(BudgetExceeded):
         Budget(p, "next").reserve()
 

@@ -56,5 +56,15 @@ def test_scenario_from_chat():
             assert "48,40" in r.content, r.content
             r = await chat.ask("Сценарий для этого товара, цена +20%")
             assert "52,80" in r.content and "4,40" in r.content, r.content
+            saved = await chat.runtime.memory.load_conversation(chat.dialog.id)
+            follow = await Chat(chat.runtime, saved).ask(
+                "Как изменится прибыль, если ничего больше не менять?"
+            )
+            assert "Условный" in follow.content and "маржа" in follow.content
+            assert "не гарантирован" in follow.content and follow.evidence
+            assert follow.owner_report_id == r.owner_report_id
+            overview = await chat.ask("Какие три главных вывода для владельца?")
+            assert "провер" in overview.content.lower()
+            assert "сопоставимых каналов" in overview.content
 
     asyncio.run(run())

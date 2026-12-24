@@ -24,3 +24,25 @@ def test_bounded_skill_context():
         assert "simulate_scenario" not in runtime.tools.names
     finally:
         current.reset(token)
+
+
+def test_published_contracts_and_no_fallback_to_unrelated_tools():
+    from src.skills.routing import scope_tools
+
+    runtime = create_runtime()
+    for prompt, tool, keyword in [
+        ("Покажи выручку WB и Ozon", "measure_performance", "единицами"),
+        ("Каков WAPE прогноза?", "review_forecast", "forecast_ref"),
+        ("Что посоветуешь для WB?", "recommend_next_step", "гипотезами"),
+    ]:
+        intent = understand(prompt)
+        token = current.set(intent)
+        try:
+            tools = working_chat_tools(runtime).agent_tools()
+            chosen = scope_tools(tools, intent)
+            assert [x.name for x in chosen] == [tool]
+            assert keyword in chosen[0].description
+            assert chosen[0].function_schema.json_schema["properties"] == {}
+            assert scope_tools([x for x in tools if x.name != tool], intent) == []
+        finally:
+            current.reset(token)

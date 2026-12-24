@@ -199,7 +199,8 @@ def snapshot_facts(
                 continue
             if dimension not in label.casefold():
                 continue
-            text = f"{title} — {metric_value(point)}"
+            value = metric_value(point) if point.value is not None else "нет данных"
+            text = f"{title} — {value}"
             if label:
                 text = f"{label[:100]} · {text}"
             if report.context.mode == "hybrid" and point.value is not None:
@@ -219,7 +220,7 @@ def snapshot_facts(
                         else "Рабочий источник · "
                     ) + text
             if point.value is None:
-                text += f". {missing_reason(point)}."
+                text += f". {missing_reason(point).rstrip('.')}."
             elif point.definition_id == "physical_stock" and selected.payload.stock_at:
                 text += f" на {selected.payload.stock_at:%d.%m.%Y} 00:00 МСК"
             elif any(
@@ -264,7 +265,9 @@ def snapshot_facts(
                     id=point.id,
                     section=selected.title,
                     text=text,
-                    source_refs=point.source_refs,
+                    # Пробел в покрытии фиксируется в самой версии отчёта.
+                    source_refs=point.source_refs
+                    or ((report.id,) if point.value is None else ()),
                 )
             )
             if len(facts) == 12:

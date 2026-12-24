@@ -1,4 +1,4 @@
 name = "forecast_selection"
 description = "Пригодность прогноза"
-version = "2.1"
+version = "2.2"
 required_tools = ["review_forecast"]

@@ -44,6 +44,12 @@ def tasks(intent):
         return bool(re.search(pattern, s))
 
     jobs = []
+    if (
+        has("главн.*вывод|ключев.*вывод|сделай вывод|что важн|на что обратить внимание")
+        and not intent.article
+        and not set(intent.actions).intersection({"forecast", "scenario", "plan"})
+    ):
+        return ["recommend_next_step"]
     if "scenario" in intent.actions:
         jobs.append("simulate_scenario")
         if "quality" in intent.actions:
@@ -63,7 +69,13 @@ def tasks(intent):
         jobs.append("product_contributions")
     if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
         jobs.append("evaluate_forecast")
-    elif has(
+    elif (
+        "forecast" in intent.actions
+        and not has("сырь|план выпуск|запас|покрыти|аномал|выброс")
+        and has(
+            r"гарант|смещен|откуда|обосн|почему|последн\w* прогноз|(?:перв|втор|трет|четверт|последн|следующ)\w* недел|\d+-(?:ю|ую|й|я|ой) недел|недел\w* №|(?:с |недел\w* )\d+\s*(?:-й )?(?:по|до|[-–—])\s*\d+|по неделям|все недели|весь горизонт"
+        )
+    ) or has(
         "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор|(?:довер|ошиб|точн|над[её]жн|качеств|достоверн).*прогноз|прогноз.*(?:довер|ошиб|точн|над[её]жн|качеств|достоверн)"
     ):
         jobs.append("review_forecast")
@@ -80,17 +92,35 @@ def tasks(intent):
         jobs.append("classify_products")
     if has(r"покрыти\w* (?:запас|спрос|прогноз)|хватит ли|дефицит|остат[ок]+.*прогноз"):
         jobs.append("check_stock")
-    if (
-        not intent.article
-        and "product" not in intent.actions
-        and intent.metrics
-        and (
-            len(intent.metrics) > 1
-            or has(
-                "производительност|в процентных пунктах|по каналам|ряд показател|сопоставь марж"
-            )
+    # У вопроса о числе есть проверяемый адрес. Не поручать модели поиск
+    # нужного показателя по первым строкам произвольного раздела.
+    precise = (
+        not set(intent.actions).intersection(
+            {"forecast", "plan", "refresh", "open", "product"}
         )
-        and "define_metric" not in jobs
+        and ("recommend" not in intent.actions or "compare" in intent.actions)
+        and not getattr(intent, "pdf", False)
+    )
+    compare_revenue = intent.metrics == ("revenue",) and (
+        "compare" in intent.actions
+        or intent.baseline == "year_ago"
+        and not intent.channels
+        or has("почему|вклад|как измен|снижени")
+    )
+    if (
+        precise
+        and intent.metrics
+        and not intent.article
+        and not jobs
+        and not has("по магазинам|какие магазины")
+        and (intent.detail == "channels" or not has("топ|рейтинг"))
+        and (
+            not compare_revenue
+            or (has("по каналам") or len(intent.channels) > 1)
+            and intent.reference is None
+            and not has("вклад|почему|причин|сопоставимость")
+            and not intent.direction
+        )
     ):
         jobs.append("measure_performance")
     if "recommend" in intent.actions:
@@ -99,80 +129,121 @@ def tasks(intent):
 
 
 def measure(report, intent):
-    found = []
-    refs = []
-    for metric in intent.metrics:
-        key = metric
-        for channel in intent.channels or (None,):
-            target = channel in {"ozon", "wb", "yandex"}
-            key = (
-                "rask_" + metric
-                if target
-                and metric
-                in ("margin_percent", "operating_profit", "cost", "gross_margin")
-                else metric
+    """Выдать все запрошенные срезы со ссылкой и причиной каждого пропуска."""
+    from src.chat.requirements import AnswerRequirements
+
+    result = AnswerRequirements.from_intent(report, intent).validate(report)
+    facts = []
+
+    def add(text, refs):
+        facts.append(
+            ReportFactView(
+                id=f"measure-{len(facts)}",
+                text=text,
+                section=TITLES["measure_performance"],
+                source_refs=tuple(dict.fromkeys(refs)) or (report.id,),
             )
-            candidates = []
-            for section in report.sections:
-                for m in section.metric_series():
-                    p = m.current
-                    if p.definition_id != key or channel and p.channel != channel:
-                        continue
-                    if p.dimension and p.dimension.kind in (
-                        "store",
-                        "product",
-                        "client",
-                    ):
-                        continue
-                    if p.id.endswith(("/previous", "/year_ago")):
-                        continue
-                    candidates.append(m)
-            if not candidates:
-                found.append(
-                    f"{CHANNELS.get(channel, 'Все каналы')} · {METRIC_SPECS[key][0]} — нет подтверждённых данных."
-                )
-                continue
+        )
+
+    for slot, m in result.rows:
+        key, channel = slot
+        name = CHANNELS.get(channel, "Компания")
+        label = f"{name} · {METRIC_SPECS[key][0]}"
+        if m is None:
+            reason = (
+                "разные значения в разделах, нужна сверка"
+                if slot in result.conflicts
+                else "нет подтверждённых данных"
+            )
+            add(f"{label} — {reason}.", ())
+            continue
+        p = m.current
+        refs = list(p.source_refs)
+        text = f"{label} — {metric_value(p)}"
+        if p.value is None:
+            text = f"{label} — нет данных. {missing_reason(p).rstrip('.')}"
+        elif intent.baseline != "selected":
+            base = getattr(m, intent.baseline)
+            delta = getattr(m, intent.baseline + "_change")
             if (
-                not channel
-                and "канал" not in intent.prompt.lower()
-                and any(not m.current.channel for m in candidates)
+                base
+                and base.value is not None
+                and base.channel == p.channel
+                and base.definition_id == key
+                and base.unit == p.unit
+                and delta
+                and delta.absolute is not None
             ):
-                candidates = [m for m in candidates if not m.current.channel]
-            labels = set()
-            for m in candidates:
-                p = m.current
-                label = (p.channel, p.dimension and p.dimension.id)
-                if label in labels:
-                    continue
-                labels.add(label)
-                refs.extend(p.source_refs)
-                name = CHANNELS.get(p.channel, "Компания")
-                if p.dimension:
-                    name += " · " + p.dimension.label
-                text = f"{name} · {METRIC_SPECS[key][0]} — {metric_value(p)}"
-                if p.value is None:
-                    text += ". " + missing_reason(p)
-                elif intent.baseline != "selected":
-                    base = getattr(m, intent.baseline)
-                    delta = getattr(m, intent.baseline + "_change")
-                    if (
-                        base
-                        and base.value is not None
-                        and delta
-                        and delta.absolute is not None
-                    ):
-                        refs.extend(base.source_refs)
-                        text += f". За {base.period.start:%d.%m.%Y}–{base.period.end:%d.%m.%Y} — {metric_value(base)}"
-                        if p.unit == "percent":
-                            text += f", изменение {number(p.value - base.value)} п.п."
-                        elif delta.percent is not None:
-                            text += f", изменение {number(delta.percent)} %"
-                        else:
-                            text += ", процент не определён"
-                    elif "compare" in intent.actions:
-                        text += ". Сопоставимой базы нет"
-                found.append(text + ".")
-    return found, tuple(dict.fromkeys(refs))
+                refs.extend(base.source_refs)
+                text += f". За {base.period.start:%d.%m.%Y}–{base.period.end:%d.%m.%Y} — {metric_value(base)}"
+                if p.unit == "percent":
+                    text += f", изменение {number(p.value - base.value)} п.п."
+                elif delta.percent is not None:
+                    text += f", изменение {number(delta.percent)} %"
+                else:
+                    text += ", процент не определён"
+            elif "compare" in intent.actions:
+                text += ". Сопоставимой базы нет"
+        add(text.rstrip(".") + ".", refs)
+    if any(
+        slot == ("revenue", None) and m and m.current.value is None
+        for slot, m in result.rows
+    ):
+        # У компании может отсутствовать общий итог при наличии части каналов.
+        coverage_result = AnswerRequirements(
+            report.id, (("covered_revenue", None),)
+        ).validate(report)
+        partial = coverage_result.rows[0][1]
+        summary = report.sections[0].payload
+        if partial and partial.current.value is not None and summary.total_channels:
+            text = "Выручка только по доступным каналам — " + metric_value(
+                partial.current
+            )
+            text += ". Учтены " + ", ".join(CHANNELS[c] for c in summary.total_channels)
+            if summary.missing_revenue_channels:
+                text += ". Нет сопоставимых сумм по каналам " + ", ".join(
+                    CHANNELS[c] for c in summary.missing_revenue_channels
+                )
+            add(text + ".", partial.current.source_refs)
+    if {"orders_value", "revenue"} <= set(intent.metrics):
+        add(
+            "Заказы — сумма оформленных заказов. Выручка отражает реализации за вычетом возвратов. Заказ и реализация могут приходиться на разные недели. По этим суммам нельзя определить выкуп одной группы заказов.",
+            (report.id,),
+        )
+    if (
+        len(intent.metrics) == 1
+        and len(result.rows) > 1
+        and re.search(
+            "больше|меньше|лидер|рейтинг|сравни|сопостав", intent.prompt, re.I
+        )
+    ):
+        values = [
+            (m.current.value, CHANNELS[c], m.current)
+            for (_, c), m in result.rows
+            if c and m and m.current.value is not None
+        ]
+        if (
+            len(values) == len(result.rows)
+            and len({(p.unit, p.currency) for _, _, p in values}) == 1
+        ):
+            low = "меньше" in intent.prompt.lower()
+            values.sort(key=lambda t: t[0], reverse=not low)
+            names = ", ".join(n for v, n, p in values if v == values[0][0])
+            highest = "Минимум" if low else "Максимум"
+            add(
+                f"{highest} среди выбранных каналов — {names}.",
+                tuple(ref for _, _, p in values for ref in p.source_refs),
+            )
+    if len(facts) > 56:
+        raise PeriodIssue("Уточните не более восьми показателей для всех каналов.")
+    return OwnerReportView(
+        run=snapshot_ref(report),
+        facts=tuple(facts),
+        show_all=True,
+        notice=None
+        if result.status == "complete"
+        else "Часть значений не подтверждена. Пропуски не равны нулю.",
+    )
 
 
 @dataclass
@@ -267,6 +338,9 @@ class Analysis:
             from src.reports.forecast_review import review
 
             lines, refs = await review(self, name == "evaluate_forecast")
+            return evidence(r, name, lines, refs, limit=56).model_copy(
+                update={"forecast_ref": self.forecast}
+            )
         elif name == "decompose_change":
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":
@@ -355,11 +429,16 @@ class Analysis:
                 lines = catalog_gaps(r, catalog, i.channels) + lines
                 refs = (catalog.id, *refs)
         elif name == "define_metric":
-            lines = [
-                f.text for k in i.metrics for f in methodology_facts(r, k).facts[:1]
-            ]
+            lines = []
+            for key in i.metrics:
+                if key == "operating_profit":
+                    lines.append(
+                        "Операционная прибыль маркетплейса — реализация за вычетом себестоимости и учтённых расходов площадки по РАСК. Это не полная прибыль компании. Состав расходов зависит от канала."
+                    )
+                else:
+                    lines.extend(f.text for f in methodology_facts(r, key).facts[:1])
         elif name == "measure_performance":
-            lines, refs = measure(r, i)
+            return measure(r, i)
         elif name == "classify_products":
             await self.load(all_rows=True)
             count = re.search(r"топ[ -]?(\d+)", i.prompt, re.I)
@@ -387,7 +466,7 @@ class Analysis:
         return view
 
 
-def evidence(report, name, lines, refs):
+def evidence(report, name, lines, refs, *, limit=15):
     facts = tuple(
         ReportFactView(
             id=f"{name}-{j}",
@@ -395,14 +474,14 @@ def evidence(report, name, lines, refs):
             text=line[:500],
             source_refs=refs or (report.id,),
         )
-        for j, line in enumerate(lines[:15], 1)
+        for j, line in enumerate(lines[:limit], 1)
     )
     return OwnerReportView(
         run=snapshot_ref(report),
         facts=facts,
         show_all=True,
-        notice="Показаны первые 15 результатов. Уточните разрез."
-        if len(lines) > 15
+        notice=f"Показаны первые {limit} результатов. Уточните разрез."
+        if len(lines) > limit
         else None
         if facts
         else "Нет подтверждённых показателей.",
@@ -457,9 +536,25 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
         analyze.__name__ = name
         analyze.__doc__ = TITLES[name] + ". Параметры зафиксированы в текущем вопросе."
         descriptions = {
-            "review_forecast": "Объяснить метод и ошибку выбранного прогноза продаж. Ретроспектива в штуках и WAPE в процентах относится к сохранённой версии и горизонту. Без подтверждённых окон нельзя обещать точность. Для сверки с наступившим фактом нужен evaluate_forecast.",
+            "review_forecast": "Объяснить метод и ошибку выбранного прогноза продаж, выдать любую неделю или диапазон внутри горизонта 1–26 из вопроса с точной ссылкой forecast_ref. Ретроспектива в штуках и WAPE в процентах относится к сохранённой версии и горизонту. Без подтверждённых окон нельзя обещать точность. Для сверки с наступившим фактом нужен evaluate_forecast.",
             "check_coverage": "Проверить полноту источников сводки и доступной товарной версии. Отличие строк от итога площадки в рублях и штуках ограничивает доли и расчёт выпуска. Отсутствие каталога не означает совпадения.",
         }
+        descriptions["measure_performance"] = (
+            "Показать только запрошенные показатели по всей компании, каналам и периоду из вопроса. Выводи все строки с единицами, источниками и явными пропусками. Расхождение значений требует сверки."
+        )
+        descriptions.update(
+            {
+                "define_metric": "Дать определение и единицы запрошенного показателя. Не подменять отсутствие числа определением.",
+                "recommend_next_step": "Выделить до трёх изменений сопоставимой выручки или обосновать следующий шаг. Причины остаются гипотезами. Заказы и цены не изменяются.",
+                "simulate_scenario": "Рассчитать условный вариант по конкретным изменениям либо прочитать закреплённый вариант этой версии без пересчёта плана. Не обещает прибыль и не меняет цены.",
+                "decompose_change": "Разложить изменение на сопоставимой базе и назвать неразложенный остаток. Это не установление причин.",
+                "classify_products": "Рассчитать концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
+                "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
+                "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений.",
+                "product_contributions": "Найти вклад товаров по двум сохранённым полным каталогам. Новые и отсутствующие позиции учитываются отдельно.",
+                "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
+            }
+        )
         if name in descriptions:
             analyze.__doc__ = (
                 descriptions[name]

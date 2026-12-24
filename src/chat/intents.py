@@ -3,12 +3,13 @@
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from src.tools.calendar import PeriodIssue, ResolvedPeriod, parse_period, resolved
 
 ALIASES = {
     "wb": r"\b(?:wb|вб|wildberries|вайлдберри[зс])\b",
-    "ozon": r"\b(?:ozon|озон)[аеу]?\b",
+    "ozon": r"\b(?:ozon|озон)(?:ом|[аеу])?\b",
     "yandex": r"\b(?:ям|яндекс(?:[ .-]маркет)?|yandex)\b",
     "retail": r"розни[цч]",
     "online": r"интернет[ -]магазин|\bим\b",
@@ -18,14 +19,19 @@ ALIASES = {
 METRICS = {
     "revenue": r"выруч|оборот",
     "margin_percent": r"марж",
-    "gross_margin": r"валов\w* прибыл",
+    "gross_margin": r"валов\w* (?:прибыл|марж)|марж\w* в руб",
     "cost": r"себестоим",
-    "operating_profit": r"операцион\w* прибыл",
+    "operating_profit": r"опер(?:ацион\w*|\.)\s*прибыл|после (?:всех )?расходов площадк",
+    "clients": r"(?:сколько|количество|число) клиент",
+    "average_shipment": r"средн\w* (?:сумм\w* )?отгруз",
+    "recorded_hours": r"табел\w*.*час|час\w*.*(?:табел|производств)|(?:отработан\w*|учтен\w*) час|час\w* учтен",
+    "expense_sales_commission": r"комисси",
+    "expense_logistics": r"логистик",
     "average_check": r"средн\w* чек",
     "sale_checks": r"числ\w+ чек|количеств\w+ чек",
     "hours": r"трудочас|час\w* (?:труда|работы)",
     "productivity": r"производительност",
-    "output_units": r"объем выпуск",
+    "output_units": r"объем выпуск|сколько (?:штук |изделий |единиц )?(?:выпуст|произве)|выпуск в штук",
     "returned_units": r"возврат",
     "orders_value": r"заказ",
     "units": r"штук|продан\w+ шт",
@@ -47,6 +53,13 @@ class Intent:
     catalog_id: str | None = None
     uid: str | None = None
     scenario_id: str | None = None
+    delivery: Literal["auto", "pdf", "text"] = "auto"
+    subject: Literal["report", "product", "plan", "forecast", "scenario"] = "report"
+    detail: Literal["summary", "channels", "stores", "item"] = "summary"
+    relative: bool = False
+    direction: Literal["up", "down"] | None = None
+    plan_id: str | None = None
+    revisit_scenario: bool = False
 
     @property
     def channel(self):
@@ -128,7 +141,21 @@ def understand(prompt, anchor=None):
         if has("сравн|сопостав|против")
         else []
     )
-    period = parse_period(text, anchor=anchor)
+    relative = has(
+        r"(?:эт|данн|выбранн)\w* недел\w* (?:из )?отчет|недел\w* (?:этого |из )?отчета"
+    )
+    if relative and (not anchor or getattr(anchor, "kind", "week") != "week"):
+        raise PeriodIssue("Откройте недельную сводку или укажите даты недели.")
+    # Дата строки сырья может быть в будущем. Она не задаёт период отчёта.
+    calendar_text = text
+    if has(r"сырь|материал|закуп") and not has("отчет|сводк|выручк"):
+        calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
+    from src.tools.calendar import YEAR_REFERENCE
+
+    period = parse_period(calendar_text, anchor=anchor)
+    year_reference = bool(YEAR_REFERENCE.search(s))
+    if year_reference and not period and not anchor:
+        raise PeriodIssue("Уточните основной период для сравнения год к году.")
     reference = None
     if (
         len(pair) == 2
@@ -145,6 +172,18 @@ def understand(prompt, anchor=None):
         if has(v) and (k != "online" or "интернет" in s or re.search(r"\bИМ\b", text))
     )
     metrics = tuple(k for k, v in METRICS.items() if has(v))
+    if "gross_margin" in metrics and not has("маржинальн|процент|%"):
+        metrics = tuple(k for k in metrics if k != "margin_percent")
+    if "recorded_hours" in metrics:
+        metrics = tuple(k for k in metrics if k != "hours")
+    if "orders_value" in metrics and has("реализаци") and has("сумм|руб"):
+        metrics = tuple(dict.fromkeys((*metrics, "revenue")))
+    if "units" in metrics and ("output_units" in metrics or "orders_value" in metrics):
+        metrics = tuple(k for k in metrics if k != "units")
+        if "orders_value" in metrics and not has("руб|сумм"):
+            metrics = tuple(
+                "orders_units" if k == "orders_value" else k for k in metrics
+            )
     article = re.search(
         r"(?:\b(?:артикул\w*|sku)\s*[№:#]?\s*|(?=\b[A-Za-z]+[-_]?\d))([A-Za-zА-Яа-я0-9][\w./-]{0,80})",
         text,
@@ -168,9 +207,9 @@ def understand(prompt, anchor=None):
         ),
         (
             "quality",
-            r"качеств\w+ данных|частичн|пропуск|чего не хватает|каких данных|полнот|покрытие данных|источник\w* данных",
+            r"качеств\w+ данных|частичн|пропуск|чего не хватает|каких данных|полнот|покрытие данных|источник\w* данных|расхождени\w*.*(?:товар|сумм)|(?:товар|сводк).*расхождени",
         ),
-        ("plan", r"сырь|план\w* выпуск|необходим\w* выпуск"),
+        ("plan", r"сырь|материал|закуп|план\w* выпуск|необходим\w* выпуск"),
         ("forecast", r"прогноз|спрогноз"),
         ("compare", r"сравн|сопостав|изменил|против|вклад|динамик|год к году|отклонен"),
         ("product", r"товар|артикул|\bsku\b|ассортимент"),
@@ -188,6 +227,28 @@ def understand(prompt, anchor=None):
         if not has("не обнов"):
             raise PeriodIssue("Открыть готовую версию или собрать новую?")
         actions.remove("refresh")
+    delivery = (
+        "text"
+        if has(
+            r"без (?:pdf|пдф|файл\w*|вложени\w*)|только текст|(?:файл|pdf|пдф|вложение)\s+не (?:нуж\w*|надо|прикладыва\w*)|не прикладыва\w*"
+        )
+        else "pdf"
+        if has(r"pdf|пдф")
+        else "auto"
+    )
+    subject = next(
+        (k for k in ("scenario", "plan", "forecast", "product") if k in actions),
+        "report",
+    )
+    detail = (
+        "stores"
+        if has(r"магазин|точк") and not has("интернет")
+        else "channels"
+        if has("канал") or len(channels) > 1
+        else "item"
+        if article
+        else "summary"
+    )
     return Intent(
         text,
         period,
@@ -198,10 +259,19 @@ def understand(prompt, anchor=None):
         "selected"
         if reference
         else "year_ago"
-        if has("год к году|год назад|прошл\\w* год|г/г")
+        if year_reference or has("год к году|год назад|прошл\\w* год|г/г")
         else "previous",
-        has(r"pdf|пдф"),
+        delivery == "pdf",
         reference,
+        delivery=delivery,
+        subject=subject,
+        detail=detail,
+        relative=relative,
+        direction="down"
+        if has("снижен|упал|паден|снизил")
+        else "up"
+        if has("рост|вырос|увеличил")
+        else None,
     )
 
 

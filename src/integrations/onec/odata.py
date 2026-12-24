@@ -342,6 +342,8 @@ def open_odata_client(
         timesheet=timesheet,
         products=products,
     )
+    from src.core.timing import begin, received
+
     return httpx.AsyncClient(
         auth=httpx.BasicAuth(username, password),
         follow_redirects=False,
@@ -349,7 +351,7 @@ def open_odata_client(
         verify=ssl.create_default_context(),
         timeout=12,
         transport=transport,
-        event_hooks={"request": [guard]},
+        event_hooks={"request": [guard, begin], "response": [received("onec_http")]},
     )
 
 

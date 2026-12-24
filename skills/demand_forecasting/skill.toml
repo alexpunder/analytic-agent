@@ -1,4 +1,4 @@
 name = "demand_forecasting"
 description = "Прогноз продаж нетто"
-version = "2.1"
+version = "2.2"
 required_tools = ["analyze_products"]

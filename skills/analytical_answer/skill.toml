@@ -1,4 +1,4 @@
 name = "analytical_answer"
 description = "Проверяемый ответ"
-version = "2.0"
+version = "2.1"
 required_tools = ["get_owner_report"]

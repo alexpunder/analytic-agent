@@ -12,6 +12,10 @@ def valid(r):
     n = r["case"]
     calls = r["calls"]
     expected = CASES[n - 1][1].split()
+    if n in (6, 27):
+        expected.append("measure_performance")
+    if n == 20:
+        expected.append("review_forecast")
     if n not in (22, 23, 26) and not any(name in expected for name, args in calls):
         return False
     text = r["text"].replace("\xa0", " ")

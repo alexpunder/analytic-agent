@@ -17,9 +17,36 @@ from src.tools.analysis import TITLES, tasks
 async def investigate(runtime, history, status):
     intent = current.get()
     jobs = tasks(intent)
+    funcs = {d.name: d.function for d in runtime.tools.definitions}
+    if (
+        not jobs
+        and intent
+        and "plan" in intent.actions
+        and "forecast" in intent.actions
+        and not intent.period
+        and "plan_products" in funcs
+        and not intent.article
+        and not intent.plan_id
+    ):
+        from src.reports.owners.focus import forecast_focus, report_focus
+
+        focus = report_focus(history)
+        if focus and forecast_focus(history, focus[0]):
+            jobs = ["plan_products"]
+    if (
+        not jobs
+        and intent
+        and intent.uid
+        and intent.metrics
+        and intent.subject == "product"
+        and not intent.pdf
+        and not set(intent.actions).intersection({"compare", "recommend"})
+        and "analyze_products" in funcs
+        and "динамик" not in intent.prompt.lower()
+    ):
+        jobs = ["analyze_products"]
     if not jobs:
         return None
-    funcs = {d.name: d.function for d in runtime.tools.definitions}
     messages = [ModelRequest(parts=[UserPromptPart(intent.prompt)])]
     result = []
     ident = None
@@ -30,9 +57,20 @@ async def investigate(runtime, history, status):
     if len(jobs) > 11:
         raise PeriodIssue("Разделите задачу на два запроса.")
     for step, name in enumerate(jobs, 1):
-        progress.get()(f"Шаг {step} из {len(jobs)} · {TITLES[name]}")
-        call = ToolCallPart(name, {})
-        view = await funcs[name]()
+        title = TITLES.get(
+            name, "Карточка товара" if name == "analyze_products" else "Выпуск и сырьё"
+        )
+        progress.get()(f"Шаг {step} из {len(jobs)} · {title}")
+        args = (
+            {"action": "read", "channel": intent.channel, "query": intent.article}
+            if name == "analyze_products"
+            else {}
+        )
+        call = ToolCallPart(name, args)
+        from src.core.timing import duration
+
+        with duration("tools"):
+            view = await funcs[name](**args)
         if view.run:
             if ident and ident != view.run.id:
                 raise ValueError("Разные версии исследования")
@@ -63,7 +101,11 @@ async def investigate(runtime, history, status):
     messages.append(
         ModelResponse(
             parts=[TextPart(text)],
-            metadata={"owner_report_id": ident, "owner_grounding_policy": POLICY},
+            metadata={
+                "owner_report_id": ident,
+                "owner_grounding_policy": POLICY,
+                "production_plan_id": view.plan_id,
+            },
         )
     )
     history.extend(messages)
