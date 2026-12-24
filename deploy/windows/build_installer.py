@@ -2,11 +2,12 @@
 
 import argparse
 import hashlib
-import os
 import sys
 import tomllib
+from contextlib import chdir
 from pathlib import Path
 from shutil import copyfileobj
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -62,7 +63,6 @@ def main() -> None:
     if args.prepare_renderer:
         if sys.prefix == sys.base_prefix:
             parser.error("Нужно виртуальное окружение проекта")
-        from tempfile import TemporaryDirectory
 
         with TemporaryDirectory() as tmp:
             for source, target in include_renderer(Path(tmp), args.weasyprint_archive):
@@ -72,9 +72,15 @@ def main() -> None:
                     copyfileobj(original, file)
         return
     output = args.output.resolve()
-    work = ROOT / "data" / "windows-installer-build"
-    work.mkdir(parents=True, exist_ok=True)
-    renderer = include_renderer(work, args.weasyprint_archive)
+    output.mkdir(parents=True, exist_ok=True)
+    archive = args.weasyprint_archive.resolve() if args.weasyprint_archive else None
+    with TemporaryDirectory(prefix="svodka-build-") as tmp, chdir(tmp):
+        build(Path(tmp), output, archive)
+
+
+def build(work: Path, output: Path, archive: Path | None) -> None:
+    """Сборка в пустой временной папке, включая служебные файлы cx_Freeze."""
+    renderer = include_renderer(work, archive)
     sys.path.insert(0, str(ROOT))
     assets = (
         "skills",
@@ -96,7 +102,6 @@ def main() -> None:
     license_file = next(
         pg.locate_file(f) for f in pg.files if str(f).endswith("licenses/LICENSE.txt")
     )
-    os.chdir(work)
     setup(
         name="Svodka",
         version=VERSION,

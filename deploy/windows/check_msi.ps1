@@ -2,45 +2,60 @@
 param([Parameter(Mandatory)][string]$Msi)
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
-$folder = Join-Path (Resolve-Path "$PSScriptRoot/../../data").Path ("verify-" + [guid]::NewGuid().ToString("N"))
-$null = New-Item -ItemType Directory -Force -Path $folder
-$installer = New-Object -ComObject WindowsInstaller.Installer
-$db = $installer.OpenDatabase($package, 0)
-$view = $db.OpenView("SELECT Directory_, Target FROM Shortcut")
-$view.Execute()
-$targets = @{}
-while ($null -ne ($row = $view.Fetch())) { $targets[$row.StringData(1)] = $row.StringData(2) }
-foreach ($name in @("DesktopFolder", "ProgramMenuFolder")) {
-    if ($targets[$name] -ne "[TARGETDIR]Svodka.exe") { throw "Shortcut $name" }
+$parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
+$name = "svodka-verify-" + [guid]::NewGuid().ToString("N")
+$folder = Join-Path $parent $name
+$local = $env:LOCALAPPDATA
+$banner = $env:PYDANTIC_AI_NO_BANNER
+$null = New-Item -ItemType Directory -Path $folder
+try {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $db = $installer.OpenDatabase($package, 0)
+    $view = $db.OpenView("SELECT Directory_, Target FROM Shortcut")
+    $view.Execute()
+    $targets = @{}
+    while ($null -ne ($row = $view.Fetch())) { $targets[$row.StringData(1)] = $row.StringData(2) }
+    foreach ($name in @("DesktopFolder", "ProgramMenuFolder")) {
+        if ($targets[$name] -ne "[TARGETDIR]Svodka.exe") { throw "Shortcut $name" }
+    }
+    $view = $db.OpenView("SELECT UpgradeCode FROM Upgrade")
+    $view.Execute()
+    if ($view.Fetch().StringData(1) -ne "{45E3ED27-4F69-4F77-8165-C1EC87CC5229}") { throw "UpgradeCode" }
+    $process = Start-Process msiexec.exe -ArgumentList "/a ""$package"" /qn TARGETDIR=""$folder"" /norestart" -WindowStyle Hidden -PassThru -Wait
+    if ($process.ExitCode) { throw "msiexec $($process.ExitCode)" }
+    $files = Get-ChildItem -LiteralPath $folder -Recurse -File
+    foreach ($file in $files) {
+        if ($file.Name -match '^\.env$|\.(dpapi|sqlite3?|db|log|xls[xm]|pdf|rdp)$' -or
+            $file.FullName -match '\\lib\\(streamlit|plotly|fastapi|uvicorn|fastmcp|mcp|src\\(ui|mcp|integrations\\wildberries))\\') { throw "Unexpected file $($file.Name)" }
+    }
+    foreach ($component in @("Svodka.exe", "Svodka-cli.exe", "lib\PySide6\plugins\platforms\qwindows.dll", "renderer\weasyprint.exe", "licenses\lgpl-3.0.txt", "lib\skills\owner_reporting")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $folder $component))) { throw "Missing $component" }
+    }
+    $env:LOCALAPPDATA = Join-Path $folder "isolated"
+    $legacy = Join-Path $env:LOCALAPPDATA "Svodka"
+    $null = New-Item -ItemType Directory -Path "$legacy/inputs" -Force
+    Set-Content -LiteralPath "$legacy/inputs/sentinel.txt" -Value "legacy" -Encoding ASCII
+    $env:PYDANTIC_AI_NO_BANNER = "1"
+    & "$folder\Svodka-cli.exe" self-test
+    if ($LASTEXITCODE) { throw "Self-test failed" }
+    if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "legacy") { throw "Profile migration" }
+    Set-Content -LiteralPath "$folder/inputs/sentinel.txt" -Value "local" -Encoding ASCII
+    & "$folder/Svodka-cli.exe" schedule --working --execute --use-profile
+    if ($LASTEXITCODE -or (Test-Path -LiteralPath "$folder/data/last-release.txt")) { throw "Schedule must be disabled" }
+    if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "local") { throw "Existing profile changed" }
+    [pscustomobject]@{
+        bytes = ($files | Measure-Object Length -Sum).Sum
+        package = (Get-Item -LiteralPath $package).Length
+        sha256 = (Get-FileHash -LiteralPath $package).Hash
+    } | ConvertTo-Json
+} finally {
+    $env:LOCALAPPDATA = $local
+    $env:PYDANTIC_AI_NO_BANNER = $banner
+    $target = Get-Item -LiteralPath $folder
+    if ($target.FullName -ne (Join-Path $parent $name) -or
+        ($target.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -LiteralPath $folder -Recurse -Force -Attributes ReparsePoint)) {
+        throw "Unexpected temporary directory"
+    }
+    Remove-Item -LiteralPath $target.FullName -Force -Recurse
 }
-$view = $db.OpenView("SELECT UpgradeCode FROM Upgrade")
-$view.Execute()
-if ($view.Fetch().StringData(1) -ne "{45E3ED27-4F69-4F77-8165-C1EC87CC5229}") { throw "UpgradeCode" }
-$process = Start-Process msiexec.exe -ArgumentList "/a ""$package"" /qn TARGETDIR=""$folder"" /norestart" -WindowStyle Hidden -PassThru -Wait
-if ($process.ExitCode) { throw "msiexec $($process.ExitCode)" }
-$files = Get-ChildItem -LiteralPath $folder -Recurse -File
-foreach ($file in $files) {
-    if ($file.Name -match '^\.env$|\.(dpapi|sqlite3?|db|log|xls[xm]|pdf|rdp)$' -or
-        $file.FullName -match '\\lib\\(streamlit|plotly|fastapi|src\\ui)\\') { throw "Unexpected file $($file.Name)" }
-}
-foreach ($component in @("Svodka.exe", "Svodka-cli.exe", "lib\PySide6\plugins\platforms\qwindows.dll", "renderer\weasyprint.exe", "licenses\lgpl-3.0.txt", "lib\skills\owner_reporting")) {
-    if (-not (Test-Path -LiteralPath (Join-Path $folder $component))) { throw "Missing $component" }
-}
-$env:LOCALAPPDATA = Join-Path $folder "isolated"
-$legacy = Join-Path $env:LOCALAPPDATA "Svodka"
-$null = New-Item -ItemType Directory -Path "$legacy/inputs" -Force
-Set-Content -LiteralPath "$legacy/inputs/sentinel.txt" -Value "legacy" -Encoding ASCII
-$env:PYDANTIC_AI_NO_BANNER = "1"
-& "$folder\Svodka-cli.exe" self-test
-if ($LASTEXITCODE) { throw "Self-test failed" }
-if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "legacy") { throw "Profile migration" }
-Set-Content -LiteralPath "$folder/inputs/sentinel.txt" -Value "local" -Encoding ASCII
-& "$folder/Svodka-cli.exe" schedule --working --execute --use-profile
-if ($LASTEXITCODE -or (Test-Path -LiteralPath "$folder/data/last-release.txt")) { throw "Schedule must be disabled" }
-if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "local") { throw "Existing profile changed" }
-[pscustomobject]@{
-    extraction = $folder
-    bytes = ($files | Measure-Object Length -Sum).Sum
-    package = (Get-Item -LiteralPath $package).Length
-    sha256 = (Get-FileHash -LiteralPath $package).Hash
-} | ConvertTo-Json
