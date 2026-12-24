@@ -11,7 +11,7 @@ from src.reports.owners.hybrid import hybrid_archive, working_report_service
 from src.reports.owners.periods import Kind, Relative, report_request
 from src.reports.owners.store import OwnerReportBusy
 from src.reports.owners.summary import OwnerReportView, report_view
-from src.tools.owners import OWNER_TOOLS
+from src.skills.catalog import SkillContent, SkillInfo
 from src.tools.registry import ToolRegistry
 
 
@@ -21,7 +21,7 @@ def working_chat_tools(
     """Подключить рабочие снимки, оставив произвольные записи памяти локальными."""
     registry = ToolRegistry()
     for tool in runtime.tools.definitions:
-        if tool.name in OWNER_TOOLS | {"search_memory", "get_capabilities"}:
+        if not tool.name.startswith(("get_production_plan", "get_demand_forecast")):
             continue
         registry.register(
             tool.function,
@@ -31,11 +31,30 @@ def working_chat_tools(
             open_world=tool.open_world,
         )
 
+    def list_skills() -> list[SkillInfo]:
+        """Показать применимые в этом диалоге навыки без запуска источников."""
+        return [
+            s
+            for s in runtime.skills.list()
+            if set(s.required_tools) <= set(registry.names)
+        ]
+
+    def read_skill(name: str) -> SkillContent:
+        """Прочитать порядок действий по имени из list_skills без выдачи новых прав."""
+        content = runtime.skills.read(name)
+        content.unavailable_tools = [
+            t for t in content.info.required_tools if t not in registry.names
+        ]
+        return content
+
+    registry.register(list_skills)
+    registry.register(read_skill)
+
     def get_capabilities() -> dict[str, list[str]]:
         """Показать инструменты и навыки текущего диалога."""
         return {
             "tools": registry.names,
-            "skills": [item.name for item in runtime.skills.list()],
+            "skills": [item.name for item in list_skills()],
         }
 
     registry.register(get_capabilities)
