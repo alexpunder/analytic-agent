@@ -111,6 +111,12 @@ async def stream_reply(
                 runtime, focus, forecast_focus(history, focus[0]) if focus else None
             ),
         )
+    if report_id is None:
+        from src.chat.investigation import investigate
+
+        if response := await investigate(runtime, history, status):
+            yield response
+            return
     forecast_available = FORECAST_TOOL in runtime.tools.names
     plan_available = PRODUCTION_PLAN_TOOL in runtime.tools.names
     last_response = next(

@@ -398,6 +398,11 @@ def register_working_owner_tools(
         resolve=create_owner_report,
     )
 
+    from src.tools.analysis import register_analysis
+
+    register_analysis(
+        registry, app, archive, focus, active_forecast, create_owner_report
+    )
     if app.production_planning_enabled:
         from src.tools.working_plan import register_working_plan
 

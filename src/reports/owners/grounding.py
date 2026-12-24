@@ -28,13 +28,16 @@ def is_owner_request(prompt: str) -> bool:
 
 def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
     """Вернуть фактические ответы инструментов отчёта из сообщений."""
+    from src.tools.analysis import TITLES
+
     return [
         part
         for message in messages
         for part in message.parts
         if isinstance(part, ToolReturnPart)
         and (
-            part.tool_name in OWNER_TOOLS
+            part.tool_name in TITLES
+            or part.tool_name in OWNER_TOOLS
             or part.tool_name
             in {DISCUSSION_TOOL, "analyze_products", "compare_revenue", "plan_products"}
         )

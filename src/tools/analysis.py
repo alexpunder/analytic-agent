@@ -1,0 +1,349 @@
+"""Предметные операции с фиксированным поручением и проверяемыми ссылками."""
+
+import re
+from dataclasses import dataclass
+
+from src.analytics.business import concentration, inventory
+from src.chat.events import progress
+from src.chat.intents import current
+from src.chat.selection import remember
+from src.reports.assortment import latest
+from src.reports.owners.constants import METRIC_SPECS
+from src.reports.owners.coverage import coverage
+from src.reports.owners.discussion import methodology_facts, snapshot_ref
+from src.reports.owners.labels import metric_value
+from src.reports.owners.presentation import CHANNELS, missing_reason
+from src.reports.owners.summary import OwnerReportView, ReportFactView
+from src.reports.product_pdf import number
+from src.tools import products
+from src.tools.calendar import PeriodIssue
+
+TITLES = {
+    "check_coverage": "Полнота и источники",
+    "define_metric": "Методика расчёта",
+    "measure_performance": "Показатели и сравнение",
+    "classify_products": "Структура продаж",
+    "metric_series": "Динамика показателя",
+    "check_stock": "Запасы и прогноз",
+}
+
+
+def tasks(intent):
+    if not intent:
+        return []
+    s = intent.prompt.lower().replace("ё", "е")
+
+    def has(pattern):
+        return bool(re.search(pattern, s))
+
+    jobs = []
+    if (
+        has("по дням|по месяцам|временной ряд|дневн.*выруч")
+        and not intent.article
+        and "product" not in intent.actions
+    ):
+        jobs.append("metric_series")
+    if "quality" in intent.actions:
+        jobs.append("check_coverage")
+    if (
+        has(
+            r"как (?:счит|рассчит|рассчитыв)|формул|определение|что такое|что значит|методик"
+        )
+        and intent.metrics
+    ):
+        jobs.append("define_metric")
+    if has(r"\b(?:abc|авс|абс|xyz|hhi)\b|концентраци|дол[яию] топ"):
+        jobs.append("classify_products")
+    if has(r"покрыти\w* (?:запас|спрос|прогноз)|хватит ли|дефицит|остат[ок]+.*прогноз"):
+        jobs.append("check_stock")
+    if (
+        not intent.article
+        and "product" not in intent.actions
+        and intent.metrics
+        and (
+            len(intent.metrics) > 1
+            or has(
+                "производительност|в процентных пунктах|по каналам|ряд показател|сопоставь марж"
+            )
+        )
+        and "define_metric" not in jobs
+    ):
+        jobs.append("measure_performance")
+    return jobs
+
+
+def measure(report, intent):
+    found = []
+    refs = []
+    for metric in intent.metrics:
+        key = metric
+        for channel in intent.channels or (None,):
+            target = channel in {"ozon", "wb", "yandex"}
+            key = (
+                "rask_" + metric
+                if target
+                and metric
+                in ("margin_percent", "operating_profit", "cost", "gross_margin")
+                else metric
+            )
+            candidates = []
+            for section in report.sections:
+                for m in section.metric_series():
+                    p = m.current
+                    if p.definition_id != key or channel and p.channel != channel:
+                        continue
+                    if p.dimension and p.dimension.kind in (
+                        "store",
+                        "product",
+                        "client",
+                    ):
+                        continue
+                    if p.id.endswith(("/previous", "/year_ago")):
+                        continue
+                    candidates.append(m)
+            if not candidates:
+                found.append(
+                    f"{CHANNELS.get(channel, 'Все каналы')} · {METRIC_SPECS[key][0]} — нет подтверждённых данных."
+                )
+                continue
+            if (
+                not channel
+                and "канал" not in intent.prompt.lower()
+                and any(not m.current.channel for m in candidates)
+            ):
+                candidates = [m for m in candidates if not m.current.channel]
+            labels = set()
+            for m in candidates:
+                p = m.current
+                label = (p.channel, p.dimension and p.dimension.id)
+                if label in labels:
+                    continue
+                labels.add(label)
+                refs.extend(p.source_refs)
+                name = CHANNELS.get(p.channel, "Компания")
+                if p.dimension:
+                    name += " · " + p.dimension.label
+                text = f"{name} · {METRIC_SPECS[key][0]} — {metric_value(p)}"
+                if p.value is None:
+                    text += ". " + missing_reason(p)
+                elif intent.baseline != "selected":
+                    base = getattr(m, intent.baseline)
+                    delta = getattr(m, intent.baseline + "_change")
+                    if (
+                        base
+                        and base.value is not None
+                        and delta
+                        and delta.absolute is not None
+                    ):
+                        refs.extend(base.source_refs)
+                        text += f". За {base.period.start:%d.%m.%Y}–{base.period.end:%d.%m.%Y} — {metric_value(base)}"
+                        if p.unit == "percent":
+                            text += f", изменение {number(p.value - base.value)} п.п."
+                        elif delta.percent is not None:
+                            text += f", изменение {number(delta.percent)} %"
+                        else:
+                            text += ", процент не определён"
+                    elif "compare" in intent.actions:
+                        text += ". Сопоставимой базы нет"
+                found.append(text + ".")
+    return found, tuple(dict.fromkeys(refs))
+
+
+@dataclass
+class Analysis:
+    app: object
+    store: object
+    report: object
+    intent: object
+    forecast: object
+    previous: str | None
+    catalog: object = None
+    projection: object = None
+    rows: tuple = ()
+    refs: tuple = ()
+
+    async def load(self, *, all_rows=False, forecast=False):
+        i = self.intent
+        if forecast and self.forecast:
+            self.projection = await products.archived_projection(
+                self.store, self.report.id, self.forecast
+            )
+        version = i.catalog_id or (
+            self.projection.catalog_id if self.projection else None
+        )
+        cat = await latest(self.store, self.report.id, version=version)
+        if not cat and not version and "open" not in i.actions:
+            cat = await products.collect_catalog(
+                self.store, self.report.id, progress=progress.get()
+            )
+        if not cat or cat.report_id != self.report.id:
+            raise PeriodIssue("Каталог этой версии недоступен.")
+        self.catalog = cat
+        rows = [r for r in cat.rows if not i.channels or r.channel in i.channels]
+        if not all_rows:
+            rows = [
+                r
+                for r in rows
+                if (i.uid and i.uid == r.uid)
+                or (
+                    not i.uid
+                    and i.article
+                    and i.article.casefold()
+                    in {r.article.casefold(), r.label.casefold()}
+                )
+            ]
+            if len(rows) != 1:
+                raise PeriodIssue(
+                    "Уточните один точный артикул и канал или номер позиции из рейтинга."
+                )
+        if (
+            not rows
+            or any(c in cat.incomplete for c in (i.channels or cat.incomplete))
+            or any(r.coverage for r in rows)
+        ):
+            raise PeriodIssue(
+                "Нужен проверенный ассортимент выбранного канала. Сверка неполная или позиций нет."
+            )
+        self.rows = tuple(rows)
+        self.refs = (cat.id,)
+        if self.projection:
+            from src.reports.product_forecast import selection
+
+            f = self.projection
+            if cat.id != f.catalog_id or not any(
+                r.channel == f.channel and selection(r, f.level, f.horizon) == f.key
+                for r in rows
+            ):
+                self.projection = None
+            else:
+                self.refs += (f.id,)
+
+    async def execute(self, name):
+        i = self.intent
+        r = self.report
+        refs = ()
+        if name == "metric_series":
+            if i.metrics and i.metrics != ("revenue",):
+                raise PeriodIssue(
+                    "В снимке доступен ряд выручки. Уточните товар для динамики продаж."
+                )
+            lines = []
+            for c, values in r.revenue_trend.items():
+                if i.channels and c not in i.channels:
+                    continue
+                points = [f"{d:%d.%m} — {number(v)}" for d, v in sorted(values.items())]
+                lines.extend(
+                    f"{CHANNELS[c]} · выручка, ₽. " + ", ".join(points[j : j + 10])
+                    for j in range(0, len(points), 10)
+                )
+            if lines:
+                lines.insert(
+                    0,
+                    "Только подтверждённые даты. Отсутствие точки не означает нулевые продажи.",
+                )
+        elif name == "check_coverage":
+            lines = coverage(r)
+            refs = tuple(s.id for s in r.sources)
+        elif name == "define_metric":
+            lines = [
+                f.text for k in i.metrics for f in methodology_facts(r, k).facts[:1]
+            ]
+        elif name == "measure_performance":
+            lines, refs = measure(r, i)
+        elif name == "classify_products":
+            await self.load(all_rows=True)
+            count = re.search(r"топ[ -]?(\d+)", i.prompt, re.I)
+            top, lines = concentration(
+                self.rows, min(10, max(1, int(count[1]))) if count else 5
+            )
+            remember(self.catalog, top)
+        elif name == "check_stock":
+            await self.load(forecast=True)
+            row = self.rows[0]
+            remember(self.catalog, [row])
+            lines = inventory(
+                row,
+                self.projection
+                if self.projection and self.projection.level == "product"
+                else None,
+            )
+        else:
+            raise PeriodIssue("Уточните задачу.")
+        return evidence(r, name, lines, refs or self.refs)
+
+
+def evidence(report, name, lines, refs):
+    facts = tuple(
+        ReportFactView(
+            id=f"{name}-{j}",
+            section=TITLES[name],
+            text=line[:500],
+            source_refs=refs or (report.id,),
+        )
+        for j, line in enumerate(lines[:15], 1)
+    )
+    return OwnerReportView(
+        run=snapshot_ref(report),
+        facts=facts,
+        show_all=True,
+        notice="Показаны первые 15 результатов. Уточните разрез."
+        if len(lines) > 15
+        else None
+        if facts
+        else "Нет подтверждённых показателей.",
+    )
+
+
+def register_analysis(registry, app, store, focus, forecast, resolve):
+    intent = current.get()
+    cached = None
+
+    def tool(name):
+        async def analyze() -> OwnerReportView:
+            nonlocal cached
+            progress.get()(TITLES[name] + "…")
+            if not cached:
+                ident = focus[0] if focus else None
+                if intent.period:
+                    p = intent.period
+                    view = await resolve(
+                        calendar_kind=p.kind,
+                        week_start=p.start if p.kind == "week" else None,
+                        month_start=p.start if p.kind != "week" else None,
+                        refresh="refresh" in intent.actions,
+                    )
+                    if not view.run or not p.matches(view.run.period):
+                        return view
+                    ident = view.run.id
+                if not ident or not (report := await store.get(ident)):
+                    return OwnerReportView(
+                        notice="Для анализа укажите период или откройте сводку.",
+                        clarification_required=True,
+                    )
+                cached = report
+            try:
+                analysis = Analysis(
+                    app,
+                    store,
+                    cached,
+                    intent,
+                    forecast,
+                    focus[1] if len(focus) > 1 else None,
+                )
+                return await analysis.execute(name)
+            except ValueError as exc:
+                return OwnerReportView(
+                    notice=str(exc)
+                    if isinstance(exc, PeriodIssue)
+                    else "Недостаточно проверенных данных для расчёта.",
+                    clarification_required=True,
+                )
+
+        analyze.__name__ = name
+        analyze.__doc__ = TITLES[name] + ". Параметры зафиксированы в текущем вопросе."
+        return analyze
+
+    for name in tasks(intent):
+        registry.register(
+            tool(name), sequential=True, creates_local_snapshot=True, open_world=True
+        )
