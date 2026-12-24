@@ -149,7 +149,7 @@ def synthetic():
                 )
             return result
 
-        async def catalog(store, ident):
+        async def catalog(store, ident, *, progress=None):
             report = await store.get(ident)
             start = report.context.periods.current.start
             rows = tuple(

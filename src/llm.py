@@ -351,6 +351,10 @@ async def stream_reply(
                 if settings.uses_yandex:
 
                     def current_settings(ctx):
+                        from src.chat.events import progress
+
+                        if owner_parts(ctx.messages[len(context) :]):
+                            progress.get()("Готовлю ответ по результатам проверки…")
                         options = request_settings(ctx)
                         if (
                             owner_scope

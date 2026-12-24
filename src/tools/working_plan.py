@@ -41,6 +41,9 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
         Returns:
             Выпуск и потребность по неделям, единицы, риски или причина отказа.
         """
+        from src.chat.events import progress
+
+        progress.get()("Проверяю прогноз и сопоставления с 1С…")
         ident = report_id or active_report
         if not ident or not (report := await store.get(ident)):
             return OwnerReportView(
@@ -101,6 +104,7 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
                     )
                 if not await link_for(store, report, row):
                     return await match_required(store, ident, row)
+            progress.get()("Рассчитываю выпуск и потребность в сырье…")
             saved = await create_product_plan(
                 app, store, report, catalog, selected, horizon or 4, pinned=pinned
             )

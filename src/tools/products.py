@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from src.analytics.sales_projection import Level
+from src.chat.events import progress
 from src.integrations.marketplaces.rask_data import RaskError
 from src.reports.assortment import collect_catalog, historical_article, latest
 from src.reports.owners.base import ID, Date
@@ -128,6 +129,7 @@ async def product_facts(
     report = await store.get(report_id)
     if not run or not report:
         return OwnerReportView(notice="Сводка недоступна.")
+    progress.get()("Проверяю товарные данные…")
     if action == "history":
         if channel not in {"wb", "ozon", "yandex"} or not query or not query.strip():
             return OwnerReportView(
@@ -139,7 +141,8 @@ async def product_facts(
     if action == "collect" or (
         not catalog and action in {"read", "predict", "pdf", "match", "trend", "rank"}
     ):
-        catalog = await collect_catalog(store, report.id)
+        progress.get()("Собираю товарный каталог…")
+        catalog = await collect_catalog(store, report.id, progress=progress.get())
     if (
         query
         and channel in {"wb", "ozon", "yandex"}
@@ -198,10 +201,12 @@ async def product_facts(
                 notice="Уточните один канал и точный артикул или группу для прогноза.",
             )
         row = rows[0]
+        progress.get()("Ищу готовый прогноз…")
         projection = await get_projection(store, catalog, row, level, horizon)
         if not projection and action == "predict":
+            progress.get()("Загружаю историю продаж и рассчитываю прогноз…")
             projection = await create_projection(
-                store, report, catalog, row, level, horizon
+                store, report, catalog, row, level, horizon, progress=progress.get()
             )
         if not projection:
             return OwnerReportView(

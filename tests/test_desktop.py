@@ -121,12 +121,22 @@ def test_stop_and_close(qt, tmp_path, monkeypatch):
         if win.partial.text():
             break
     assert win.partial.text() == "Начало" and not win.send.isVisible()
+    assert win.activity.isVisible() and win.activity.timer.isActive()
+    assert "Анализирую запрос" in win.activity.stage.text()
+    win.activity.toggle.click()
+    assert win.activity.history.isVisible()
+    win.activity.started -= 65
+    win.activity.tick()
+    assert win.activity.elapsed.text().startswith("01:")
+    win.cancel()
+    assert "Останавливаю" in win.activity.stage.text()
     win.close()
     for _ in range(100):
         QTest.qWait(20)
         if not win.task:
             break
     assert not win.task and not win.isVisible()
+    assert not win.activity.timer.isActive()
     assert "отменено" in win.dialog.messages[-1]["content"]
 
 

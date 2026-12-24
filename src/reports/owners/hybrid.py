@@ -492,6 +492,7 @@ class HybridWeekService:
         """Сначала проверить архив. По явному обновлению перечитать кабинеты и источники."""
         self.progress("Ищем отчёт за выбранный период")
         if not refresh and (found := await self.find(request)):
+            self.progress("Открываем сохранённую версию…")
             return found
         return await self._collect(request, refresh=refresh)
 

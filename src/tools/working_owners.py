@@ -4,6 +4,7 @@ import sqlite3
 from typing import Literal
 
 from src.agent.runtime import AgentRuntime
+from src.chat.events import progress
 from src.integrations.marketplaces.rask_data import RaskError
 from src.reports.owners.base import ID, Date
 from src.reports.owners.comparison import (
@@ -216,6 +217,7 @@ def register_working_owner_tools(
                     notice="В локальном архиве ещё нет готового рабочего отчёта."
                 )
             report_id = latest[0].id
+        progress.get()("Читаю показатели сохранённого отчёта…")
         run = await archive.status(report_id)
         if run is None:
             return OwnerReportView(notice="Отчёт с этим ID недоступен.")
@@ -298,6 +300,7 @@ def register_working_owner_tools(
                 if baseline == "selected"
                 else None
             )
+            progress.get()("Проверяю сопоставимость периодов и каналов…")
             if detail != "channels":
                 return deviation_facts(current, baseline, detail, channel)
             return compare_revenue_facts(current, baseline, base)

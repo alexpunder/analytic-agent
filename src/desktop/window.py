@@ -22,6 +22,7 @@ from src.chat.history import delete_dialog, open_dialog, rename_dialog
 from src.chat.messages import new_dialog
 from src.chat.turn import Chat, recover_interrupted
 from src.desktop.messages import Editor, bubble, welcome
+from src.desktop.progress import Activity
 from src.desktop.task import Task
 from src.desktop.widgets import STYLE, button, icon, panel, text
 from src.preferences.checks import AI
@@ -79,6 +80,8 @@ class Window(QMainWindow):
         area.addWidget(self.scroll, 1)
         self.status = text("", "hint")
         area.addWidget(self.status)
+        self.activity = Activity()
+        area.addWidget(self.activity)
         self.compose(area)
         self.render()
 
@@ -92,7 +95,7 @@ class Window(QMainWindow):
         self.input.submit.connect(self.submit)
         row.addWidget(self.input, 1)
         self.send = button("Отправить", self.submit, "primary")
-        self.stop = button("Остановить", lambda: self.task.cancel())
+        self.stop = button("Остановить", self.cancel)
         self.stop.hide()
         row.addWidget(self.send)
         row.addWidget(self.stop)
@@ -292,6 +295,12 @@ class Window(QMainWindow):
         self.partial.setText(self.partial.text() + delta)
         self.bottom()
 
+    def cancel(self):
+        if self.task and self.task.cancellable:
+            self.stop.setEnabled(False)
+            self.activity.stopping()
+            self.task.cancel()
+
     def launch(
         self,
         operation,
@@ -303,14 +312,18 @@ class Window(QMainWindow):
         if self.task:
             return
         self.task = Task(self, operation, cancellable)
-        self.task.progress.connect(self.status.setText)
+        self.task.progress.connect(self.activity.show_stage)
         if chat:
             self.task.chunk.connect(self.append_chunk)
         self.task.finished.connect(self.finished)
         self.error = error
+        self.stop.setEnabled(True)
         self.stop.setVisible(cancellable)
         self.send.hide()
-        self.status.setText("Выполняю…")
+        self.status.hide()
+        self.activity.begin(
+            "Начинаю обработку запроса…" if chat else "Подготавливаю документ…"
+        )
         self.controls(False)
         self.task.start()
 
@@ -326,6 +339,8 @@ class Window(QMainWindow):
         task, self.task = self.task, None
         if recover_interrupted(self.dialog):
             asyncio.run(self.runtime.memory.save_conversation(self.dialog))
+        self.activity.end()
+        self.status.show()
         self.controls(True)
         self.stop.hide()
         self.send.show()
@@ -341,8 +356,8 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.task:
             self.closing = True
-            self.task.cancel()
-            self.status.setText("Завершаю текущую операцию…")
+            self.cancel()
+            self.activity.stage.setText("Завершаю текущую операцию…")
             event.ignore()
             return
         try:

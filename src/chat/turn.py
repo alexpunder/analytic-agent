@@ -54,6 +54,7 @@ class Chat:
         token = progress.set(notify)
         try:
             if card is not None:
+                notify("Подбираю сводку за выбранный период…")
                 answer = await run_card(self.runtime, card, history)
             else:
                 notify("Анализирую запрос…")
