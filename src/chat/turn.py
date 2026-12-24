@@ -11,6 +11,7 @@ from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
+from src.chat.summaries import run_card
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
@@ -22,7 +23,9 @@ class Chat:
     runtime: AgentRuntime
     dialog: Conversation
 
-    async def ask(self, prompt: str, notify=lambda _: None, chunk=lambda _: None):
+    async def ask(
+        self, prompt: str, notify=lambda _: None, chunk=lambda _: None, *, card=None
+    ):
         prompt = prompt.strip()
         if not prompt or (
             self.dialog.messages and self.dialog.messages[-1].get("pending")
@@ -47,31 +50,34 @@ class Chat:
         await self.runtime.memory.save_conversation(self.dialog)
         token = progress.set(notify)
         try:
-            notify("Анализирую запрос…")
-            status = ReplyStatus()
-            text = []
-            async for part in stream_reply(
-                prompt, history, ChatSettings(), status=status
-            ):
-                chunk(part)
-                text.append(part)
-            view = last_view(history[first:])
-            answer = assistant_message("".join(text), status, view)
-            await illustrate(self.runtime.settings, answer, prompt, view)
-            parts = owner_parts(history[first:])
-            if (
-                answer.owner_report_id
-                and not answer.product_action
-                and parts
-                and (
-                    parts[-1].tool_name == "create_owner_report"
-                    or (
-                        parts[-1].tool_name == "get_owner_report"
-                        and re.search(r"сводк|отч[её]т|pdf|пдф", prompt, re.I)
+            if card is not None:
+                answer = await run_card(self.runtime, card, history)
+            else:
+                notify("Анализирую запрос…")
+                status = ReplyStatus()
+                text = []
+                async for part in stream_reply(
+                    prompt, history, ChatSettings(), status=status
+                ):
+                    chunk(part)
+                    text.append(part)
+                view = last_view(history[first:])
+                answer = assistant_message("".join(text), status, view)
+                await illustrate(self.runtime.settings, answer, prompt, view)
+                parts = owner_parts(history[first:])
+                if (
+                    answer.owner_report_id
+                    and not answer.product_action
+                    and parts
+                    and (
+                        parts[-1].tool_name == "create_owner_report"
+                        or (
+                            parts[-1].tool_name == "get_owner_report"
+                            and re.search(r"сводк|отч[её]т|pdf|пдф", prompt, re.I)
+                        )
                     )
-                )
-            ):
-                answer.attachment = True
+                ):
+                    answer.attachment = True
             if answer.attachment:
                 await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history

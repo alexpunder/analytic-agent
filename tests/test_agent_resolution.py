@@ -351,3 +351,41 @@ async def test_chat_pdf_is_versioned_cached_and_recreated(
     original.unlink()
     assert (await path(first)).read_bytes() == b"%PDF-fixture"
     assert render.call_count == 3
+
+
+@pytest.mark.parametrize("index", range(4))
+async def test_quick_summary_without_llm(service, monkeypatch, index, tmp_path):
+    from src.agent.runtime import create_runtime
+    from src.chat.messages import new_dialog
+    from src.chat.summaries import summary_cards
+    from src.chat.turn import Chat
+    from src.reports.owners.focus import report_focus
+
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.working_report_service", lambda *a, **kw: service
+    )
+    monkeypatch.setattr("src.chat.documents.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        "src.chat.documents.export_report_pdf", lambda *a, **kw: b"%PDF-fixture"
+    )
+    monkeypatch.setattr(LiveRask, "sellers", AsyncMock(return_value={"wb": "42"}))
+    read = AsyncMock(return_value=(([], []),))
+    monkeypatch.setattr(service, "_marketplaces", read)
+    app = AppSettings(
+        _env_file=None,
+        owner_id="test",
+        owner_reports_db_path=service.store.path,
+        memory_db_path=tmp_path / "dialogs",
+    )
+    runtime = create_runtime(app)
+    card = summary_cards(today=date(2025, 12, 22))[index]
+    ids = set()
+    for _ in range(2):
+        chat = Chat(runtime, new_dialog())
+        result = await chat.ask(card.title + " · " + card.dates, card=card)
+        assert not result.failed and result.attachment and result.document_name
+        saved = await runtime.memory.load_conversation(chat.dialog.id)
+        assert report_focus(saved.history) == (result.owner_report_id,)
+        ids.add(result.owner_report_id)
+    assert len(ids) == 1
+    read.assert_awaited_once()

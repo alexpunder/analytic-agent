@@ -37,3 +37,57 @@ def summary_cards(*, today: date | None = None, available: date | None = None):
                 end = req.through
         cards.append(Card(kind, name, f"{start:%d.%m.%Y} – {end:%d.%m.%Y}", req))
     return cards
+
+
+async def run_card(runtime, card, history):
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        UserPromptPart,
+    )
+
+    from src.chat.messages import Message
+    from src.reports.owners.constants import SectionId
+    from src.reports.owners.discussion import snapshot_facts
+    from src.reports.owners.hybrid import hybrid_archive, working_report_service
+    from src.reports.owners.presentation import DATA_STATES
+
+    app = runtime.settings
+    archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
+    service = working_report_service(app, archive, database=runtime.memory.database)
+    if not (
+        service.onec.enabled
+        or service.marketplace.rask_mode != "disabled"
+        or service.wb.enabled
+    ):
+        return Message(
+            role="assistant",
+            content="Подключите 1С или РАСК в настройках.",
+            failed=True,
+        )
+    run = await service.resolve_owner_report(card.request)
+    if run.status != "ready" or not (report := await archive.get(run.id)):
+        return Message(
+            role="assistant",
+            content="Сводка ещё формируется."
+            if run.status == "running"
+            else "Не удалось собрать сводку. Проверьте подключения.",
+            failed=True,
+        )
+    view = snapshot_facts(report, SectionId.SUMMARY, "", "")
+    text = f"**{card.title} · {card.dates}**. {DATA_STATES[report.data_status]}."
+    if view.facts:
+        text += "\n\n" + "\n".join(f"- {fact.text}" for fact in view.facts[:3])
+    answer = Message(
+        role="assistant", content=text, owner_report_id=run.id, attachment=True
+    )
+    history.extend(
+        [
+            ModelRequest(
+                parts=[UserPromptPart(f"Сводка · {card.title} · {card.dates}")]
+            ),
+            ModelResponse(parts=[TextPart(text)], metadata={"owner_report_id": run.id}),
+        ]
+    )
+    return answer
