@@ -32,7 +32,8 @@ def recover(settings, path):
         return None
     with archive(path) as db:
         row = db.execute(
-            "select inputs,body from production_plans order by created_at desc limit 1"
+            "select inputs,body from production_plans where owner_id=? order by created_at desc limit 1",
+            (AppSettings().owner_id,),
         ).fetchone()
     if not row:
         return None
@@ -89,8 +90,8 @@ async def retry_catalogs(run, service):
                 run.issue("retry-" + key, "http")
 
 
-async def reports(run, service):
-    for k in PERIODS:
+async def reports(run, service, periods=PERIODS):
+    for k in periods:
         if k in run.meta["files"]:
             continue
         try:
@@ -173,7 +174,7 @@ async def markets(run, service, sellers):
                     run.issue(key, type(e).__name__)
 
 
-async def collect(run, part="all"):
+async def collect(run, part="all", periods=None):
     if run.meta.get("sealed"):
         raise ValueError("Набор уже закрыт")
     service = service_for(run)
@@ -196,6 +197,11 @@ async def collect(run, part="all"):
         raise ValueError("Изменился профиль источников")
     run.update()
     print("inventory", bool(ids[-1]), "sellers", len(sellers), flush=True)
+    if part == "reports":
+        from src.validation.cache import seed
+
+        seed(service, profile)
+        await reports(run, service, periods or PERIODS)
     if part == "series":
         from src.validation.cache import seed
 

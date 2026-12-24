@@ -64,7 +64,7 @@ def tasks(intent):
     if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
         jobs.append("evaluate_forecast")
     elif has(
-        "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор"
+        "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор|(?:довер|ошиб|точност|над[её]жн).*прогноз|прогноз.*(?:довер|ошиб|точн|над[её]жн)"
     ):
         jobs.append("review_forecast")
     if "quality" in intent.actions:
@@ -348,6 +348,12 @@ class Analysis:
         elif name == "check_coverage":
             lines = coverage(r)
             refs = tuple(s.id for s in r.sources)
+            catalog = await latest(self.store, r.id, version=i.catalog_id)
+            if catalog and catalog.report_id == r.id and catalog.incomplete:
+                from src.reports.historical_evidence import catalog_gaps
+
+                lines = catalog_gaps(r, catalog, i.channels) + lines
+                refs = (catalog.id, *refs)
         elif name == "define_metric":
             lines = [
                 f.text for k in i.metrics for f in methodology_facts(r, k).facts[:1]

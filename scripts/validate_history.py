@@ -15,6 +15,7 @@ def main():
             "seal",
             "analytics",
             "forecast",
+            "activate",
             "production",
             "protocol",
             "replay",
@@ -24,10 +25,23 @@ def main():
     parser.add_argument("--live", action="store_true")
     parser.add_argument(
         "--part",
-        choices=("all", "controls", "sources", "stock", "samples", "series", "retry"),
+        choices=(
+            "all",
+            "controls",
+            "sources",
+            "stock",
+            "samples",
+            "series",
+            "retry",
+            "reports",
+        ),
         default="all",
     )
     parser.add_argument("--include", action="append", default=[])
+    parser.add_argument("--anchor")
+    from src.validation.archive import PERIODS
+
+    parser.add_argument("--period", choices=PERIODS, action="append")
     args = parser.parse_args()
     if args.action == "collect" and not args.live:
         parser.error("Для сбора укажите --live")
@@ -35,7 +49,11 @@ def main():
     if args.action == "collect":
         from src.validation.collect import collect
 
-        asyncio.run(collect(run, args.part))
+        asyncio.run(collect(run, args.part, args.period))
+    elif args.action == "activate":
+        from src.validation.activate import activate
+
+        activate(run, Run.open(args.anchor) if args.anchor else run)
     elif args.action == "seal":
         for other in args.include:
             run.include(Run.open(other))

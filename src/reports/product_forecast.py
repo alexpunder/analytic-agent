@@ -146,6 +146,16 @@ async def create_projection(
             store, report, row, level, start, cutoff, progress, refresh
         )
     method, predictions, scores = select_forecast(history, cutoff, horizon)
+    from src.reports.historical_evidence import apply_verified, lookup
+
+    verified = None
+    if method and not issues and row.channel not in catalog.incomplete:
+        evidence = lookup(
+            report, row.channel, selection(row, level, horizon), cutoff, horizon
+        )
+        method, predictions, verified = apply_verified(
+            history, cutoff, horizon, method, predictions, evidence
+        )
     if row.channel in catalog.incomplete:
         issues.append(row.coverage or "Товарная детализация расходится со сводкой.")
     if len(history) < 104:
@@ -170,6 +180,7 @@ async def create_projection(
         method=method,
         predictions=predictions,
         scores=scores,
+        validation=verified,
         issues=tuple(issues),
     )
     await save_version(

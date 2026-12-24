@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import Literal
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 
 from src.reports.owners.base import ID, Contract, Exact
 from src.reports.owners.calculations import rounded
@@ -30,6 +30,38 @@ class Score(Contract):
     count: int
 
 
+LABELS = {
+    **NAMES,
+    "median": "Медиана доступных методов",
+    "ses0.1": "Сглаживание с коэффициентом 0,1",
+    "ses0.6": "Сглаживание с коэффициентом 0,6",
+    "sba": "Croston-SBA",
+}
+
+
+class HistoricalScore(Score):
+    start: date
+    through: date
+    run_digest: str = Field(pattern="^[a-f0-9]{64}$")
+    algorithm: Literal["hv1"] = "hv1"
+    method: Literal["current", "median", "ses0.1", "ses0.6", "sba"]
+    count: int = Field(gt=0)
+    folds: int = Field(gt=0)
+
+    def label(self):
+        wape = (
+            f"{self.wape:.2f}%"
+            if self.wape is not None
+            else "не определена при нулевом факте"
+        )
+        warning = (
+            " Высокая ошибка относительно объёма продаж."
+            if self.wape is not None and self.wape >= 100
+            else ""
+        )
+        return f"Ретроспектива {self.start:%d.%m.%Y}–{self.through:%d.%m.%Y}, окон {self.folds}, наблюдений {self.count}. MAE {self.mae:.2f} шт., WAPE {wape}, смещение {self.bias:+.2f} шт.{warning}"
+
+
 class Projection(Contract):
     id: ID
     report_id: ID
@@ -46,11 +78,19 @@ class Projection(Contract):
     predictions: dict[date, Exact]
     scores: tuple[Score, ...]
     issues: tuple[str, ...] = ()
+    validation: HistoricalScore | None = None
 
     def description(self):
         if not self.method:
             return "Недостаточно подтверждённых недель для расчёта."
-        line = NAMES[self.method]
+        line = LABELS[self.method]
+        if self.validation:
+            label = (
+                "Автовыбор, текущий метод"
+                if self.validation.method == "current"
+                else "Метод"
+            )
+            return f"{label} «{line}». {self.validation.label()}"
         if self.scores:
             first = self.scores[0]
             line += f" · MAE {first.mae} шт. · WAPE {str(first.wape) + '%' if first.wape is not None else '—'} · смещение {first.bias:+} шт. · окон {first.folds}, наблюдений {first.count}"
