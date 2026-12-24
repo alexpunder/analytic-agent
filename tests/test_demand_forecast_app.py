@@ -5,16 +5,12 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-from streamlit.testing.v1 import AppTest
 
 from src.agent.runtime import create_runtime
 from src.analytics.demand_forecast import build_demand_forecast
 from src.analytics.demand_history import DemandHistoryInput
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.reports.demand_forecast import POLICY, TOOL_NAME, forecast_parts
-from src.ui.demand_forecast import PAGE
-
-APP_PATH = Path(__file__).resolve().parents[1] / "src" / "main.py"
 
 
 @pytest.fixture
@@ -54,17 +50,6 @@ def snapshot(tmp_path, monkeypatch):
     path.write_text(result.model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("AGENT_DEMAND_FORECAST_PATH", str(path))
     return path
-
-
-def test_forecast_page_reads_local_snapshot(snapshot):
-    app = AppTest.from_file(str(APP_PATH))
-    app.session_state["app_section"] = PAGE
-    app.run()
-    assert not app.exception
-    assert app.title[0].value == PAGE
-    assert app.dataframe[0].value.to_dict("records") == [
-        {"Неделя": "2026-09-14", "Факт, шт.": "10", "Прогноз, шт.": "8"}
-    ]
 
 
 @pytest.mark.anyio

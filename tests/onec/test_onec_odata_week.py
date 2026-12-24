@@ -15,7 +15,6 @@ import pytest
 from fastmcp import Client
 from pydantic import SecretStr, ValidationError
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
-from streamlit.testing.v1 import AppTest
 
 from scripts.reconcile_onec_odata_week import check as reconcile_cli
 from src.agent.runtime import create_runtime
@@ -594,17 +593,6 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
     monkeypatch.setattr(
         "src.reports.owners.hybrid.read_weekly_products", fail_if_called
     )
-    app_path = Path(__file__).resolve().parents[2] / "src" / "main.py"
-    app = AppTest.from_file(app_path, default_timeout=20)
-    app.query_params["owner_report"] = run.id
-    app.run()
-    assert not app.exception
-    assert len(app.tabs) == 7
-    next(
-        button for button in app.button if button.label == "Задать вопрос об отчёте"
-    ).click().run()
-    assert not app.exception
-    assert app.session_state.messages[0]["report_context_id"] == run.id
 
 
 async def test_scheduled_release_reuses_manual_calculation_and_returns_same_snapshot(
@@ -1248,153 +1236,6 @@ async def test_mcp_week_tool_saves_and_reopens_only_owned_snapshot(
                 ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
             )
         ]
-
-
-async def test_saved_odata_week_opens_from_chat_and_from_reports(settings, monkeypatch):
-    settings.pilot_week_start = MONDAY
-
-    async def audit(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", audit)
-    runtime = create_runtime()
-    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
-    result = await reports.collect(settings, MONDAY)
-    assert result.report
-
-    async def forbidden(*args, **kwargs):
-        pytest.fail("Открытие снимка должно читать только локальную SQLite")
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
-    app_path = Path(__file__).resolve().parents[2] / "src/main.py"
-    app = AppTest.from_file(app_path, default_timeout=20)
-    app.session_state.messages = [
-        {
-            "role": "assistant",
-            "content": "Пилотный отчёт",
-            "onec_odata_report_id": result.report.report_id,
-        }
-    ]
-    app.run()
-    next(b for b in app.button if b.label == "Открыть недельный пилот 1С").click().run()
-    assert not app.exception
-    assert "19.91 ₽" in "\n".join(m.value for m in app.markdown)
-    reopened = AppTest.from_file(app_path, default_timeout=20).run()
-    reopened.sidebar.radio[0].set_value("Отчёты 1С").run()
-    reopened.radio(key="onec_report_source").set_value(
-        "Рабочая УНФ · пилот OData"
-    ).run()
-    assert not reopened.exception
-    assert "19.91 ₽" in "\n".join(m.value for m in reopened.markdown)
-    next(b for b in reopened.button if b.label == "Открыть в отчёте ЛПР").click().run()
-    assert not reopened.exception
-    assert len(reopened.metric) == 4
-    assert any("Частичный отчёт ЛПР" in item.value for item in reopened.warning)
-    assert reopened.dataframe[0].value.iloc[0]["Торговая точка"] == "Пилотная точка"
-    restored = AppTest.from_file(app_path, default_timeout=20)
-    restored.query_params["owner_report"] = result.report.report_id
-    restored.run()
-    assert not restored.exception
-    assert [item.value for item in restored.metric] == [
-        item.value for item in reopened.metric
-    ]
-    next(
-        b for b in restored.button if b.label == "Задать вопрос об отчёте"
-    ).click().run()
-    assert restored.title[0].value == "Обсуждение отчёта"
-    assert (
-        restored.session_state.messages[0]["report_context_id"]
-        == result.report.report_id
-    )
-
-    [tool] = discussion_tools(runtime, result.report.report_id).definitions
-    view = await tool.function(metric="revenue")
-    assert view.run.id == result.report.report_id and view.run.mode == "live"
-    [fact] = view.facts
-    assert fact.text == "Нетто-выручка — 19,91 ₽"
-    assert not (await tool.function(metric="прибыль")).facts
-    assert not (await tool.function(dimension="Пилотная точка")).facts
-    with pytest.raises(ValueError, match="локальной моделью"):
-        _ = [
-            part
-            async for part in stream_reply(
-                "Какая была выручка?",
-                [],
-                ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
-                report_id=result.report.report_id,
-            )
-        ]
-
-
-async def test_release_status_opens_ready_archive_after_failure(settings, monkeypatch):
-    settings.pilot_week_start = MONDAY
-
-    async def read(config, day):
-        return await read_odata_week_snapshot(
-            config, day, transport=httpx.MockTransport(_endpoint)
-        )
-
-    runtime = create_runtime()
-    reports = ODataWeekReports(runtime.memory.database, runtime.memory.owner_id)
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read)
-    archived = await reports.collect(settings, MONDAY)
-    assert archived.report is not None
-
-    async def read_partial(config, day):
-        return await read_odata_week_snapshot(
-            config,
-            day,
-            transport=httpx.MockTransport(
-                lambda request: _endpoint(request, rub=False)
-            ),
-        )
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", read_partial)
-    partial = await reports.collect(settings, MONDAY)
-    assert partial.report is not None and partial.report.audit.candidate is None
-
-    async def fail_read(*args):
-        raise ODataIssue("transport")
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", fail_read)
-    failed = await run_weekly_report(reports, settings, _release_slot(10, 28))
-    assert failed.status == "failed"
-
-    async def forbidden(*args):
-        pytest.fail("Просмотр статуса должен читать только локальный архив")
-
-    monkeypatch.setattr("src.reports.onec_odata.read_odata_week_snapshot", forbidden)
-    monkeypatch.setattr("src.ui.onec_reports.ODataSettings", lambda: settings)
-    monkeypatch.setattr(
-        "src.ui.onec_reports.plan_weekly_report", lambda *args: _release_slot(10, 30)
-    )
-    app_path = Path(__file__).resolve().parents[2] / "src/main.py"
-    app = AppTest.from_file(app_path, default_timeout=20).run()
-    app.sidebar.radio[0].set_value("Отчёты 1С").run()
-    app.radio(key="onec_report_source").set_value("Рабочая УНФ · пилот OData").run()
-    assert not app.exception
-    assert any(item.value == "Плановый выпуск" for item in app.subheader)
-    assert any("Связь с 1С прервалась." in item.value for item in app.warning)
-    assert any("попыток 1" in item.value for item in app.caption)
-    app.selectbox(key="onec_odata_report_selection").set_value(
-        partial.report.report_id
-    ).run()
-    next(
-        button
-        for button in app.button
-        if button.label == "Открыть последнюю готовую сводку"
-    ).click().run()
-    assert not app.exception
-    assert (
-        app.selectbox(key="onec_odata_report_selection").value
-        == archived.report.report_id
-    )
-    assert "19.91 ₽" in "\n".join(item.value for item in app.markdown)
-    assert (
-        await read_weekly_release(reports, settings, _release_slot(10, 30))
-    ).attempts == 1
 
 
 async def test_week_comparison_uses_saved_prior_version_and_source_scope(

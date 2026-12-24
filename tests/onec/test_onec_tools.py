@@ -7,7 +7,6 @@ import pytest
 from fastmcp import Client
 from pydantic_ai.messages import ModelResponse, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-from streamlit.testing.v1 import AppTest
 
 from src.agent.runtime import create_runtime
 from src.analytics.onec_grounding import build_onec_answer, has_onec_context, onec_parts
@@ -205,17 +204,3 @@ async def test_tools_disabled_and_live_not_available(monkeypatch):
 
     with pytest.raises(ValueError):
         await tools["get_onec_retail_summary"](date(2026, 11, 30))
-
-
-def test_streamlit_canonical_chat(runtime, monkeypatch):
-    monkeypatch.setattr("src.llm.OpenAIChatModel", lambda *a, **k: model())
-    app = AppTest.from_file(
-        Path(__file__).resolve().parents[2] / "src/main.py", default_timeout=20
-    ).run()
-    app.chat_input[0].set_value("Сводка розницы 1С за 2026-11-30").run()
-    assert not app.exception
-    assert "1600.10" in app.session_state.messages[-1]["content"]
-    assert "999777" not in app.session_state.messages[-1]["content"]
-    assert app.session_state.messages[-1]["model_draft"]
-    app.run()
-    assert not app.exception

@@ -117,12 +117,10 @@ def main() -> None:
                 ],
                 "packages": ["src", "tzdata", "unittest", "pyqtgraph"],
                 "excludes": [
-                    "src.main",
                     "pyqtgraph.examples",
                     "pyqtgraph.tests",
                     "pyqtgraph.opengl",
                     "pyqtgraph.jupyter",
-                    "src.ui",
                     "src.mcp",
                     "src.desktop.__main__",
                     "streamlit",

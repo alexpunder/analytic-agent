@@ -120,24 +120,3 @@ async def test_schedule_window_and_no_implicit_mail(monkeypatch):
     assert result["status"] == "ready"
     assert create.await_args.args[0].week_start == date(2026, 11, 30)
     deliver.assert_not_called()
-
-
-async def test_timeline_preserves_gaps_and_marked_forecast(monkeypatch):
-    from src.ui import charts
-
-    shown = []
-    monkeypatch.setattr(
-        charts.st, "plotly_chart", lambda figure, **kwargs: shown.append(figure)
-    )
-    charts.render_timeline(
-        {
-            "Продажи": {date(2026, 12, 7): 4, date(2026, 12, 21): 0},
-            "Прогноз": {date(2026, 12, 28): 9},
-        },
-        key="series",
-        unit="шт.",
-        step=7,
-    )
-    actual, prediction = shown[0].data
-    assert actual.y == (4, None, 0) and not actual.connectgaps
-    assert prediction.line.dash == "dash" and prediction.y == (9,)

@@ -4,7 +4,6 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
 from src.integrations.onec.retail import RetailService
 from src.reports.onec import RetailReportService
@@ -51,23 +50,3 @@ async def test_report_unavailable_and_failed(settings):
     with pytest.raises(ValueError):
         await service.create(date(2026, 11, 30))
     assert (await service.recent())[0]["status"] == "failed"
-
-
-def test_streamlit_report_rerun(monkeypatch):
-    monkeypatch.setenv("ONEC_ENABLED", "true")
-    app = AppTest.from_file(
-        Path(__file__).resolve().parents[2] / "src/main.py", default_timeout=20
-    ).run()
-    app.sidebar.radio[0].set_value("Отчёты 1С").run()
-    next(b for b in app.button if b.label == "Сформировать отчёт 1С").click().run()
-    assert not app.exception
-    assert len(app.get("plotly_chart")) > 0 and len(app.metric) == 4
-    assert "1600.10" in "\n".join(m.value for m in app.markdown)
-    opened = app.session_state.onec_open_report
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Rerun начал сбор")
-
-    monkeypatch.setattr(RetailService, "collect", forbidden)
-    app.run()
-    assert not app.exception and app.session_state.onec_open_report == opened

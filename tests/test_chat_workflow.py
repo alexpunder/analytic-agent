@@ -67,26 +67,6 @@ async def test_chat_progress_cancel_and_recover(monkeypatch):
     assert "отменено" in saved.messages[-1]["content"] and not saved.history
 
 
-def test_worker_cancel_without_interface():
-    import asyncio
-    from threading import Event
-
-    from src.chat.worker import Job
-
-    ready = Event()
-
-    async def work(update):
-        update("Выполняется")
-        ready.set()
-        await asyncio.sleep(30)
-
-    job = Job(work)
-    assert ready.wait(3) and job.status == "Выполняется"
-    job.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        job.result.result(timeout=3)
-
-
 def test_chart_preserves_zero_gaps_and_forecast():
     from datetime import date
     from types import SimpleNamespace
@@ -188,20 +168,6 @@ def test_summary_cards_calendar():
         "01.07.2026 – 31.12.2026",
         "01.01.2026 – 31.12.2026",
     ]
-
-
-def test_four_buttons_with_no_date_inputs():
-    from streamlit.testing.v1 import AppTest
-
-    app = AppTest.from_string("""
-import streamlit as st
-from src.ui.summaries import render_summaries
-render_summaries(lambda card:st.session_state.update(chosen=card.kind))
-""").run(timeout=25)
-    assert not app.exception and len(app.button) == 4 and not app.date_input
-    for i, kind in enumerate(("week", "month", "half_year", "year")):
-        app.button[i].click().run(timeout=15)
-        assert not app.exception and app.session_state.chosen == kind
 
 
 @pytest.mark.anyio

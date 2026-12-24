@@ -35,8 +35,6 @@ packages = ["src"]
 
 [dependency-groups]
 dev = [
-    "plotly>=7.2.0",
-    "streamlit>=1.68.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff==0.15.16",

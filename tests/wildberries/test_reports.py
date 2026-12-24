@@ -6,12 +6,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
 from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.reports.store import WBReportStore
 from src.reports.wb import ChartPoint, ReportChart, WBReportService, report_charts
-from src.ui.charts import plotly_figure
 
 pytestmark = pytest.mark.anyio
 WEEK = date(2026, 11, 30)
@@ -166,73 +164,9 @@ async def test_chart_null_partial_and_zero_are_distinct(report_service):
     assert charts[0].points[0].exact == "0"
 
 
-def test_chart_float_conversion_is_display_only_and_currencies_do_not_mix():
-    chart = ReportChart(
-        title="Реализация",
-        unit="money",
-        currency="RUB",
-        points=[
-            ChartPoint(
-                label="WB", period="Неделя", value=Decimal("0.10"), exact="0.10"
-            ),
-            ChartPoint(
-                label="Huge",
-                period="Неделя",
-                value=Decimal("99999999999999999999999"),
-                exact="99999999999999999999999",
-            ),
-        ],
-    )
-    figure, skipped = plotly_figure(chart)
-    assert skipped == 1
-    assert list(figure.data[0].y) == [0.1]
-    assert figure.data[0].customdata[0][2] == "0,10"
-    assert chart.points[0].value == Decimal("0.10")
-
-
 async def test_disabled_integration_blocks_creation_but_allows_read(report_service):
     report = await report_service.create(WEEK)
     report_service.summary.source.settings.enabled = False
     with pytest.raises(ValueError, match="отключена"):
         await report_service.create(WEEK)
     assert await report_service.store.get(report.report_id) == report
-
-
-async def test_streamlit_report_open_rerun_and_refresh(monkeypatch, wb_settings):
-    monkeypatch.setenv("WB_ENABLED", "true")
-    monkeypatch.setenv("WB_ACCOUNT_ID", "test-account")
-    monkeypatch.setenv("WB_DB_PATH", str(wb_settings.database_path))
-    monkeypatch.setenv("WB_MOCK_SCENARIO", "normal")
-    app_path = Path(__file__).resolve().parents[2] / "src" / "main.py"
-    app = AppTest.from_file(app_path).run(timeout=20)
-    app.radio(key="app_section").set_value("Отчёты WB").run(timeout=20)
-    app.date_input(key="wb_report_week").set_value(WEEK)
-    next(b for b in app.button if b.label == "Сформировать отчёт").click().run(
-        timeout=30
-    )
-    assert not app.exception and not app.error
-    store = WBReportStore(
-        wb_settings.database_path, "test-owner", "test-account", "mock"
-    )
-    first = app.session_state["wb_open_report"]
-    assert len(await store.recent()) == 1
-    assert len(app.get("plotly_chart")) > 0
-    with monkeypatch.context() as opening:
-        opening.setattr(
-            "src.integrations.wildberries.service.WBService.load",
-            AsyncMock(side_effect=AssertionError("No source calls on rerun/open")),
-        )
-        app.run(timeout=20)
-        app.button(key="wb_report_open").click().run(timeout=20)
-        assert not app.exception and not app.error
-        assert len(await store.recent()) == 1
-        reopened = AppTest.from_file(app_path).run(timeout=20)
-        reopened.radio(key="app_section").set_value("Отчёты WB").run(timeout=20)
-        reopened.button(key="wb_report_open").click().run(timeout=20)
-        assert reopened.session_state["wb_open_report"] == first
-        assert not reopened.exception
-    reopened.button(key="wb_report_refresh").click().run(timeout=30)
-    assert not reopened.exception and not reopened.error
-    assert reopened.session_state["wb_open_report"] != first
-    assert len(await store.recent()) == 2
-    assert await store.get(first) is not None

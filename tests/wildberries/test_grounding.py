@@ -8,7 +8,6 @@ import pytest
 from pydantic_ai.exceptions import OutputTokenLimitExceeded
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-from streamlit.testing.v1 import AppTest
 
 from src.agent.runtime import create_runtime
 from src.analytics.wb_grounding import build_wb_answer, tool_pairs_complete, wb_parts
@@ -342,28 +341,3 @@ async def test_duplicate_call_ids_do_not_hide_unanswered_call():
         ModelRequest(parts=[ToolReturnPart("get_wb_summary", {}, "same")]),
     ]
     assert not tool_pairs_complete(messages)
-
-
-async def test_streamlit_stores_draft_but_displays_canonical_answer(runtime):
-    app_path = Path(__file__).resolve().parents[2] / "src" / "main.py"
-    with (
-        patch("src.llm.create_runtime", return_value=runtime),
-        patch("src.llm.OpenAIChatModel", return_value=adversarial_model()),
-    ):
-        app = AppTest.from_file(app_path).run(timeout=15)
-        app.chat_input[0].set_value("Заказы WB за 23–29 ноября 2026").run(timeout=15)
-        assert not app.exception
-        assert not app.error
-        message = app.session_state["messages"][-1]
-        assert message["model_draft"] == BAD
-        assert message["grounding"]["policy"] == "wb-grounded-v1"
-        assert BAD not in message["content"]
-        assert all(BAD not in item.value for item in app.markdown)
-        conversation_id = app.session_state["conversation_id"]
-        reopened = AppTest.from_file(app_path).run(timeout=15)
-        reopened.selectbox(key="saved_conversation").select(conversation_id).run(
-            timeout=15
-        )
-        reopened.button(key="open_conversation").click().run(timeout=15)
-        assert BAD not in reopened.session_state["messages"][-1]["content"]
-        assert reopened.session_state["messages"][-1]["model_draft"] == BAD
