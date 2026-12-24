@@ -128,3 +128,56 @@ def test_stop_and_close(qt, tmp_path, monkeypatch):
             break
     assert not win.task and not win.isVisible()
     assert "отменено" in win.dialog.messages[-1]["content"]
+
+
+def test_settings_and_summaries(qt, tmp_path, monkeypatch):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit, QPushButton
+
+    from scripts.desktop_cases import synthetic
+    from src.desktop.preferences import Preferences
+    from src.desktop.window import Window
+    from src.preferences.checks import RASK
+    from src.preferences.profile import Profile
+    from src.preferences.setup import SECTIONS
+
+    monkeypatch.setattr("src.preferences.profile.protect", lambda data, **kw: data)
+    with synthetic() as state:
+        win = Window(Profile(tmp_path))
+        win.show()
+        d = Preferences(win.profile, parent=win)
+        d.show()
+        for section in SECTIONS:
+            d.groups.setCurrentText(section)
+            qt.processEvents()
+        d.groups.setCurrentText(RASK)
+        d.fields["RASK_API_KEY"].setText("synthetic")
+        d.save()
+        for _ in range(120):
+            QTest.qWait(20)
+            if not d.task:
+                break
+        assert d.fields["RASK_API_KEY"].echoMode() == QLineEdit.Password
+        assert not d.fields["RASK_API_KEY"].text()
+        assert win.profile.values()["RASK_API_KEY"] == "synthetic"
+        d.close()
+        win.summaries()
+        buttons = [
+            b
+            for b in win.scroll.findChildren(QPushButton)
+            if b.text() == "Получить сводку"
+        ]
+        assert len(buttons) == 4
+        buttons[0].click()
+        import time
+
+        for _ in range(300):
+            qt.processEvents()
+            time.sleep(0.02)
+            if not win.task:
+                break
+        assert win.dialog.messages[-1].get("document_name", "").endswith(".pdf")
+        win.new()
+        win.select(win.history.item(0))
+        assert win.dialog.messages[-1]["attachment"] and state.collections == 1
+        win.close()

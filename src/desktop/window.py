@@ -196,7 +196,76 @@ class Window(QMainWindow):
         self.render()
 
     def summaries(self):
+        from PySide6.QtWidgets import QGridLayout
+
+        from src.chat.summaries import summary_cards
+        from src.integrations.onec.odata import ODataSettings
+
         self.reset("Сводки", False)
+        self.feed.addWidget(
+            text(
+                "Последние закрытые периоды. Для других дат задайте вопрос в чате.",
+                "hint",
+            )
+        )
+        grid = QGridLayout()
+        grid.setSpacing(12)
+        cfg = ODataSettings()
+        for i, card in enumerate(
+            summary_cards(available=cfg.report_through if cfg.enabled else None)
+        ):
+            widget, b = panel()
+            b.addWidget(text(card.title, "title"))
+            b.addWidget(text(card.dates))
+            b.addSpacing(12)
+            b.addWidget(
+                button(
+                    "Получить сводку",
+                    lambda c=card: self.ask(c.title + " · " + c.dates, c),
+                    "primary",
+                )
+            )
+            grid.addWidget(widget, i // 2, i % 2)
+        self.feed.addLayout(grid)
+        self.feed.addStretch()
+        self.feed.addWidget(button("Вернуться в чат", self.render))
+
+    def match(self, m):
+        from src.chat.actions import candidates, link
+
+        try:
+            _, row, items = asyncio.run(candidates(self.runtime.settings, m))
+            if not items:
+                self.status.setText("В каталоге этой версии нет номенклатуры 1С.")
+                return
+            names = [f"{i + 1}. {v.article} · {v.label}" for i, v in enumerate(items)]
+            name, ok = QInputDialog.getItem(
+                self, "Соответствие с 1С", row.label, names, 0, False
+            )
+            if not ok:
+                return
+            variant, ok = QInputDialog.getText(
+                self,
+                "Характеристика",
+                "Идентификатор характеристики 1С, если она используется",
+            )
+            if (
+                ok
+                and QMessageBox.question(
+                    self,
+                    "Проверка соответствия",
+                    f"{row.article} · {row.label} → {name}. Подтвердить соответствие один к одному в штуках?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                == QMessageBox.Yes
+            ):
+                asyncio.run(
+                    link(self.runtime.settings, m, names.index(name), variant.strip())
+                )
+                self.status.setText("Соответствие сохранено локально.")
+        except Exception:
+            self.status.setText("Проверьте товар и характеристику 1С.")
 
     def ask(self, value, card=None):
         if self.task:
