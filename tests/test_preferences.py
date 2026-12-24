@@ -58,3 +58,32 @@ async def test_paid_check_is_explicit_and_bounded():
         values, paid=True, transport=httpx2.MockTransport(handler)
     )
     assert len(seen) == 1 and seen[0].method == "POST"
+
+
+@pytest.mark.anyio
+async def test_onec_only_bounded_reads():
+    import httpx
+
+    from src.preferences.checks import check_onec
+
+    seen = []
+
+    def handler(request):
+        assert request.method == "GET" and request.url.params["$top"] == "1"
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"value": []})
+
+    settings = {
+        "ONEC_ODATA_WEB_URL": "https://example.test/base",
+        "ONEC_ODATA_USERNAME": "abc",
+        "ONEC_ODATA_PASSWORD": "abc",
+    }
+    assert "доступна" in await check_onec(
+        settings, transport=httpx.MockTransport(handler)
+    )
+    assert len(set(seen)) == 4
+    with pytest.raises(ValueError):
+        await check_onec(
+            settings | {"ONEC_ODATA_WEB_URL": "http://example.test/base"},
+            transport=httpx.MockTransport(handler),
+        )

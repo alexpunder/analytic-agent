@@ -47,3 +47,74 @@ async def check_model(values, *, paid=False, transport=None):
         return "Сервис модели недоступен."
     except (ValueError, openai.OpenAIError):
         return "Проверьте параметры модели и сеть."
+
+
+ONEC = "1С"
+FIELDS[ONEC] = {
+    "ONEC_ODATA_WEB_URL": "HTTPS-адрес публикации",
+    "ONEC_ODATA_USERNAME": "Логин",
+    "ONEC_ODATA_PASSWORD": "Пароль",
+}
+
+
+def onec_settings(values):
+    from src.integrations.onec.odata import ODataSettings
+
+    config = ODataSettings(
+        _env_file=None,
+        enabled=True,
+        ONEC_ODATA_WEB_URL=values.get("ONEC_ODATA_WEB_URL", ""),
+        ONEC_ODATA_USERNAME=values.get("ONEC_ODATA_USERNAME", ""),
+        ONEC_ODATA_PASSWORD=values.get("ONEC_ODATA_PASSWORD", ""),
+    )
+    config.endpoint()
+    if not config.username.get_secret_value() or not config.password.get_secret_value():
+        raise ValueError("Заполните логин и пароль 1С.")
+    return config
+
+
+async def check_onec(values, *, transport=None):
+    """Проверить минимальную проекцию каждого документа без сохранения строк."""
+    from src.integrations.onec.odata import (
+        ASSEMBLY_FIELDS,
+        ASSEMBLY_RESOURCE,
+        DATA_FIELDS,
+        RECEIPTS,
+        SHIPMENT_FIELDS,
+        SHIPMENT_RESOURCE,
+        ODataIssue,
+        _read_json,
+        open_odata_client,
+    )
+
+    settings = onec_settings(values)
+    url = settings.endpoint()
+    sources = [
+        ("продажи", RECEIPTS[0], DATA_FIELDS),
+        ("возвраты", RECEIPTS[1], DATA_FIELDS),
+        ("накладные", SHIPMENT_RESOURCE, SHIPMENT_FIELDS),
+        ("производство", ASSEMBLY_RESOURCE, ASSEMBLY_FIELDS),
+    ]
+    failed = []
+    async with open_odata_client(
+        settings, url, transport, shipments=True, assemblies=True
+    ) as client:
+        for label, resource, fields in sources:
+            try:
+                reply = await _read_json(
+                    client,
+                    url,
+                    resource,
+                    {"$format": "json", "$select": ",".join(fields), "$top": "1"},
+                )
+                if not isinstance(reply.get("value"), list):
+                    failed.append(label)
+            except ODataIssue as exc:
+                if exc.http_status in (401, 403):
+                    return "Доступ отклонён. Проверьте пользователя и права чтения."
+                failed.append(label)
+    return (
+        "1С доступна для чтения."
+        if not failed
+        else "Не удалось прочитать — " + ", ".join(failed)
+    )
