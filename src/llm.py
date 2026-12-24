@@ -295,6 +295,16 @@ async def stream_reply(
         owner_scope = (
             report_id is not None
             or bool(focus)
+            or (
+                settings.uses_yandex
+                and bool(
+                    re.search(
+                        r"сводк|отч[её]т|выручк|продаж|марж|прибыл|себестоим|прогноз|реализаци|остатк|заказ|возврат|сырь|товар|выпуск",
+                        prompt,
+                        re.I,
+                    )
+                )
+            )
             or is_owner_request(prompt)
             or (
                 has_owner_context(context)

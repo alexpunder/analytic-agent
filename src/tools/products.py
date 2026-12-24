@@ -8,8 +8,9 @@ from pydantic import Field
 from src.analytics.sales_projection import Level
 from src.integrations.marketplaces.rask_data import RaskError
 from src.reports.assortment import collect_catalog, historical_article, latest
-from src.reports.owners.base import ID
+from src.reports.owners.base import ID, Date
 from src.reports.owners.discussion import TextFilter
+from src.reports.owners.periods import Kind, Relative
 from src.reports.owners.presentation import CHANNELS
 from src.reports.owners.summary import OwnerReportView, ReportFactView, report_view
 from src.reports.product_forecast import create_projection, get_projection
@@ -261,7 +262,9 @@ async def product_facts(
     )
 
 
-def register_products(registry, store, *, active_report=None, active_forecast=None):
+def register_products(
+    registry, store, *, active_report=None, active_forecast=None, resolve=None
+):
     """Зарегистрировать общий для MCP и чата инструмент чтения и сбора по запросу."""
 
     async def analyze_products(
@@ -284,6 +287,9 @@ def register_products(registry, store, *, active_report=None, active_forecast=No
         sort_by: Sort = "revenue",
         direction: Direction = "desc",
         limit: Limit = 10,
+        start: Date | None = None,
+        kind: Kind = "week",
+        period: Relative | None = None,
     ) -> OwnerReportView:
         """Показать товары, продажи и прогноз к рабочей сводке. Без ID используется сводка этого диалога.
 
@@ -304,6 +310,9 @@ def register_products(registry, store, *, active_report=None, active_forecast=No
             sort_by: Для rank выбери units (штуки), revenue (рубли), margin_percent, returned или stock.
             direction: asc для наименьших, desc для наибольших значений.
             limit: От 1 до 10 строк рейтинга.
+            start: Начало отчётного периода вместо report_id.
+            kind: Тип периода для start или period.
+            period: last_closed или current вместо start. Для нового прогноза без контекста используется прошлая неделя.
 
         Returns:
             run с ID и датами, facts с выручкой в ₽, продажами в штуках и ссылкой
@@ -311,6 +320,24 @@ def register_products(registry, store, *, active_report=None, active_forecast=No
             сопоставления или данных верни пояснение из notice.
         """
         try:
+            if (start or period) and report_id:
+                return OwnerReportView(
+                    notice="Для выбора укажите один период или одну версию."
+                )
+            if resolve and (
+                start
+                or period
+                or (action == "predict" and not report_id and not active_report)
+            ):
+                view = await resolve(
+                    period=period or (None if start else "last_closed"),
+                    calendar_kind=kind,
+                    week_start=start if kind == "week" else None,
+                    month_start=start if kind != "week" else None,
+                )
+                if not view.run or view.run.status != "ready":
+                    return view
+                report_id = view.run.id
             if not (report_id or active_report):
                 return OwnerReportView(notice="Уточните период для анализа товаров.")
             if (

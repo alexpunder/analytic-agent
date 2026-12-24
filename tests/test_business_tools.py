@@ -215,3 +215,22 @@ async def test_planning_requires_confirmed_unique_products(tmp_path, monkeypatch
     assert len(answer.facts) == 2 and "Проверить срок" in answer.notice
     assert "Выпуск" in answer.facts[0].text and "закупке" in answer.facts[1].text
     create.assert_awaited_once()
+
+
+@pytest.mark.anyio
+async def test_repeated_operation_is_scoped_to_one_agent_turn():
+    from src.tools.registry import ToolRegistry
+
+    calls = []
+
+    async def collect(day: int = 1):
+        calls.append(day)
+        return len(calls)
+
+    tools = ToolRegistry()
+    tools.register(collect, sequential=True, creates_local_snapshot=True)
+    invoke = tools.agent_tools(reuse_results=True)[0].function
+    assert await invoke() == await invoke(day=1) == 1
+    assert await invoke(day=2) == 2
+    assert await tools.agent_tools(reuse_results=True)[0].function() == 3
+    assert calls == [1, 2, 1]

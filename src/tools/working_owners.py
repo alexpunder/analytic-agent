@@ -299,6 +299,7 @@ def register_working_owner_tools(
         archive,
         active_report=focus[0] if focus else None,
         active_forecast=active_forecast,
+        resolve=create_owner_report,
     )
 
     if app.production_planning_enabled:
