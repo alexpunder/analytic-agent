@@ -160,3 +160,45 @@ def test_forecast_window_and_meaning():
     )
     assert "25 шт." in lines[0]
     assert "не гарантирует" in lines[1] and "абсолютных ошибок" in lines[2]
+
+
+def test_materials_distinguish_purchase_and_need():
+    from datetime import date
+    from decimal import Decimal as D
+    from types import SimpleNamespace as Record
+
+    from src.reports.production_plan import material_balance
+
+    plan = Record(
+        items={
+            "mat": Record(unit="г", label="Сырьё"),
+            "product": Record(label="Изделие"),
+        }
+    )
+    row = Record(
+        key="mat",
+        week=date(2026, 1, 5),
+        demand=D(100),
+        opening=D(20),
+        receipts=D(10),
+        shortage=D(70),
+        quantity=D(75),
+        order_by=None,
+        issues=[],
+        timing=None,
+        requirements=[Record(parent="product", quantity=D(100))],
+    )
+    line = material_balance(plan, row)
+    assert all(
+        v in line
+        for v in (
+            "Изделие",
+            "потребность 100 г",
+            "начало 20 г",
+            "поступления 10 г",
+            "дефицит 70 г",
+            "партии 75 г",
+        )
+    )
+    row.opening = None
+    assert "начало нет данных" in material_balance(plan, row)

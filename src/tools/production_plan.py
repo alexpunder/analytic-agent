@@ -10,6 +10,7 @@ from src.reports.demand_forecast import ForecastToolResult
 from src.reports.production_plan import (
     ProductionPlanStore,
     summarize_line,
+    summarize_materials,
     summarize_plan,
     summarize_validation,
 )
@@ -22,8 +23,22 @@ def register_production_plan_tool(
     async def get_production_plan(
         plan_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None,
         sku: Annotated[str, Field(min_length=1, max_length=100)] | None = None,
+        materials: bool = False,
+        week: date | None = None,
+        position: Annotated[int, Field(ge=1)] | None = None,
     ) -> ForecastToolResult:
-        """Показать сохранённый план выпуска, сырья и закупок по ID или последний план."""
+        """Прочитать локальную версию плана без изменения заказов. Валовая потребность, дефицит и закупка различаются. При отсутствии версии возвращается пояснение.
+
+        Args:
+            plan_id: Ссылка plan_id предыдущего результата. Без неё последняя версия.
+            sku: Ключ позиции в плане. По умолчанию все позиции.
+            materials: Вернуть только сырьё с остатками, поступлениями, нормами и единицами.
+            week: Для сырья понедельник недели по Москве включительно, YYYY-MM-DD. По умолчанию весь горизонт.
+            position: Номер материала из ответа с единицы, вместо ключа SKU.
+
+        Returns:
+            Текст с предупреждениями, plan_id и число строк fact_count. Если строк нет, число равно нулю. Первые 30 строк сырья, без объединения единиц.
+        """
         if plan_id:
             saved = await store.get(plan_id)
         else:
@@ -31,6 +46,8 @@ def register_production_plan_tool(
             saved = recent[0] if recent else None
         if saved is None:
             return ForecastToolResult(text="Сохранённый план недоступен.", fact_count=0)
+        if materials or week or position:
+            return summarize_materials(saved, sku, week, position)
         return summarize_plan(saved, sku)
 
     registry.register(get_production_plan)
@@ -81,6 +98,28 @@ async def verified_plan_reply(registry, prompt, previous_plan_id):
     id_ = next(iter(plan_ids), previous_plan_id)
     key = next(iter(keys), None)
     week = next(iter(weeks), None)
+    if re.search(r"сырь|материал|закуп", prompt, re.I) and not re.search(
+        r"риск|ограничен|сверк|проверь", prompt, re.I
+    ):
+        match = re.search(r"материал\w*\s*№?\s*(\d+)", prompt, re.I)
+        local = re.search(r"\b(\d\d)\.(\d\d)\.(\d{4})\b", prompt)
+        try:
+            day = (
+                date.fromisoformat(week)
+                if week
+                else date(int(local[3]), int(local[2]), int(local[1]))
+                if local
+                else None
+            )
+        except ValueError:
+            return ForecastToolResult(text="Проверьте дату недели.", fact_count=0)
+        return await tools["get_production_plan"](
+            plan_id=id_,
+            sku=key,
+            materials=True,
+            week=day,
+            position=int(match[1]) if match else None,
+        )
     if week and not (key and id_):
         return ForecastToolResult(
             text="Для ответа за конкретную неделю укажите ID плана и полный SKU.",

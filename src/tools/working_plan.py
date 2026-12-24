@@ -162,12 +162,15 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
                 if row.quantity is not None
                 else "расчёт недоступен"
             )
+            text = f"{action} с {row.week:%d.%m.%Y} · {item.label[:120]} — {value}. {' '.join(row.issues)}"
+            if row.role == "purchase":
+                from src.reports.production_plan import material_balance
+
+                text = material_balance(plan, row)
             facts.append(
                 ReportFactView(
                     id=f"plan-{len(facts)}",
-                    text=f"{action} с {row.week:%d.%m.%Y} · {item.label[:120]} — {value}. {' '.join(row.issues)}"[
-                        :500
-                    ],
+                    text=text[:500],
                     section="Проект выпуска и сырья",
                     source_refs=(plan.id,),
                 )

@@ -353,3 +353,70 @@ def summarize_plan(saved: SavedPlan, sku: str | None = None) -> ForecastToolResu
     return ForecastToolResult(
         text="\n\n".join(lines), fact_count=count, plan_id=plan.id
     )
+
+
+def material_balance(plan, row):
+    """Показать исходные поля недели, не вычитая уже учтённые поступления повторно."""
+    item = plan.items[row.key]
+
+    def qty(value):
+        return "нет данных" if value is None else f"{value:f} {escape(item.unit)}"
+
+    sources = ", ".join(
+        f"{escape(plan.items[x.parent].label)} ({qty(x.quantity)})"
+        for x in row.requirements[:5]
+    )
+    text = (
+        f"{row.week:%d.%m.%Y} · {escape(item.label)} · валовая потребность {qty(row.demand)}. "
+        f"Расчётный остаток на начало {qty(row.opening)}, поступления {qty(row.receipts)}, "
+        f"дефицит {qty(row.shortage)}, к закупке с учётом партии {qty(row.quantity)}."
+    )
+    if sources:
+        text += " На выпуск — " + sources + "."
+        if len(row.requirements) > 5:
+            text += " Показаны первые пять изделий."
+    if row.order_by:
+        text += f" Заказать к {row.order_by:%d.%m.%Y}."
+    if row.timing and row.timing.early_gap:
+        text += " Ранний дефицит " + qty(row.timing.early_gap) + "."
+    if row.issues:
+        text += " " + escape("; ".join(row.issues))
+    return text
+
+
+def summarize_materials(saved, sku=None, week=None, position=None):
+    """Баланс конкретной версии, с устойчивой нумерацией материалов и уточнением недели."""
+    plan = saved.plan
+    purchases = sorted(
+        (r for r in plan.rows if r.role == "purchase"), key=lambda r: (r.week, r.key)
+    )
+    keys = sorted({r.key for r in purchases})
+
+    def missing(reason):
+        return ForecastToolResult(text=reason, plan_id=plan.id, fact_count=0)
+
+    if position is not None:
+        if not 1 <= position <= len(keys) or sku and sku != keys[position - 1]:
+            return missing("Уточните один номер материала в этом плане.")
+        sku = keys[position - 1]
+    matches = [
+        r
+        for r in purchases
+        if (not sku or r.key == sku) and (not week or r.week == week)
+    ]
+    if not matches:
+        return missing("В плане нет таких строк сырья. Уточните материал и неделю.")
+    lines = [
+        "**Сырьё по плану**. Потребность указана до зачёта запасов. Объём закупки — расчёт, требуется проверка сроков.",
+        *review_flags(plan),
+    ]
+    numbers = {k: n for n, k in enumerate(keys, 1)}
+    for r in matches[:30]:
+        lines.append(f"- Материал №{numbers[r.key]} · " + material_balance(plan, r))
+    if len(matches) > 30:
+        lines.append(
+            f"Показано 30 из {len(matches)} строк. Назовите номер материала или дату понедельника. Материалов в плане {len(keys)}."
+        )
+    return ForecastToolResult(
+        text="\n\n".join(lines), plan_id=plan.id, fact_count=len(matches[:30])
+    )

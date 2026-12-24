@@ -17,9 +17,24 @@ from src.tools.analysis import TITLES, tasks
 async def investigate(runtime, history, status):
     intent = current.get()
     jobs = tasks(intent)
+    funcs = {d.name: d.function for d in runtime.tools.definitions}
+    if (
+        not jobs
+        and intent
+        and "plan" in intent.actions
+        and "forecast" in intent.actions
+        and not intent.period
+        and "plan_products" in funcs
+        and not intent.article
+        and not intent.plan_id
+    ):
+        from src.reports.owners.focus import forecast_focus, report_focus
+
+        focus = report_focus(history)
+        if focus and forecast_focus(history, focus[0]):
+            jobs = ["plan_products"]
     if not jobs:
         return None
-    funcs = {d.name: d.function for d in runtime.tools.definitions}
     messages = [ModelRequest(parts=[UserPromptPart(intent.prompt)])]
     result = []
     ident = None
@@ -30,7 +45,8 @@ async def investigate(runtime, history, status):
     if len(jobs) > 11:
         raise PeriodIssue("Разделите задачу на два запроса.")
     for step, name in enumerate(jobs, 1):
-        progress.get()(f"Шаг {step} из {len(jobs)} · {TITLES[name]}")
+        title = TITLES.get(name, "Выпуск и сырьё")
+        progress.get()(f"Шаг {step} из {len(jobs)} · {title}")
         call = ToolCallPart(name, {})
         view = await funcs[name]()
         if view.run:
@@ -63,7 +79,11 @@ async def investigate(runtime, history, status):
     messages.append(
         ModelResponse(
             parts=[TextPart(text)],
-            metadata={"owner_report_id": ident, "owner_grounding_policy": POLICY},
+            metadata={
+                "owner_report_id": ident,
+                "owner_grounding_policy": POLICY,
+                "production_plan_id": view.plan_id,
+            },
         )
     )
     history.extend(messages)
