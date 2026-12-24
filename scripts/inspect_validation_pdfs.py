@@ -61,5 +61,5 @@ def inspect(path):
     }
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:] != ["--prepare"]:
     print(json.dumps(reference() if len(sys.argv) == 1 else inspect(Path(sys.argv[1]))))

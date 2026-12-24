@@ -9,7 +9,7 @@ from src.integrations.onec.odata_products import CostSale
 from src.reports.assortment import Catalog, abc
 from src.reports.owners.models import OwnerReport
 from src.validation.archive import PERIODS, compare
-from src.validation.coverage import MARKETS
+from src.validation.coverage import DIRECT, MARKETS
 from src.validation.direct import direct, ratio, rounded, values
 from src.validation.documents import documents, inspect_pdf
 from src.validation.markets import markets, reconcile, splits
@@ -215,7 +215,15 @@ def reference(report, control):
 
 
 def analytics(run):
-    result = {"markets": markets(run), "periods": {}}
+    result = {
+        "markets": markets(run),
+        "periods": {},
+        "invoices": {
+            ch: run.read("invoice-" + ch)
+            for ch in DIRECT
+            if "invoice-" + ch in run.meta["files"]
+        },
+    }
     for key in PERIODS:
         if key not in run.meta["files"]:
             continue
@@ -224,10 +232,43 @@ def analytics(run):
         catalog = Catalog.model_validate(data["catalog"])
         sales = [CostSale.model_validate(s) for s in data["sales"]]
         row = evaluate(run, key, report, catalog, sales)
+        span = report.context.periods.current
+        if span.start.year == 2026 and "books" in run.meta["files"]:
+            for channel, docs in result["invoices"].items():
+                amounts = [
+                    x for x in docs if str(span.start) <= x["date"] <= str(span.end)
+                ]
+                if not amounts:
+                    continue
+                actual = sum((s.revenue for s in sales if s.channel == channel), D(0))
+                checks = row["direct"]["checks"]
+                ref = next(x for x in checks if x["metric"] == channel + "/lines")
+                checks.extend(
+                    [
+                        compare(
+                            channel + "/headers",
+                            sum(D(x["expected"]) for x in amounts),
+                            ref["actual"],
+                        ),
+                        compare(
+                            channel + "/stock_rows",
+                            sum(
+                                D(x["actual"])
+                                for x in amounts
+                                if x["actual"] is not None
+                            ),
+                            actual,
+                        ),
+                    ]
+                )
+        row["positions"] = len(catalog.rows)
         row["pdf"] = documents(run, key, report, catalog)
         row["presentation"] = inspect_pdf(run, key, report, catalog)
         if key == "w49":
-            row["reference"] = reference(report, inspect_pdf(run, None, None, None))
+            row["reference"] = reference(
+                report,
+                run.read("reference") if "reference" in run.meta["files"] else {},
+            )
         result["periods"][key] = row
         print("Проверен", key, flush=True)
     return result

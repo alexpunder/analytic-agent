@@ -34,6 +34,9 @@ def test_improvement_requires_disjoint_windows():
     for offset in (0, 1, 4):
         for name in ("last_week", "mean_4", "current", "challenger"):
             loss = D(1 if name == "challenger" else 3)
-            scores[group, "gate/" + name].add([loss], [D(0)])
+            scores[group, "gate/" + name].add([loss + D(1)], [D(1)])
             dates[group, HOLDOUT + offset * WEEK, name] = loss
         assert decision(group, scores, dates)["accepted"] == (offset == 4)
+    for result in scores.values():
+        result.actual = D(0)
+    assert not decision(group, scores, dates)["accepted"]

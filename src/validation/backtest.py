@@ -12,7 +12,7 @@ from src.analytics.sales_projection import (
     select_forecast,
 )
 from src.integrations.onec.odata import MOSCOW
-from src.validation.archive import checksum
+from src.validation.archive import PERIODS, checksum
 from src.validation.collect import END
 from src.validation.coverage import mondays
 from src.validation.series import HOLDOUT
@@ -109,6 +109,14 @@ def saved_forecasts(run, series):
         for s in series
         for h in HORIZONS
     }
+    anchor = next((k for k in PERIODS if k in run.meta["files"]), None)
+    if not anchor:
+        return {}
+    bindings = {
+        x["key"]: checksum(x["scope_id"].encode())
+        for x in run.read(anchor)["report"]["context"]["bindings"]
+        if x["mode"] == "live"
+    }
     records = {}
     for source in ("first", "second", "prior"):
         if source not in run.meta["files"]:
@@ -118,6 +126,19 @@ def saved_forecasts(run, series):
                 continue
             forecast = Projection.model_validate(row["data"])
             item = index.get(forecast.key)
+            channel = forecast.channel
+            if channel in ("wb", "ozon", "yandex"):
+                required = {"rask-" + channel}
+            else:
+                required = {"retail-odata", "onec-product-lines"}
+                if channel != "retail":
+                    required.add("onec-" + channel)
+            same = all(
+                k in bindings and bindings[k] == row["bindings"].get(k)
+                for k in required
+            )
+            if not same:
+                item = None
             stats = Errors()
             if item:
                 for day, predicted in forecast.predictions.items():
@@ -129,6 +150,7 @@ def saved_forecasts(run, series):
                 "horizon": forecast.horizon,
                 "early": forecast.captured.astimezone(MOSCOW).date() < forecast.cutoff,
                 "matched_key": bool(item),
+                "same_binding": same,
                 "closed": stats.n == forecast.horizon,
             }
     return records

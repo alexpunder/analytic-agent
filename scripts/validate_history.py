@@ -12,6 +12,7 @@ def main():
         "action",
         choices=(
             "collect",
+            "assemble",
             "seal",
             "analytics",
             "forecast",
@@ -32,20 +33,30 @@ def main():
             "stock",
             "samples",
             "series",
-            "retry",
+            "invoices",
             "reports",
         ),
         default="all",
     )
     parser.add_argument("--include", action="append", default=[])
     parser.add_argument("--anchor")
+    parser.add_argument("--reports-from", action="append", default=[])
     from src.validation.archive import PERIODS
 
     parser.add_argument("--period", choices=PERIODS, action="append")
     args = parser.parse_args()
     if args.action == "collect" and not args.live:
         parser.error("Для сбора укажите --live")
-    run = Run.open(args.run, create=args.action == "collect")
+    run = Run.open(args.run, create=args.action in ("collect", "assemble"))
+    if args.action == "assemble":
+        if not args.include or run.meta.get("sealed"):
+            parser.error("Нужен открытый набор и --include с исходными данными")
+        run.meta.setdefault("scope", Run.open(args.include[0]).meta["scope"])
+        for name in args.include:
+            run.include(Run.open(name))
+        for name in args.reports_from:
+            run.import_reports(Run.open(name), set(PERIODS) - run.meta["files"].keys())
+        return
     if args.action == "collect":
         from src.validation.collect import collect
 
@@ -57,6 +68,19 @@ def main():
     elif args.action == "seal":
         for other in args.include:
             run.include(Run.open(other))
+        if (
+            "w49" in run.meta["files"]
+            and "reference" not in run.meta["files"]
+            and not run.meta.get("sealed")
+        ):
+            from pathlib import Path
+
+            from src.validation.documents import inspect_pdf
+
+            if any(Path("docs").glob("*ЛПР*.pdf")):
+                run.put("reference", inspect_pdf(run, None, None, None))
+            else:
+                run.issue("reference", "missing")
         run.seal()
     else:
         from src.validation.pipeline import execute

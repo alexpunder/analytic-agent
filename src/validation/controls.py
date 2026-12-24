@@ -18,6 +18,9 @@ from src.validation.collect import archive
 
 
 def previous(run):
+    from src.core.config import AppSettings
+
+    owner = AppSettings().owner_id
     for name, file in (
         ("first", "real-w51.sqlite3"),
         ("second", "ag-real/owners.db"),
@@ -35,6 +38,8 @@ def previous(run):
             values = []
             for kind, ctx, data, t in rows:
                 ctx = json.loads(ctx)
+                if ctx.get("owner_id") != ("ag-eval" if name == "second" else owner):
+                    continue
                 values.append(
                     {
                         "kind": kind,
@@ -48,7 +53,8 @@ def previous(run):
                         "data": json.loads(data),
                     }
                 )
-            run.put(name, values)
+            if values:
+                run.put(name, values)
 
 
 def books(run, service):
@@ -98,6 +104,69 @@ async def invoices(settings, period, profile):
                 for r in docs.values()
             ]
         return records
+
+
+async def invoice_detail(run, service):
+    """Найти конкретные накладные с отличием суммы заголовка от строк запасов."""
+    from collections import defaultdict
+    from datetime import date
+    from decimal import Decimal
+
+    from src.integrations.onec.odata_products import (
+        MAX_BATCH_LINES,
+        PRODUCT_LINE_FIELDS,
+        SHIPMENT_RESOURCE,
+        _by_key,
+        _Line,
+    )
+    from src.validation.archive import compare
+
+    period = DateSpan(start=date(2026, 1, 1), end=date(2026, 12, 23))
+    settings = service.onec
+    profile = service._local_profiles()[0]
+    if not profile or not settings.permits_report(period.start, period.end):
+        run.issue("invoice_detail", "scope")
+        return
+    base = settings.endpoint()
+    async with open_odata_client(
+        settings, base, None, shipments=True, products=True, weekly=True
+    ) as client:
+        for rule in profile.rules:
+            key = "invoice-" + rule.domain
+            if key in run.meta["files"]:
+                continue
+            try:
+                docs = await read_shipment_headers(client, base, period, rule)
+                sums = defaultdict(Decimal)
+                seen = set()
+                async for raw in _by_key(
+                    client,
+                    base,
+                    SHIPMENT_RESOURCE + "_Запасы",
+                    PRODUCT_LINE_FIELDS,
+                    docs,
+                    MAX_BATCH_LINES,
+                ):
+                    item = _Line.model_validate(raw)
+                    if (item.reference, item.number) in seen:
+                        raise ValueError("Повтор строки")
+                    seen.add((item.reference, item.number))
+                    sums[item.reference] += item.total
+                run.put(
+                    key,
+                    [
+                        {
+                            "date": row.date.date(),
+                            **compare(
+                                checksum(row.id.bytes), row.amount, sums.get(row.id)
+                            ),
+                        }
+                        for row in docs.values()
+                    ],
+                )
+                print(key, len(docs), flush=True)
+            except ValueError as exc:
+                run.issue(key, getattr(exc, "code", type(exc).__name__))
 
 
 async def controls(run, service):

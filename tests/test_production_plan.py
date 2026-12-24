@@ -132,6 +132,8 @@ def test_independent_replay_catches_altered_quantity():
     changed = plan.model_copy(update={"rows": (wrong, *plan.rows[1:])})
     failures = [c for c in verify(forecast, inputs, changed) if c["status"] == "diff"]
     assert len(failures) == 1 and failures[0]["metric"].endswith("/quantity")
+    with pytest.raises(ValueError):
+        verify(forecast, inputs, plan.model_copy(update={"forecast_skus": ()}))
 
 
 def test_plan_explodes_only_net_production_and_moves_planned_lots_forward():

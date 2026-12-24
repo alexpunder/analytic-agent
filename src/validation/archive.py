@@ -126,10 +126,14 @@ class Run:
         save(self.folder / "manifest.json", self.meta)
 
     def issue(self, key, reason):
+        if self.meta.get("sealed"):
+            raise ValueError("Набор уже закрыт")
         self.meta["issues"][key] = reason
         self.update()
 
     def put(self, key, data):
+        if not re.fullmatch(r"[a-z0-9_-]+", key):
+            raise ValueError("Недопустимый ключ входа")
         if key in self.meta["files"] or self.meta.get("sealed"):
             raise ValueError("Вход уже зафиксирован")
         path = self.folder / (key + ".json")
@@ -142,16 +146,22 @@ class Run:
         self.update()
 
     def read(self, key):
+        if not re.fullmatch(r"[a-z0-9_-]+", key):
+            raise ValueError("Недопустимый ключ входа")
         record = self.meta["files"][key]
         raw = (self.folder / (key + ".json")).read_bytes()
         if checksum(raw) != record["digest"]:
             raise ValueError(f"Контрольная сумма {key} изменилась")
         return json.loads(raw, parse_float=Decimal)
 
-    def include(self, other):
+    def include(self, other, keys=None):
         if self.meta.get("sealed") or self.meta.get("scope") != other.meta.get("scope"):
             raise ValueError("Разные профили или набор закрыт")
         for key, entry in other.meta["files"].items():
+            if keys is not None and key not in keys:
+                continue
+            if not re.fullmatch(r"[a-z0-9_-]+", key):
+                raise ValueError("Недопустимый ключ входа")
             if (
                 key in self.meta["files"]
                 and self.meta["files"][key]["digest"] != entry["digest"]
@@ -161,10 +171,23 @@ class Run:
             filename = key + ".json"
             (self.folder / filename).write_bytes((other.folder / filename).read_bytes())
             self.meta["files"][key] = entry
-        self.meta["issues"].update(other.meta["issues"])
+        self.meta["issues"].update(
+            {k: v for k, v in other.meta["issues"].items() if keys is None or k in keys}
+        )
+        self.update()
+
+    def import_reports(self, other, keys):
+        self.include(other, keys)
+        for key in keys:
+            if key in other.meta["files"]:
+                self.meta.setdefault("source_runs", {})[key] = other.meta["run"]
         self.update()
 
     def seal(self):
+        if self.meta.get("sealed") and self.meta["sealed"] != checksum(
+            encode(self.meta["files"])
+        ):
+            raise ValueError("Состав набора изменился")
         for k in self.meta["files"]:
             self.read(k)
         if not self.meta["files"]:
@@ -182,5 +205,25 @@ class Run:
             raise ValueError(
                 f"Изменился результат {key}. Сохраните новую версию отдельно."
             )
-        save(path, payload)
+        proof = path.with_suffix(".sha256")
+        if proof.exists() and proof.read_text("ascii") != digest:
+            raise ValueError("Нарушена контрольная сумма результата")
+        if not path.exists():
+            save(path, payload)
+        if not proof.exists():
+            proof.write_text(digest, encoding="ascii")
         return digest
+
+    def verified(self, key):
+        """Проверить привязку результата к текущим входам и его контрольную сумму."""
+        path = self.folder / (key + ".result.json")
+        raw = path.read_bytes()
+        value = json.loads(raw)
+        digest = checksum(raw)
+        if (
+            self.meta.get("sealed") != checksum(encode(self.meta["files"]))
+            or value["inputs"] != self.meta["sealed"]
+            or path.with_suffix(".sha256").read_text("ascii") != digest
+        ):
+            raise ValueError("Результат не соответствует зафиксированному набору")
+        return value["data"], digest

@@ -57,10 +57,11 @@ def markets(run):
     files = run.meta["files"]
     if {"first", "second"} <= files.keys():
         versions = [
-            [x for x in run.read(key) if x["kind"] == "catalog"][-1]
+            [x for x in run.read(key) if x["kind"] == "catalog"]
             for key in ("first", "second")
         ]
-        result["catalog_changes"] = catalog_deltas(*versions)
+        if all(versions):
+            result["catalog_changes"] = catalog_deltas(*(v[-1] for v in versions))
     sheets = run.read("sheets") if "sheets" in files else {}
     for market in MARKETS:
         checks = []

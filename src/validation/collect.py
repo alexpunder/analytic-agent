@@ -76,20 +76,6 @@ def service_for(run):
     return service
 
 
-async def retry_catalogs(run, service):
-    """Сохранить новую версию при технической ошибке, исходная остаётся для сверки."""
-    for key in PERIODS:
-        if key not in run.meta["files"] or "retry-" + key in run.meta["files"]:
-            continue
-        data = run.read(key)
-        if any("HTTP" in w for w in data["catalog"]["warnings"]):
-            cat = await collect_catalog(service.store, data["report"]["id"])
-            if not any("HTTP" in w for w in cat.warnings):
-                run.put("retry-" + key, cat.model_dump(mode="json"))
-            else:
-                run.issue("retry-" + key, "http")
-
-
 async def reports(run, service, periods=PERIODS):
     for k in periods:
         if k in run.meta["files"]:
@@ -209,14 +195,16 @@ async def collect(run, part="all", periods=None):
         await asyncio.gather(
             markets(run, service, sellers), history(run, service, profile)
         )
-    if part == "retry":
-        await retry_catalogs(run, service)
     if part in ("all", "sources"):
         from src.validation.cache import seed
 
         seed(service, profile)
         await asyncio.gather(reports(run, service), markets(run, service, sellers))
         await history(run, service, profile)
+    if part in ("all", "invoices"):
+        from src.validation.controls import invoice_detail
+
+        await invoice_detail(run, service)
     if part in ("all", "controls"):
         from src.validation.controls import controls
 

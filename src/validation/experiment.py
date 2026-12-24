@@ -124,7 +124,7 @@ def decision(group, totals, dates):
             dates[group, day, "challenger"] < dates[group, day, name] for name in refs
         ):
             wins.append(day)
-    accepted = len(wins) >= 2 and proposed.n > 0
+    accepted = len(wins) >= 2 and proposed.n > 0 and proposed.actual > 0
     for name in refs:
         ref = totals[group, "gate/" + name]
         accepted = (

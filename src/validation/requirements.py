@@ -25,6 +25,18 @@ def order_inputs(forecast, inputs, plan):
     ]
     if len({s.sku for s in selected}) != len(selected) or not selected:
         raise ValueError("Неоднозначный состав прогноза")
+    if (
+        inputs.stock_at != forecast.target_start
+        or len(selected) != len(plan.forecast_skus)
+        or {s.sku for s in selected} != set(plan.forecast_skus)
+    ):
+        raise ValueError("Разные дата остатков или товары прогноза и плана")
+    weeks = {forecast.target_start + i * WEEK for i in range(forecast.horizon_weeks)}
+    if any(
+        len(s.points) != len(weeks) or {p.week_start for p in s.points} != weeks
+        for s in selected
+    ):
+        raise ValueError("Пропущены или повторяются недели прогноза")
     graph = TopologicalSorter()
     todo = [s.sku for s in selected]
     visited = set()

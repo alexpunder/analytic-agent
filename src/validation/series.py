@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from src.validation.archive import checksum
 from src.validation.collect import END
-from src.validation.coverage import MARKETS, WEEK, coverage, weekly
+from src.validation.coverage import DAY, MARKETS, WEEK, coverage, weekly
 
 HOLDOUT = date(2025, 12, 22)
 ZERO = Decimal(0)
@@ -48,7 +48,7 @@ class Series:
             "zeros": sample.count(0),
             "negative": sum(v < 0 for v in sample),
             "gaps": (last - first) // WEEK + 1 - len(sample),
-            "type": self.segment(END + WEEK),
+            "type": self.segment(END + DAY),
             "large_spikes": [
                 str(d) for d, v in self.points.items() if mean and v > 5 * mean
             ],

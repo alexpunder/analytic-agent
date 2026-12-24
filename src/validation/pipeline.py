@@ -22,6 +22,8 @@ def execute(run, action):
 
         print("production", run.result("production", production(run)))
     if action in ("protocol", "replay"):
-        from src.validation.protocol import protocol
+        from src.validation.protocol import markdown, protocol
 
-        print("protocol", run.result("protocol", protocol(run)))
+        value = protocol(run)
+        print("protocol", run.result("protocol", value))
+        (run.folder / "protocol.md").write_text(markdown(run, value), encoding="utf-8")

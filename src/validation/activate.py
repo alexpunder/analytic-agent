@@ -1,6 +1,5 @@
 """Явная публикация локального индекса. Записи доступны только для совпадающих привязок."""
 
-import json
 import sqlite3
 from contextlib import closing
 from decimal import localcontext
@@ -29,15 +28,13 @@ def candidate_score(series, h, method):
 
 
 def activate_plans(run):
-    result = json.loads((run.folder / "production.result.json").read_bytes())
-    if not run.meta.get("sealed") or result["inputs"] != run.meta["sealed"]:
-        raise ValueError("Разные входы планирования")
+    result, _ = run.verified("production")
     inputs = {r["body"]["id"]: r["body"] for r in run.read("plans")}
     with closing(sqlite3.connect(BASE / "evidence.sqlite3")) as db, db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS plan_checks(id TEXT,revision TEXT,scope TEXT,checked INTEGER,exceptions INTEGER,PRIMARY KEY(id,revision,scope))"
         )
-        for record in result["data"]["archived"]:
+        for record in result["archived"]:
             plan = inputs[record["plan"]]
             db.execute(
                 "INSERT OR REPLACE INTO plan_checks VALUES(?,?,?,?,?)",
@@ -52,22 +49,19 @@ def activate_plans(run):
 
 
 def activate(run, anchor):
+    if run.meta["scope"] != anchor.meta["scope"]:
+        raise ValueError("Разные профили")
+    for key in run.meta["files"]:
+        run.read(key)
     if (run.folder / "production.result.json").is_file() and "plans" in run.meta[
         "files"
     ]:
         activate_plans(run)
         if not (run.folder / "forecast.result.json").is_file():
             return
-    if run.meta["scope"] != anchor.meta["scope"]:
-        raise ValueError("Разные профили")
     reference = next(k for k in PERIODS if k in anchor.meta["files"])
     report = OwnerReport.model_validate(anchor.read(reference)["report"])
-    raw = (run.folder / "forecast.result.json").read_bytes()
-    result = json.loads(raw)
-    if not run.meta.get("sealed") or result["inputs"] != run.meta["sealed"]:
-        raise ValueError("Другая выборка")
-    digest = checksum(raw)
-    data = result["data"]
+    data, digest = run.verified("forecast")
     if data["selection"] != checksum((run.folder / "selection.json").read_bytes()):
         raise ValueError("Версия методов изменилась")
     rows = []

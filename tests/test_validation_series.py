@@ -40,3 +40,10 @@ def test_history_classification():
     assert classify([0, 2] * 10) == "intermittent"
     assert classify([1] * 104) == "regular"
     assert classify(list(range(1, 53)) * 2) == "seasonal"
+
+
+def test_final_segment_uses_last_complete_week():
+    from src.validation.series import END, Series
+
+    history = {END + DAY - i * WEEK: 1 for i in range(1, 10)}
+    assert Series("retail", "channel", "*", history).describe()["type"] == "regular"
