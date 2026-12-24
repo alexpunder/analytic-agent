@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Msi)
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
 $folder = Join-Path (Resolve-Path "$PSScriptRoot/../../data").Path ("verify-" + [guid]::NewGuid().ToString("N"))
+$null = New-Item -ItemType Directory -Force -Path $folder
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase($package, 0)
 $view = $db.OpenView("SELECT Directory_, Target FROM Shortcut")
@@ -12,6 +13,9 @@ while ($null -ne ($row = $view.Fetch())) { $targets[$row.StringData(1)] = $row.S
 foreach ($name in @("DesktopFolder", "ProgramMenuFolder")) {
     if ($targets[$name] -ne "[TARGETDIR]Svodka.exe") { throw "Shortcut $name" }
 }
+$view = $db.OpenView("SELECT UpgradeCode FROM Upgrade")
+$view.Execute()
+if ($view.Fetch().StringData(1) -ne "{45E3ED27-4F69-4F77-8165-C1EC87CC5229}") { throw "UpgradeCode" }
 $process = Start-Process msiexec.exe -ArgumentList "/a ""$package"" /qn TARGETDIR=""$folder"" /norestart" -WindowStyle Hidden -PassThru -Wait
 if ($process.ExitCode) { throw "msiexec $($process.ExitCode)" }
 $files = Get-ChildItem -LiteralPath $folder -Recurse -File
@@ -23,9 +27,17 @@ foreach ($component in @("Svodka.exe", "Svodka-cli.exe", "lib\PySide6\plugins\pl
     if (-not (Test-Path -LiteralPath (Join-Path $folder $component))) { throw "Missing $component" }
 }
 $env:LOCALAPPDATA = Join-Path $folder "isolated"
+$legacy = Join-Path $env:LOCALAPPDATA "Svodka"
+$null = New-Item -ItemType Directory -Path "$legacy/inputs" -Force
+Set-Content -LiteralPath "$legacy/inputs/sentinel.txt" -Value "legacy" -Encoding ASCII
 $env:PYDANTIC_AI_NO_BANNER = "1"
 & "$folder\Svodka-cli.exe" self-test
 if ($LASTEXITCODE) { throw "Self-test failed" }
+if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "legacy") { throw "Profile migration" }
+Set-Content -LiteralPath "$folder/inputs/sentinel.txt" -Value "local" -Encoding ASCII
+& "$folder/Svodka-cli.exe" schedule --working --execute --use-profile
+if ($LASTEXITCODE -or (Test-Path -LiteralPath "$folder/data/last-release.txt")) { throw "Schedule must be disabled" }
+if ((Get-Content -LiteralPath "$folder/inputs/sentinel.txt") -ne "local") { throw "Existing profile changed" }
 [pscustomobject]@{
     extraction = $folder
     bytes = ($files | Measure-Object Length -Sum).Sum
