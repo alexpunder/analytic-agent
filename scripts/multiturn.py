@@ -13,14 +13,17 @@ from scripts.agent_field_score import contains, metrics, normalize
 from scripts.agent_questions import copy_profile
 from scripts.desktop_cases import synthetic
 from scripts.multiturn_cases import dialogues
+from scripts.multiturn_field import free_dialogues
 from src.agent.budget import evaluation
 from src.agent.runtime import create_runtime
 from src.chat.actions import archive
 from src.chat.history import open_dialog
 from src.chat.messages import new_dialog
 from src.chat.turn import Chat
+from src.reports.assortment import latest
 from src.reports.owners.focus import last_view
 from src.reports.owners.hybrid import HybridWeekService
+from src.reports.product_forecast import selection
 from src.tools.calendar import resolved
 from src.tools.products import archived_projection
 
@@ -117,7 +120,7 @@ async def grade(chat, answer, row, goal, span, start):
 
 async def run_series(folder, phase, paid=False):
     """Не передавать эталоны модели. При отказе сохранять исходную попытку."""
-    real = phase in ("before", "after")
+    real = phase in ("before", "after", "field")
     with ExitStack() as stack:
         if paid:
             meter = Measure(stack.enter_context(evaluation(JOURNAL, folder.name)))
@@ -148,11 +151,13 @@ async def run_series(folder, phase, paid=False):
         else:
             stack.enter_context(synthetic(fixed=True))
             runtime = create_runtime()
-        for key, path in dialogues(phase):
+        for key, path in free_dialogues() if phase == "field" else dialogues(phase):
             if phase == "language" and key not in ("C03", "C04"):
                 continue
             chat = Chat(runtime, new_dialog())
             span = None
+            level = None
+            last_forecast = None
             for index, (goal, question) in enumerate(path, 1):
                 if ":" in goal:
                     span, goal = goal.split(":")
@@ -160,19 +165,59 @@ async def run_series(folder, phase, paid=False):
                     chat.dialog = await open_dialog(runtime.memory, chat.dialog.id)
                 start = len(chat.dialog.history)
                 answer, _, row = await turn(chat, question)
+                row["pending"] = (getattr(answer, "dialogue", None) or {}).get(
+                    "pending"
+                )
+                row["execution"] = getattr(answer, "execution", None)
+                row["version"] = answer.owner_report_id
+                row["model"] = "qwen4-35b-a3b" if paid else None
                 usage = (
                     meter.usage()
                     if paid
                     else {"uncertain": False, "http": 0, "charge": 0}
                 )
                 checks = await grade(chat, answer, row, goal, span, start)
+                if goal.startswith("f") or goal == "plan_pair":
+                    if "групп" in question:
+                        level = "group"
+                    elif "канала" in question:
+                        level = "channel"
+                    elif "TEA5" in question or "этого товара" in question:
+                        level = "product"
+                    last_forecast = answer.forecast_ref
+                    if last_forecast:
+                        catalog = await latest(
+                            archive(runtime.settings),
+                            answer.owner_report_id,
+                            version=last_forecast.catalog_id,
+                        )
+                        product = next(r for r in catalog.rows if r.article == "TEA5")
+                        horizon = 4 if goal == "plan_pair" else int(goal[1:])
+                        row["expected_selection"] = last_forecast.key == selection(
+                            product, level, horizon
+                        )
+                    else:
+                        row["expected_selection"] = False
+                if goal == "review":
+                    row["same_forecast"] = bool(
+                        last_forecast and answer.forecast_ref == last_forecast
+                    )
+                if goal == "rank":
+                    row["order"] = [
+                        r["article"]
+                        for r in getattr(answer, "selection", {}).get("rows", [])
+                    ] == ["TEA6", "TEA5", "TEA4"]
                 record = row | {
                     "case": f"{key}-{index}",
                     "goal": goal,
                     "span": span,
                     "meter": usage,
                     "checks": checks,
-                    "valid": all(checks.values()),
+                    "valid": all(checks.values())
+                    and all(
+                        row.get(k, True)
+                        for k in ("order", "expected_selection", "same_forecast")
+                    ),
                 }
                 write_record(folder / "cases.jsonl", record)
                 if not real and not record["valid"]:
@@ -218,7 +263,8 @@ def summary(path: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=["work", "before", "after", "blind", "holdout", "language"]
+        "phase",
+        choices=["work", "before", "after", "blind", "holdout", "language", "field"],
     )
     parser.add_argument("series", type=int)
     parser.add_argument("--paid", action="store_true")
