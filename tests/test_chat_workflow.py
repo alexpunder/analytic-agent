@@ -188,3 +188,17 @@ def test_summary_cards_calendar():
         "01.07.2026 – 31.12.2026",
         "01.01.2026 – 31.12.2026",
     ]
+
+
+def test_four_buttons_with_no_date_inputs():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from src.ui.summaries import render_summaries
+render_summaries(lambda card:st.session_state.update(chosen=card.kind))
+""").run(timeout=25)
+    assert not app.exception and len(app.button) == 4 and not app.date_input
+    for i, kind in enumerate(("week", "month", "half_year", "year")):
+        app.button[i].click().run(timeout=15)
+        assert not app.exception and app.session_state.chosen == kind

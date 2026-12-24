@@ -388,4 +388,21 @@ async def test_quick_summary_without_llm(service, monkeypatch, index, tmp_path):
         assert report_focus(saved.history) == (result.owner_report_id,)
         ids.add(result.owner_report_id)
     assert len(ids) == 1
+    from src.tools.working_owners import working_chat_tools
+
+    monkeypatch.setattr(
+        "src.tools.working_owners.working_report_service", lambda *a, **kw: service
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.periods.moscow_today", lambda: date(2025, 12, 22)
+    )
+    tools = {
+        t.name: t.function
+        for t in working_chat_tools(runtime, report_focus(saved.history)).definitions
+    }
+    same = await tools["create_owner_report"](
+        calendar_kind=card.kind, period="last_closed"
+    )
+    assert same.run.id == result.owner_report_id
+    assert (await tools["get_owner_report"](metric="revenue")).run.id == same.run.id
     read.assert_awaited_once()
