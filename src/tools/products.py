@@ -67,6 +67,9 @@ def projection_facts(run, projection):
         f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
         for day, value in sorted(projection.predictions.items())[:12]
     )
+    from src.reports.forecast_review import explain
+
+    lines.extend(explain(projection)[: max(0, 15 - len(lines))])
     return OwnerReportView(
         run=report_view(run, None).run,
         forecast_ref=ForecastRef(
@@ -131,7 +134,15 @@ async def product_facts(
     if not run or not report:
         return OwnerReportView(notice="Сводка недоступна.")
     progress.get()("Проверяю товарные данные…")
-    if action == "history":
+    from src.chat.intents import current
+    from src.chat.selection import remember
+
+    task = current.get()
+    if task and task.catalog_id:
+        catalog = await latest(store, report.id, version=task.catalog_id)
+        if not catalog or catalog.report_id != report.id:
+            return OwnerReportView(notice="Закреплённая версия каталога недоступна.")
+    elif action == "history":
         if channel not in {"wb", "ozon", "yandex"} or not query or not query.strip():
             return OwnerReportView(
                 notice="Для истории РАСК укажите точный артикул и одну площадку."
@@ -164,6 +175,8 @@ async def product_facts(
         )
     term = (query or "").strip()
     rows = matching_products(catalog, query, channel, level)
+    if task and task.uid:
+        rows = [r for r in rows if r.uid == task.uid]
     if not rows:
         return OwnerReportView(notice="В товарном отчёте нет подходящих позиций.")
     if (
@@ -177,6 +190,8 @@ async def product_facts(
             clarification_required=True,
             notice=f"Уточните один товар и канал. Варианты — {choices}",
         )
+    if len(rows) == 1:
+        remember(catalog, rows)
     facts = []
     notice = None
     attachment = None
@@ -261,6 +276,7 @@ async def product_facts(
         selected = sorted(
             known, key=lambda x: getattr(x, sort_by), reverse=direction == "desc"
         )[:limit]
+        remember(catalog, selected)
         for r in selected:
             warning = (
                 r.coverage + " "
@@ -279,7 +295,7 @@ async def product_facts(
         facts=tuple(facts),
         notice=notice,
         product_action=attachment,
-        show_all=margin_below is not None or action in {"trend", "rank"},
+        show_all=margin_below is not None or action in {"trend", "rank", "read"},
     )
     if action == "trend":
         return with_chart(view, lambda: product_trend(row))
@@ -348,6 +364,76 @@ def register_products(
             сопоставления или данных верни пояснение из notice.
         """
         try:
+            from src.chat.intents import current
+
+            if intent := current.get():
+                if (
+                    action == "predict"
+                    and "forecast" not in intent.actions
+                    or action == "collect"
+                    and "refresh" not in intent.actions
+                ):
+                    return OwnerReportView(
+                        notice="Подтвердите новый сбор данных или прогноз."
+                    )
+                if (
+                    report_id
+                    and report_id != active_report
+                    and report_id not in intent.prompt
+                ):
+                    return OwnerReportView(notice="Уточните версию для анализа.")
+                if intent.channel:
+                    channel = intent.channel
+                if intent.article:
+                    query = intent.article
+                    level = "product"
+                import re
+
+                if match := re.search(r"топ[ -]?(\d+)", intent.prompt, re.I):
+                    limit = int(match[1])
+                    if not 1 <= limit <= 10:
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="В чате доступны от одной до десяти позиций рейтинга.",
+                        )
+                    action = "rank"
+                    if "units" in intent.metrics:
+                        sort_by = "units"
+                if action == "predict":
+                    s = intent.prompt.lower()
+                    if "групп" in s or "категори" in s:
+                        level = "group"
+                    elif "товар" in s or intent.article:
+                        level = "product"
+                        if not query or query.casefold() not in s and not intent.uid:
+                            return OwnerReportView(
+                                clarification_required=True,
+                                notice="Уточните один товар и канал для прогноза.",
+                            )
+                    elif level == "group" or (
+                        level == "channel" and not intent.channel
+                    ):
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="Уточните товар, группу или весь канал.",
+                        )
+                    span = re.search(r"на (\d+) недел", s)
+                    if span and int(span[1]) != horizon:
+                        return OwnerReportView(
+                            clarification_required=True,
+                            notice="Уточните горизонт. Доступны 1, 4, 8, 13 и 26 недель.",
+                        )
+                if intent.uid and action == "rank":
+                    action = "read"
+                if active_report and not intent.period:
+                    start, period = None, None
+                if intent.period:
+                    start, period, kind, report_id = (
+                        intent.period.start,
+                        None,
+                        intent.period.kind,
+                        None,
+                    )
             if (start or period) and report_id:
                 return OwnerReportView(
                     notice="Для выбора укажите один период или одну версию."

@@ -44,3 +44,41 @@ def test_cutoff_and_incomplete():
     ]:
         with pytest.raises(ValueError):
             report_request(**({"today": today} | args))
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("Собери сводку за прошлую неделю", "14.12.2026–20.12.2026"),
+        ("позапрошлая неделя", "07.12.2026–13.12.2026"),
+        ("первое полугодие 2025 года", "01.01.2025–30.06.2025"),
+        ("с начала текущего месяца по вчера", "01.12.2026–23.12.2026"),
+        ("за прошлый год", "01.01.2025–31.12.2025"),
+        ("в ноябре", "01.11.2026–30.11.2026"),
+        ("за февраль 2024", "01.02.2024–29.02.2024"),
+        ("за 14.12.2026–20.12.2026", "14.12.2026–20.12.2026"),
+    ],
+)
+def test_named_period(query, expected):
+    from src.tools.calendar import parse_period
+
+    assert parse_period(query, today=date(2026, 12, 24)).label == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "за вчера",
+        "за последние 7 дней",
+        "с понедельника",
+        "за текущую неделю",
+        "за 06.12.2026–14.12.2026",
+        "за 12 декабря",
+        "прошлый месяц или прошлая неделя",
+    ],
+)
+def test_period_rejected(query):
+    from src.tools.calendar import PeriodIssue, parse_period
+
+    with pytest.raises(PeriodIssue):
+        parse_period(query, today=date(2026, 12, 24))

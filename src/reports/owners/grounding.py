@@ -28,13 +28,16 @@ def is_owner_request(prompt: str) -> bool:
 
 def owner_parts(messages: list[ModelMessage]) -> list[ToolReturnPart]:
     """Вернуть фактические ответы инструментов отчёта из сообщений."""
+    from src.tools.analysis import TITLES
+
     return [
         part
         for message in messages
         for part in message.parts
         if isinstance(part, ToolReturnPart)
         and (
-            part.tool_name in OWNER_TOOLS
+            part.tool_name in TITLES
+            or part.tool_name in OWNER_TOOLS
             or part.tool_name
             in {DISCUSSION_TOOL, "analyze_products", "compare_revenue", "plan_products"}
         )
@@ -53,6 +56,22 @@ def has_owner_context(messages: list[ModelMessage]) -> bool:
 def _literal(text: str) -> str:
     text = " ".join(text.split())
     return re.sub(r"([\\`*_{}\[\]<>|])", r"\\\1", text)
+
+
+def valid_choice(view, draft, *, allow_empty=False):
+    clean = draft.strip()
+    fenced = _JSON_BLOCK.fullmatch(clean)
+    try:
+        ids = InsightSelection.model_validate_json(
+            fenced[1] if fenced else clean
+        ).fact_ids
+    except ValueError:
+        return False
+    return (
+        (bool(ids) or allow_empty)
+        and len(ids) <= 3
+        and set(ids) <= {f.id for f in view.facts}
+    )
 
 
 def owner_answer(
@@ -107,12 +126,15 @@ def owner_answer(
             raise ValueError("Недопустимый выбор фактов")
         limit = ""
     except ValueError:
-        ids = () if discussion else tuple(facts)[:3]
+        ids = ()
         limit = (
             ""
             if discussion
-            else "\n\nВыбор фактов моделью не подтверждён. Показано шаблонное резюме."
+            else "\n\nВыбор показателей не подтверждён. Уточните показатель и разрез."
         )
+    if view.forecast_ref and facts:
+        ids = tuple(dict.fromkeys([next(iter(facts)), *ids]))
+        limit = ""
     if view.show_all:
         ids = tuple(facts)
         limit = ""
@@ -134,7 +156,17 @@ def owner_answer(
         if isinstance(run.period, MonthPeriod)
         else "Недельный отчёт по подключённым источникам",
     }[run.mode]
-    text = f"{label} за **{period}**, версия {run.revision}.{completeness[run.data_status]} ID: `{run.id}`."
+    state = completeness[run.data_status]
+    if (
+        run.mode == "hybrid"
+        and run.data_status == "partial"
+        and view.notice
+        and view.notice.startswith("Выручка за ")
+    ):
+        state = ""
+    if isinstance(run.period, MonthPeriod) and run.period.partial:
+        state = " Календарный период ещё не закрыт." + state
+    text = f"{label} за **{period}**, версия {run.revision}.{state} ID: `{run.id}`."
     if run.mode == "live":
         text += " Рабочие данные, бизнес-приёмка ожидается."
     if ids:

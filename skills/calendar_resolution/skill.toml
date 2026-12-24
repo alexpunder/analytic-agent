@@ -1,0 +1,4 @@
+name = "calendar_resolution"
+description = "Период по Москве"
+version = "2.0"
+required_tools = ["resolve_period"]

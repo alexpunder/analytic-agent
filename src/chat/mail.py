@@ -21,13 +21,29 @@ def mail_request(prompt, dialog):
         r"\b(?:отправь|пришли|перешли|вышли|отправить|отослать)\b", prompt, re.I
     ):
         return None
-    if not re.search("почт|отч[её]т|сводк|пдф|pdf|@", prompt, re.I):
+    if re.search(
+        r"\bне\s+(?:отправ|присыл|перешл|пришл)", prompt, re.I
+    ) or not re.search("почт|e-?mail|@", prompt, re.I):
         return None
+    from src.tools.calendar import PeriodIssue, parse_period
+
+    try:
+        requested = parse_period(re.sub(r"\S+@\S+", "", prompt))
+    except PeriodIssue as exc:
+        return Message(role="assistant", content=str(exc))
     reference = next(
         (
             m
             for m in reversed(dialog.messages)
-            if m.get("attachment") and m.get("owner_report_id")
+            if m.get("attachment")
+            and m.get("owner_report_id")
+            and (
+                not requested
+                or f"_{requested.start}_{requested.end}_"
+                in (m.get("document_name") or "")
+            )
+            and (not re.search("сводк", prompt, re.I) or not m.get("product_action"))
+            and (not re.search("товарн", prompt, re.I) or m.get("product_action"))
         ),
         None,
     )

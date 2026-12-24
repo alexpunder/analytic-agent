@@ -81,6 +81,11 @@ def register_working_owner_tools(
     app = runtime.settings
     archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
 
+    from src.chat.intents import current as request_scope
+    from src.tools.calendar import PeriodIssue, register_calendar
+
+    register_calendar(registry, archive)
+
     async def create_owner_report(
         week_start: Date | None = None,
         period: Relative | None = None,
@@ -125,6 +130,22 @@ def register_working_owner_tools(
             service = working_report_service(
                 app, archive, database=runtime.memory.database
             )
+            task = request_scope.get()
+            if task and task.period:
+                calendar_kind = task.period.kind
+                week_start = task.period.start if calendar_kind == "week" else None
+                month_start = task.period.start if calendar_kind != "week" else None
+                through = task.period.end if calendar_kind != "week" else None
+                period = None
+            if task and "refresh" in task.actions:
+                refresh = True
+                if not task.period:
+                    if not focus:
+                        return OwnerReportView(
+                            notice="Для обновления выберите отчёт или период.",
+                            clarification_required=True,
+                        )
+                    week_start = month_start = period = through = None
             kind = calendar_kind or ("month" if month_start else "week")
             day = week_start or month_start
             if refresh and not day and not period and focus:
@@ -153,6 +174,12 @@ def register_working_owner_tools(
                 return OwnerReportView(
                     notice="Дата начала не соответствует выбранному периоду."
                 )
+            if intent := request_scope.get():
+                intent.check_request(request, refresh=refresh)
+                if "open" in intent.actions:
+                    return await get_owner_report(
+                        section=section, metric=metric, dimension=dimension
+                    )
             if not (
                 service.onec.enabled or service.marketplace.rask_mode != "disabled"
             ):
@@ -160,9 +187,12 @@ def register_working_owner_tools(
                     notice="Подключите источники в настройках приложения."
                 )
             run = await service.resolve_owner_report(request, refresh=refresh)
+        except PeriodIssue as exc:
+            return OwnerReportView(notice=str(exc), clarification_required=True)
         except RaskError:
             return OwnerReportView(
-                notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках."
+                notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках.",
+                clarification_required=True,
             )
         except OwnerReportBusy:
             return OwnerReportView(
@@ -203,6 +233,40 @@ def register_working_owner_tools(
         Returns:
             ID, состояние и проверенные факты выбранного снимка.
         """
+        intent = request_scope.get()
+        if (
+            intent
+            and selection == "latest"
+            and not any(
+                k in intent.prompt.lower() for k in ("последн", "архив", "свеж")
+            )
+        ):
+            selection = "active"
+        if intent and intent.period:
+            versions = await archive.recent_ready(all_versions=True)
+            match = next(
+                (
+                    v
+                    for v in versions
+                    if intent.period.matches(v.period)
+                    and (not report_id or v.id == report_id)
+                ),
+                None,
+            )
+            if not match:
+                return OwnerReportView(
+                    notice="Готовой версии за "
+                    + intent.period.label
+                    + " нет. Попросите собрать сводку."
+                )
+            report_id = match.id
+        elif (
+            intent
+            and report_id
+            and report_id not in focus
+            and report_id not in intent.prompt
+        ):
+            return OwnerReportView(notice="Уточните версию в этом диалоге.")
         if report_id is None and selection != "latest":
             index = 1 if selection == "previous" else 0
             if len(focus) <= index:
@@ -268,6 +332,34 @@ def register_working_owner_tools(
                 notice="Укажите для каждого периода дату или версию."
             )
 
+        intent = request_scope.get()
+        if intent:
+            if intent.period:
+                start, kind, period, report_id = (
+                    intent.period.start,
+                    intent.period.kind,
+                    None,
+                    None,
+                )
+            elif focus:
+                start, period, report_id = None, None, focus[0]
+            elif report_id and report_id not in intent.prompt:
+                return OwnerReportView(notice="Уточните период сводки.")
+            if intent.reference:
+                reference_start, reference_id = intent.reference.start, None
+            elif (
+                "верси" in intent.prompt.lower()
+                and baseline == "selected"
+                and len(focus) > 1
+            ):
+                reference_start, reference_id = None, focus[1]
+            else:
+                reference_start, reference_id, baseline = None, None, intent.baseline
+            if intent.channel:
+                channel = intent.channel
+            if intent.baseline != "previous":
+                baseline = intent.baseline
+
         async def resolve(ident, day, index, relative=None):
             if day or relative:
                 service = working_report_service(
@@ -281,6 +373,19 @@ def register_working_owner_tools(
                     if service.onec.enabled
                     else None,
                 )
+                if intent := request_scope.get():
+                    intent.check_request(req, reference=bool(index))
+                    if "open" in intent.actions:
+                        span = intent.reference if index else intent.period
+                        match = next(
+                            (
+                                v
+                                for v in await archive.recent_ready(all_versions=True)
+                                if span.matches(v.period)
+                            ),
+                            None,
+                        )
+                        return await archive.get(match.id) if match else None
                 run = await service.resolve_owner_report(req)
                 ident = run.id
             elif not ident and index < len(focus):
@@ -302,6 +407,8 @@ def register_working_owner_tools(
             if detail != "channels":
                 return deviation_facts(current, baseline, detail, channel)
             return compare_revenue_facts(current, baseline, base)
+        except PeriodIssue as error:
+            return OwnerReportView(notice=str(error), clarification_required=True)
         except (ValueError, sqlite3.Error, OSError):
             return OwnerReportView(
                 notice="Не удалось получить сопоставимые отчёты. Проверьте периоды и подключение."
@@ -328,6 +435,11 @@ def register_working_owner_tools(
         resolve=create_owner_report,
     )
 
+    from src.tools.analysis import register_analysis
+
+    register_analysis(
+        registry, app, archive, focus, active_forecast, create_owner_report
+    )
     if app.production_planning_enabled:
         from src.tools.working_plan import register_working_plan
 

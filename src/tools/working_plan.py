@@ -49,7 +49,26 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
             return OwnerReportView(
                 notice="Для выпуска нужен отчёт и актуальный прогноз товара."
             )
+        from src.chat.intents import current
+
+        intent = current.get()
+        if intent and (
+            report_id
+            and report_id != active_report
+            or not any(a in intent.actions for a in ("plan", "scenario"))
+            and not active_forecast
+        ):
+            return OwnerReportView(
+                notice="Уточните прогноз и версию отчёта для плана выпуска."
+            )
         try:
+            if (
+                intent
+                and active_forecast
+                and "прогноз" in intent.prompt.lower()
+                and not intent.article
+            ):
+                items = None
             pinned = None
             if items is None:
                 if ident == active_report and active_forecast:
@@ -78,6 +97,20 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
                     if row.channel == pinned.channel
                     and selection(row, "product", horizon) == pinned.key
                 ]
+                if (
+                    intent
+                    and intent.article
+                    and selected
+                    and intent.article.casefold()
+                    not in {
+                        selected[0].article.casefold(),
+                        selected[0].label.casefold(),
+                    }
+                ):
+                    return OwnerReportView(
+                        clarification_required=True,
+                        notice="Указанный товар не совпадает с прогнозом.",
+                    )
                 if len(selected) != 1:
                     return OwnerReportView(notice="Уточните один товар в прогнозе.")
             else:

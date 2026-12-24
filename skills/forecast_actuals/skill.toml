@@ -1,0 +1,4 @@
+name = "forecast_actuals"
+description = "Сверка с фактом"
+version = "2.0"
+required_tools = ["evaluate_forecast"]

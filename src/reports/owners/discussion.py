@@ -88,6 +88,9 @@ def methodology_facts(report: OwnerReport, metric: str) -> OwnerReportView:
             )
 
     formulas = {
+        "cost": "Сумма затрат по строкам с ценой калькулятора, для площадок используется себестоимость РАСК. Отсутствующую цену нельзя заменить нулём.",
+        "operating_profit": "В расчёт РАСК дополнительно входят расходы площадки. Это не валовая маржа.",
+        "sale_checks": "Число чеков продаж, без чеков возврата.",
         "average_check": "Выручка розницы / число чеков продажи.",
         "items_per_check": "Количество товаров и услуг / число чеков продажи.",
         "revenue": "Продажи по первичному источнику канала с учётом возвратов. Для РАСК используется реализация до СПП.",
@@ -149,6 +152,8 @@ def snapshot_facts(
     metric: str,
     dimension: str,
 ) -> OwnerReportView:
+    from src.reports.owners.coverage import coverage_notice
+
     facts = []
     sources = {source.id: source for source in report.sources}
     exact_metrics = (
@@ -269,7 +274,11 @@ def snapshot_facts(
     return OwnerReportView(
         run=snapshot_ref(report),
         facts=tuple(facts),
-        notice=NO_MATCH if not facts else None,
+        notice=NO_MATCH
+        if not facts
+        else coverage_notice(report)
+        if section == SectionId.SUMMARY and not metric and not dimension
+        else None,
     )
 
 

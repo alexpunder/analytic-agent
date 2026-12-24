@@ -19,7 +19,10 @@ from src.reports.owners.summary import OwnerReportView, ReportFactView
 from src.tools.registry import ToolRegistry
 
 
-def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(monkeypatch):
+@pytest.mark.parametrize("bad_replies", [0, 1, 2])
+def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(
+    monkeypatch, bad_replies
+):
     requests = []
     tools = ToolRegistry()
 
@@ -69,7 +72,7 @@ def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(monkey
             }
             reason = "tool_calls"
         else:
-            assert len(requests) == 2
+            assert len(requests) <= 3
             assert payload["response_format"]["type"] == "json_schema"
             assert payload["tool_choice"] == "none"
             assert any(
@@ -77,6 +80,8 @@ def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(monkey
                 for row in payload["messages"]
             )
             message = {"role": "assistant", "content": '{"fact_ids":["test-fact"]}'}
+            if len(requests) - 1 <= bad_replies:
+                message["content"] = '{"fact_ids":["invented-999"]}'
             reason = "stop"
         return httpx2.Response(
             200,
@@ -120,12 +125,17 @@ def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(monkey
                 )
             ]
         )
+        assert "999" not in answer and len(requests) == (3 if bad_replies else 2)
+        assert status.corrections == int(bool(bad_replies))
+        if bad_replies == 2:
+            assert "100 ₽" not in answer and not status.fact_count
+            return
         assert "Выручка 100 ₽" in answer
         assert status.fact_count == 1
         assert status.model_usage == {
-            "input_tokens": 60,
-            "output_tokens": 10,
-            "requests": 2,
+            "input_tokens": 30 * len(requests),
+            "output_tokens": 5 * len(requests),
+            "requests": len(requests),
         }
 
     asyncio.run(run())

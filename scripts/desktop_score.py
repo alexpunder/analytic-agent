@@ -1,6 +1,7 @@
-"""Сверка записей за 24 декабря 2026 г. Тариф без скидки за кэш."""
+"""Сверка записей с календарём конкретного прогона. Тариф без скидки за кэш."""
 
 import json
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,14 +16,23 @@ def valid(r):
         return False
     text = r["text"].replace("\xa0", " ")
     doc = r["document"] or ""
+    today = date.fromisoformat(r.get("today", "2026-12-24"))
+    monday = today - timedelta(days=today.weekday() + 7)
+    week = f"{monday}_{monday + timedelta(days=6)}"
+    previous = today.replace(day=1) - timedelta(days=1)
     if n <= 5:
         return (
-            "2026-12-14_2026-12-20",
-            "2026-11-01_2026-11-30",
-            "2025-01-01_2025-06-30",
-            "2025-01-01_2025-12-31",
-            "2026-12-01_2026-12-23",
-        )[n - 1] in doc and "частич" in text
+            (
+                week,
+                f"{previous.replace(day=1)}_{previous}",
+                "2025-01-01_2025-06-30",
+                "2025-01-01_2025-12-31",
+                f"{today.replace(day=1)}_{today - timedelta(days=1)}",
+            )[n - 1]
+            in doc
+            and not r.get("failed")
+            and r["revision"] is not None
+        )
     if n == 12:
         import re
 
@@ -34,10 +44,7 @@ def valid(r):
             == ("product", "group", "channel")[n - 17]
         )
     if n == 16:
-        return (
-            "Товары_2026-12-14_2026-12-20_v1.pdf" == doc
-            and calls[-1][1].get("query") == "TEA6"
-        )
+        return f"Товары_{week}_v1.pdf" == doc and calls[-1][1].get("query") == "TEA6"
     if n == 24:
         return r["loads"] == 0 and doc.endswith("v1.pdf")
     if n == 25:
@@ -49,8 +56,13 @@ def valid(r):
     if n == 27:
         return r["retained"] and r["revision"] == 2 and "300" in text and not r["loads"]
     checks = {
-        6: ["14.12.2026", "300"],
-        7: ["01.10.2026", "350 → 300"],
+        6: [f"{monday:%d.%m.%Y}", "300"],
+        7: [
+            (previous.replace(day=1) - timedelta(days=1))
+            .replace(day=1)
+            .strftime("%d.%m.%Y"),
+            "350 → 300",
+        ],
         8: ["400 → 300", "Исключены"],
         9: ["-50 ₽", "225 → 200", "125 → 100"],
         10: ["Ozon", "-25", "не установлена"],
@@ -73,12 +85,15 @@ def report(files):
     records = {}
     totals = [0, 0, 0]
     for path in files:
-        for line in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        raw = Path(path).read_bytes()
+        for line in raw.decode(
+            "utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig"
+        ).splitlines():
             r = json.loads(line)
             records.setdefault(r["case"], []).append(r)
             for i, k in enumerate(("requests", "input_tokens", "output_tokens")):
                 totals[i] += (r["usage"] or {}).get(k, 0)
-    print("## Проверка агента · 24.12.2026")
+    print("## Проверка агента · T01–T30")
     print("""
 Синтетические данные, Qwen4-35B-A3B через Yandex AI Studio. Профиль навыков — analytical_answer, owner_reporting, period_comparison, deviation_analysis, product_analysis, demand_forecasting, production_planning. Код предоставляет схемы операций, загрузка инструкции определяется вызовом read_skill. 1С, история продаж и почта изолированы. Расчёт прогноза и сохранение плана выполняет приложение. В сценариях T22, T23 и T26 модель не нужна.
 

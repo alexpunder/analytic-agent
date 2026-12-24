@@ -7,7 +7,6 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from src.core.config import PROJECT_ROOT, AppSettings
 from src.integrations.marketplaces.config import MarketplaceSettings
@@ -55,7 +54,6 @@ from src.reports.owners.calendar_data import (
 from src.reports.owners.constants import (
     COST_LIMITATIONS,
     COST_REVENUE_MISMATCH,
-    TIMEZONE,
     ChannelId,
 )
 from src.reports.owners.hybrid_sections import (
@@ -160,7 +158,9 @@ class HybridWeekService:
         except ODataIssue:
             retail_scope = "unconfigured"
         market = self.marketplace
-        as_of = datetime.now(ZoneInfo(TIMEZONE)).date()
+        from src.reports.owners.periods import moscow_today
+
+        as_of = moscow_today()
         monthly = isinstance(request, MonthlyOwnerReportRequest)
         periods = (
             build_monthly_periods(request, as_of=as_of)

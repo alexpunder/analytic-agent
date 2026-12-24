@@ -70,6 +70,13 @@ def yandex_provider(
 ) -> tuple[OpenAIProvider, str]:
     """Создать клиент без повторных платных запросов и внешних перенаправлений."""
     key, folder = settings.credentials()
+    from src.agent.budget import active
+
+    budget = active.get()
+    hooks = {"request": [require_ai_studio]}
+    if budget:
+        hooks["request"].append(budget.before)
+        hooks["response"] = [budget.after]
     return OpenAIProvider(
         openai_client=AsyncOpenAI(
             api_key=key,
@@ -81,7 +88,7 @@ def yandex_provider(
                 transport=transport,
                 trust_env=False,
                 follow_redirects=False,
-                event_hooks={"request": [require_ai_studio]},
+                event_hooks=hooks,
             ),
         )
     ), f"gpt://{folder}/{MODEL}"

@@ -125,6 +125,14 @@ class Preferences(QDialog):
                     text("При смене адреса сервера введите пароль заново.", "hint")
                 )
             if section == ONEC:
+                key = "ONEC_ODATA_ARCHIVE_2025"
+                self.fields[key] = QCheckBox(
+                    "Использовать архив 1С за 2025 год при наличии доступа"
+                )
+                self.fields[key].setChecked(
+                    self.values.get(key, "").lower() in {"true", "1", "yes"}
+                )
+                box.addWidget(self.fields[key])
                 box.addWidget(
                     text(
                         "Только чтение по HTTPS. Для нового подключения доступны отчёты с начала позапрошлого года.",
@@ -176,7 +184,11 @@ class Preferences(QDialog):
                 "SVODKA_AUTO_SEND": str(self.auto.isChecked()).lower(),
             }
         return {
-            key: w.currentText() if isinstance(w, QComboBox) else w.text()
+            key: str(w.isChecked()).lower()
+            if isinstance(w, QCheckBox)
+            else w.currentText()
+            if isinstance(w, QComboBox)
+            else w.text()
             for key, w in self.fields.items()
         }
 

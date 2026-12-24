@@ -1,0 +1,4 @@
+name = "stock_coverage"
+description = "Покрытие запасами"
+version = "2.0"
+required_tools = ["check_stock"]

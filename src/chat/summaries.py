@@ -71,10 +71,20 @@ async def run_card(runtime, card, history):
             else "Не удалось собрать сводку. Проверьте подключения.",
             failed=True,
         )
+    from src.tools.calendar import resolved
+
+    if not resolved(card.request).matches(report.context.periods.current):
+        return Message(
+            role="assistant",
+            content="Архив вернул другую дату. Сводка не открыта.",
+            failed=True,
+        )
     view = snapshot_facts(report, SectionId.SUMMARY, "", "")
     text = f"**{card.title} · {card.dates}**. {DATA_STATES[report.data_status]}."
     if view.facts:
         text += "\n\n" + "\n".join(f"- {fact.text}" for fact in view.facts[:3])
+    if view.notice:
+        text += "\n\n" + view.notice
     answer = Message(
         role="assistant", content=text, owner_report_id=run.id, attachment=True
     )

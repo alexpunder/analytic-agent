@@ -1,0 +1,4 @@
+name = "outlier_review"
+description = "Аномалии продаж"
+version = "2.0"
+required_tools = ["detect_anomaly"]

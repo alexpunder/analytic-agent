@@ -254,5 +254,6 @@ def deviation_facts(
     return OwnerReportView(
         run=snapshot_ref(report),
         facts=tuple(facts),
+        show_all=True,
         notice="Показаны только сопоставимые изменения. Причина по этим данным не установлена.",
     )

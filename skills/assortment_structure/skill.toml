@@ -1,0 +1,4 @@
+name = "assortment_structure"
+description = "Концентрация и ABC/XYZ"
+version = "2.0"
+required_tools = ["classify_products"]

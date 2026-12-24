@@ -11,14 +11,17 @@ from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
+from src.chat.intents import current, understand
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
+from src.chat.selection import bind, capture, selection
 from src.chat.summaries import run_card
 from src.chat.visuals import builders
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
 from src.reports.owners.grounding import owner_parts
+from src.tools.calendar import PeriodIssue
 
 
 @dataclass
@@ -51,6 +54,11 @@ class Chat:
             ]
         )
         await self.runtime.memory.save_conversation(self.dialog)
+        from src.reports.owners.periods import moscow_today, turn_day
+
+        day_token = turn_day.set(moscow_today())
+        row_token = selection.set({})
+        intent_token = current.set(None)
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
@@ -58,7 +66,38 @@ class Chat:
                 notify("Подбираю сводку за выбранный период…")
                 answer = await run_card(self.runtime, card, history)
             else:
-                notify("Анализирую запрос…")
+                from src.chat.actions import archive
+                from src.reports.owners.focus import report_focus
+
+                focus = report_focus(history)
+                active = (
+                    await archive(self.runtime.settings).status(focus[0])
+                    if focus
+                    else None
+                )
+                intent = understand(prompt, active.period if active else None)
+                if (
+                    intent.period
+                    and intent.period.kind != "week"
+                    and "open" not in intent.actions
+                ):
+                    from src.chat.intents import available_period
+                    from src.integrations.onec.odata import ODataSettings
+
+                    cfg = ODataSettings()
+                    if cfg.enabled and cfg.report_through:
+                        intent = available_period(
+                            intent, cfg.report_through, moscow_today()
+                        )
+                intent = bind(intent, self.dialog.messages, focus)
+                current.set(intent)
+                prompt = intent.prompt
+                requested = intent.period
+                notify(
+                    f"Период запроса · {requested.label}"
+                    if requested
+                    else "Анализирую запрос…"
+                )
                 status = ReplyStatus()
                 text = []
                 async for part in stream_reply(
@@ -67,8 +106,22 @@ class Chat:
                     chunk(part)
                     text.append(part)
                 view = last_view(history[first:])
+                if (
+                    requested
+                    and view
+                    and view.run
+                    and view.run.status == "ready"
+                    and not requested.matches(view.run.period)
+                ):
+                    raise PeriodIssue(
+                        f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
+                    )
                 answer = assistant_message("".join(text), status, view)
+                capture(answer, view, intent, focus, history)
                 parts = owner_parts(history[first:])
+                from src.chat.evidence import trace
+
+                await trace(self.runtime.settings, answer, parts)
                 if (
                     answer.owner_report_id
                     and not answer.product_action
@@ -82,12 +135,24 @@ class Chat:
                     )
                 ):
                     answer.attachment = True
+                if (
+                    answer.owner_report_id
+                    and not answer.product_action
+                    and "report" in intent.actions
+                    and re.search("собери|подготовь|сформируй|pdf|пдф", prompt, re.I)
+                    and not re.search("без (?:pdf|пдф)", prompt, re.I)
+                ):
+                    answer.attachment = True
+                if re.search("без (?:pdf|пдф)|только текст", prompt, re.I):
+                    answer.attachment = False
                 if answer.owner_report_id:
                     notify("Готовлю показатели для чата…")
                     await illustrate(self.runtime.settings, answer, prompt, view)
             if answer.attachment:
                 await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
+        except PeriodIssue as exc:
+            answer = Message(role="assistant", content=str(exc))
         except asyncio.CancelledError:
             answer = Message(
                 role="assistant", failed=True, content="Выполнение отменено."
@@ -115,6 +180,9 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            selection.reset(row_token)
+            current.reset(intent_token)
+            turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)
         self.dialog.messages[-1] = answer.saved()

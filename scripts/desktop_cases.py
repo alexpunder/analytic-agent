@@ -66,6 +66,11 @@ CASES = (
 
 
 def month_delta(span, index):
+    # Неделя должна совпадать при прямом выборе и как база следующей недели.
+    if (span.end - span.start).days == 6:
+        weeks = {"2026-12-14": 0, "2026-12-07": 25, "2025-12-15": 50}
+        if span.start.isoformat() in weeks:
+            return weeks[span.start.isoformat()]
     # Один и тот же ноябрь при прямом выборе и при сравнении из другого месяца.
     if span.start.day == 1 and span.end.month == span.start.month and span.end.day > 7:
         calendar = {(2026, 12): 0, (2026, 11): 0, (2026, 10): 25, (2025, 11): 50}
@@ -74,8 +79,22 @@ def month_delta(span, index):
 
 
 @contextmanager
-def synthetic():
+def synthetic(*, fixed=False):
     with TemporaryDirectory() as temp, ExitStack() as stack:
+        if fixed:
+
+            class FixtureTime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026, 12, 24, 12, tzinfo=UTC).astimezone(tz)
+
+            for module in (
+                "src.reports.owners.periods",
+                "src.reports.owners.hybrid",
+                "src.reports.product_forecast",
+                "scripts.desktop_cases",
+            ):
+                stack.enter_context(patch(module + ".datetime", FixtureTime))
         folder = Path(temp)
         stack.enter_context(
             patch.dict(

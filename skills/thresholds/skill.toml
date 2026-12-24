@@ -1,0 +1,4 @@
+name = "thresholds"
+description = "Пороговые расчёты"
+version = "2.0"
+required_tools = ["simulate_scenario"]

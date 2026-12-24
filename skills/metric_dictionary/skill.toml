@@ -1,0 +1,4 @@
+name = "metric_dictionary"
+description = "Основание показателей"
+version = "2.0"
+required_tools = ["define_metric"]

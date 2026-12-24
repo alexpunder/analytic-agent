@@ -1,0 +1,4 @@
+name = "sales_series"
+description = "Динамика продаж"
+version = "2.0"
+required_tools = ["metric_series"]

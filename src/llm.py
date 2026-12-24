@@ -66,6 +66,8 @@ class ReplyStatus:
     owner_report_id: str | None = None
     product_action: dict | None = None
     model_usage: dict[str, int] | None = None
+    corrections: int = 0
+    procedure: dict | None = None
 
 
 class ChatSettings(BaseSettings):
@@ -111,6 +113,17 @@ async def stream_reply(
                 runtime, focus, forecast_focus(history, focus[0]) if focus else None
             ),
         )
+    if report_id is None:
+        from src.chat.intents import current
+        from src.chat.investigation import investigate
+        from src.skills.routing import select
+
+        names, content = select(runtime, current.get())
+        if status is not None:
+            status.procedure = {"versions": names, "characters": len(content)}
+        if response := await investigate(runtime, history, status):
+            yield response
+            return
     forecast_available = FORECAST_TOOL in runtime.tools.names
     plan_available = PRODUCTION_PLAN_TOOL in runtime.tools.names
     last_response = next(
@@ -192,6 +205,30 @@ async def stream_reply(
             runtime.settings.history_turns,
             exclude_tool_returns=frozenset({"search_memory"}),
         )
+        from src.chat.intents import current
+
+        intent = current.get()
+        if hasattr(agent, "output_validator"):
+            from pydantic_ai import ModelRetry, RunContext
+
+            from src.reports.owners.grounding import valid_choice
+
+            @agent.output_validator
+            def validate_selection(ctx: RunContext[None], output: str) -> str:
+                view = last_view(ctx.messages[len(context) :])
+                if (
+                    view
+                    and view.facts
+                    and not view.show_all
+                    and not valid_choice(view, output, allow_empty=bool(report_id))
+                ):
+                    if status:
+                        status.corrections = 1
+                    raise ModelRetry(
+                        "Верни только JSON fact_ids с одним-тремя существующими ID последнего результата. Не вызывай новые инструменты."
+                    )
+                return output
+
         prior_forecast = bool(forecast_parts(context))
         requested_forecast = (
             (forecast_available or prior_forecast) and is_forecast_request(prompt)
@@ -201,6 +238,16 @@ async def stream_reply(
             or focus
             or has_owner_context(context)
             or is_owner_request(prompt)
+            or (
+                intent
+                and (
+                    intent.actions
+                    or intent.article
+                    or intent.metrics
+                    or intent.channels
+                    or intent.period
+                )
+            )
             or re.search(
                 r"сводк|отч[её]т|выручк|продаж|марж|прибыл|себестоим|прогноз|реализаци|остатк|заказ|возврат|сырь|товар|выпуск|выкуп|чек|расход|производ|канал|маркетплейс|wildberries|ozon|озон|\b(?:wb|вб|1с)\b",
                 prompt,
@@ -215,9 +262,15 @@ async def stream_reply(
                 def current_settings(ctx):
                     from src.chat.events import progress
 
-                    if owner_parts(ctx.messages[len(context) :]):
+                    if parts := owner_parts(ctx.messages[len(context) :]):
                         progress.get()("Готовлю ответ по результатам проверки…")
                     options = request_settings(ctx)
+                    if parts and status and status.corrections:
+                        from src.agent.yandex import FACT_SELECTION_FORMAT
+
+                        options["extra_body"].update(
+                            tool_choice="none", response_format=FACT_SELECTION_FORMAT
+                        )
                     if (
                         owner_scope
                         and report_id is None
@@ -231,7 +284,7 @@ async def stream_reply(
                     message_history=context,
                     timeout=max(settings.timeout_seconds, 3600),
                     model_settings=current_settings,
-                    usage_limits=UsageLimits(request_limit=4, tool_calls_limit=4),
+                    usage_limits=UsageLimits(request_limit=8, tool_calls_limit=12),
                 )
                 new_messages = list(result.new_messages())
                 finish_reason = result.response.finish_reason
