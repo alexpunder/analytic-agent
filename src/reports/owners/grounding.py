@@ -5,11 +5,10 @@ import re
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolReturnPart
 
-from src.analytics.wb_grounding import GroundedAnswer
+from src.agent.grounding import OWNER_TOOLS, GroundedAnswer
 from src.reports.owners.discussion import DISCUSSION_TOOL
 from src.reports.owners.models import InsightSelection, MonthPeriod
 from src.reports.owners.summary import OwnerReportView
-from src.tools.owners import OWNER_TOOLS
 
 POLICY = "owners-grounded-v1"
 _JSON_BLOCK = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", re.DOTALL | re.I)

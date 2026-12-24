@@ -3,21 +3,11 @@
 from dataclasses import dataclass
 
 from src.core.config import AppSettings
-from src.integrations.onec.channels import ChannelService
-from src.integrations.onec.config import OneCSettings
-from src.integrations.onec.odata import ODataSettings
-from src.integrations.onec.retail import RetailService
-from src.integrations.wildberries.config import WBSettings
-from src.integrations.wildberries.service import WBService
-from src.integrations.wildberries.summary import WBWeeklySummaryService
 from src.memory.store import MemoryStore
-from src.reports.owners.service import OwnerReportService
 from src.reports.production_plan import ProductionPlanStore
 from src.skills.catalog import SkillCatalog
 from src.storage.sqlite import SQLiteDatabase
-from src.tools.builtin import build_tools
 from src.tools.demand_forecast import register_demand_forecast_tool
-from src.tools.owners import register_owner_tools
 from src.tools.production_plan import register_production_plan_tool
 from src.tools.registry import ToolRegistry
 
@@ -28,23 +18,17 @@ class AgentRuntime:
     memory: MemoryStore
     skills: SkillCatalog
     tools: ToolRegistry
-    owner_reports: OwnerReportService | None = None
 
 
-def create_runtime(
-    settings: AppSettings | None = None, *, odata: ODataSettings | None = None
-) -> AgentRuntime:
+def create_runtime(settings: AppSettings | None = None) -> AgentRuntime:
     settings = settings or AppSettings()
     memory = MemoryStore(
         SQLiteDatabase(settings.resolve_path(settings.memory_db_path)),
         settings.owner_id,
     )
     skills = SkillCatalog(settings.resolve_path(settings.skills_dir))
-    wb, onec = WBSettings(), OneCSettings()
     owner = settings.owner_id
-    tools = build_tools(
-        memory, skills, wb, owner, onec, odata if odata is not None else ODataSettings()
-    )
+    tools = ToolRegistry()
     if settings.demand_forecast_path is not None:
         register_demand_forecast_tool(
             tools, settings.resolve_path(settings.demand_forecast_path)
@@ -57,13 +41,4 @@ def create_runtime(
                 owner,
             ),
         )
-    reports = None
-    if settings.owner_reports_enabled and wb.mode == onec.mode == "mock":
-        reports = OwnerReportService(
-            settings.resolve_path(settings.owner_reports_db_path),
-            wb=WBWeeklySummaryService(WBService(wb, owner)),
-            retail=RetailService(onec, owner),
-            channels=ChannelService(onec, owner),
-        )
-        register_owner_tools(tools, reports, allow_create=wb.enabled and onec.enabled)
-    return AgentRuntime(settings, memory, skills, tools, reports)
+    return AgentRuntime(settings, memory, skills, tools)

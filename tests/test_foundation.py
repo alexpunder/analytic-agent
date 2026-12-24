@@ -4,10 +4,7 @@ import asyncio
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
-from fastmcp import Client
-from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -16,12 +13,8 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from src.agent.runtime import create_runtime
-from src.core.config import PROJECT_ROOT, AppSettings
-from src.llm import ChatSettings, stream_reply
-from src.mcp.server import create_server
+from src.core.config import PROJECT_ROOT
 from src.memory.context import recent_turns
 from src.memory.models import Conversation, MemoryFact
 from src.memory.store import MemoryStore
@@ -89,101 +82,6 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual(len(await self.memory.search_facts(limit=10)), 4)
-
-    async def test_mcp_and_agent_share_read_only_tools(self):
-        runtime = create_runtime(
-            AppSettings(
-                _env_file=None,
-                memory_db_path=self.database.path,
-                skills_dir=PROJECT_ROOT / "skills",
-                owner_id="owner-a",
-            )
-        )
-        await self.memory.save_fact(
-            MemoryFact(key="currency", value="RUB", source="user:test")
-        )
-        async with Client(create_server(runtime)) as client:
-            names = {tool.name for tool in await client.list_tools()}
-            self.assertEqual(names, set(runtime.tools.names))
-            self.assertNotIn("save_fact", names)
-            result = await client.call_tool("search_memory", {"query": "currency"})
-            self.assertIn("RUB", str(result))
-            skill = await client.call_tool("read_skill", {"name": "analytical_answer"})
-            self.assertIn("analytical_answer", str(skill))
-
-        def respond(messages, info):
-            if not any(
-                isinstance(part, ToolReturnPart)
-                for message in messages
-                for part in message.parts
-            ):
-                return ModelResponse(
-                    parts=[
-                        ToolCallPart("search_memory", {"query": "currency"}, "call-1")
-                    ]
-                )
-            return ModelResponse(parts=[TextPart("RUB")])
-
-        agent = Agent(FunctionModel(respond), tools=runtime.tools.agent_tools())
-        response = await agent.run("What is my currency?")
-        returned = [
-            part
-            for message in response.all_messages()
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-        ]
-        self.assertEqual(returned[0].content[0].value, "RUB")
-
-    async def test_stream_runs_memory_tool_before_final_text(self):
-        runtime = create_runtime(
-            AppSettings(
-                _env_file=None,
-                memory_db_path=self.database.path,
-                skills_dir=PROJECT_ROOT / "skills",
-                owner_id="owner-a",
-            )
-        )
-        await self.memory.save_fact(
-            MemoryFact(key="currency", value="RUB", source="user:test")
-        )
-
-        async def generate(messages, info):
-            returned = [
-                part
-                for message in messages
-                for part in message.parts
-                if isinstance(part, ToolReturnPart)
-            ]
-            if not returned:
-                yield {
-                    0: DeltaToolCall(
-                        name="search_memory",
-                        json_args='{"query":"currency"}',
-                        tool_call_id="memory-call",
-                    )
-                }
-            else:
-                self.assertEqual(returned[0].content[0].value, "RUB")
-                yield "RUB"
-
-        history = []
-        with (
-            patch("src.llm.create_runtime", return_value=runtime),
-            patch(
-                "src.llm.OpenAIChatModel",
-                return_value=FunctionModel(stream_function=generate),
-            ),
-        ):
-            text = "".join(
-                [
-                    chunk
-                    async for chunk in stream_reply(
-                        "Currency?", history, ChatSettings(_env_file=None)
-                    )
-                ]
-            )
-        self.assertEqual(text, "RUB")
-        self.assertEqual(len(history), 4)
 
 
 class ContextAndSkillsTests(unittest.TestCase):

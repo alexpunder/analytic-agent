@@ -10,8 +10,8 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter, ValidationError
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 
+from src.agent.grounding import GroundedAnswer
 from src.analytics.demand_forecast import DemandBacktest, DemandForecast
-from src.analytics.wb_grounding import GroundedAnswer
 from src.reports.owners.base import Contract
 
 TOOL_NAME = "get_demand_forecast"

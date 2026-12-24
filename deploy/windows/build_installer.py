@@ -121,7 +121,6 @@ def main() -> None:
                     "pyqtgraph.tests",
                     "pyqtgraph.opengl",
                     "pyqtgraph.jupyter",
-                    "src.mcp",
                     "src.desktop.__main__",
                     "streamlit",
                     "plotly",

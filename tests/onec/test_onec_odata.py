@@ -1,6 +1,5 @@
 """Автономные проверки временного live-инструмента 1С."""
 
-import json
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -8,23 +7,16 @@ from urllib.parse import quote
 
 import httpx
 import pytest
-from fastmcp import Client
-from pydantic_ai.messages import ModelRequest, ToolReturnPart
 
-from src.agent.runtime import create_runtime
-from src.analytics.onec_grounding import build_onec_answer
 from src.integrations.onec.odata import (
     DATA_FIELDS,
     MAX_DOCUMENTS,
-    ODATA_TOOL,
     RECEIPTS,
     ODataIssue,
     ODataSettings,
     read_odata_receipt_probe,
     require_read_only,
 )
-from src.llm import ChatSettings, stream_reply
-from src.mcp.server import create_server
 
 DAY = date(2025, 12, 18)
 CURRENCY = "00000000-0000-0000-0000-000000000001"
@@ -191,47 +183,3 @@ async def test_401_stops_second_read_and_date_is_gated(settings):
     result = await read_odata_receipt_probe(settings, DAY, transport=transport)
     assert result.status == "unavailable" and result.sales.http_status == 401
     assert len(hits) == 1
-
-
-async def test_mcp_scope_and_grounding(settings, monkeypatch):
-    async def probe(pilot, day):
-        assert pilot.pilot_day == day == DAY
-        return await read_odata_receipt_probe(
-            pilot,
-            day,
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(200, json={"value": []})
-            ),
-        )
-
-    monkeypatch.setattr("src.tools.onec_odata.read_odata_receipt_probe", probe)
-    runtime = create_runtime(odata=settings)
-    assert ODATA_TOOL not in create_runtime().tools.names
-    published = {entry.name: entry for entry in runtime.tools.agent_tools()}
-    async with Client(create_server(runtime)) as client:
-        tools = {entry.name: entry for entry in await client.list_tools()}
-        assert tools[ODATA_TOOL].annotations.read_only_hint
-        assert (
-            tools[ODATA_TOOL].input_schema
-            == published[ODATA_TOOL].function_schema.json_schema
-        )
-        response = await client.call_tool(ODATA_TOOL, {"day": DAY.isoformat()})
-    assert response.structured_content["mode"] == "live"
-    assert response.structured_content["sales"]["documents"] == 0
-    messages = [
-        ModelRequest(
-            parts=[ToolReturnPart(ODATA_TOOL, json.dumps(response.structured_content))]
-        )
-    ]
-    answer = build_onec_answer(messages)
-    assert answer.fact_count == 2
-    assert "Рабочая база" in answer.text and "документов **0**" in answer.text
-    with pytest.raises(ValueError, match="локальной моделью"):
-        _ = [
-            part
-            async for part in stream_reply(
-                "Продолжи",
-                messages,
-                ChatSettings(_env_file=None, base_url="https://llm.example.test/v1"),
-            )
-        ]

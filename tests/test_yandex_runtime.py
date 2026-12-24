@@ -114,7 +114,7 @@ def test_yandex_discussion_runs_the_tool_and_selects_only_confirmed_facts(monkey
                 async for part in stream_reply(
                     "Какая выручка?",
                     [],
-                    ChatSettings(provider="yandex", _env_file=None),
+                    ChatSettings(_env_file=None),
                     status=status,
                     report_id="test-report",
                 )

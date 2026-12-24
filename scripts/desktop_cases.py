@@ -81,7 +81,6 @@ def synthetic():
             patch.dict(
                 os.environ,
                 {
-                    "LLM_PROVIDER": "yandex",
                     "ONEC_ODATA_ENABLED": "false",
                     "AGENT_MEMORY_DB_PATH": str(folder / "memory"),
                     "AGENT_OWNER_REPORTS_DB_PATH": str(folder / "owners"),

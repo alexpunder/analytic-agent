@@ -12,7 +12,6 @@ from src.agent.runtime import create_runtime
 from src.core.config import AppSettings
 from src.integrations.marketplaces.rask_data import RaskValues
 from src.integrations.marketplaces.rask_live import LiveRask
-from src.mcp.server import create_server
 from src.reports.assortment import (
     Catalog,
     Product,
@@ -96,7 +95,6 @@ async def test_tool_grounding_and_offline_read(tmp_path, monkeypatch):
     ).notice
     monkeypatch.setenv("RASK_MODE", "live")
     assert "analyze_products" in working_chat_tools(create_runtime()).names
-    assert "analyze_products" in {t.name for t in await create_server().list_tools()}
 
 
 async def test_schedule_window_and_no_implicit_mail(monkeypatch):

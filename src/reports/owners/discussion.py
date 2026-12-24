@@ -519,10 +519,6 @@ def discussion_tools(
                     "forecast" if product_horizon else "read",
                 )
             return snapshot_facts(report, *filters)
-        if runtime.owner_reports and (
-            report := await runtime.owner_reports.get(report_id)
-        ):
-            return snapshot_facts(report, *filters)
         return OwnerReportView(notice="Закреплённый отчёт недоступен.")
 
     registry.register(get_report_facts)

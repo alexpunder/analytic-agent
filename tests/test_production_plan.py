@@ -189,6 +189,14 @@ async def test_adjustment_and_approval_preserve_previous_snapshot(tmp_path):
         await ProductionPlanStore(database, "someone-else").get(revised.plan.id) is None
     )
     registry = ToolRegistry()
+
+    def create_runtime_for_plan(registry):
+        from dataclasses import replace
+
+        from src.agent.runtime import create_runtime
+
+        return replace(create_runtime(), tools=registry)
+
     register_production_plan_tool(registry, store)
     tool = next(
         item for item in registry.definitions if item.name == "get_production_plan"
@@ -303,7 +311,6 @@ async def test_archive_ignores_retired_validation_field_when_opening_and_revisin
 async def test_observed_plan_requires_reviewer_comment_and_chat_has_no_model_call(
     tmp_path, monkeypatch
 ):
-    from types import SimpleNamespace
 
     import src.llm as llm
 
@@ -322,11 +329,21 @@ async def test_observed_plan_requires_reviewer_comment_and_chat_has_no_model_cal
         await store.approve(saved.plan.id, "Перезаписать")
     ).review_note == confirmed.review_note
     registry = ToolRegistry()
+
+    def create_runtime_for_plan(registry):
+        from dataclasses import replace
+
+        from src.agent.runtime import create_runtime
+
+        return replace(create_runtime(), tools=registry)
+
     register_production_plan_tool(registry, store)
-    monkeypatch.setattr(llm, "create_runtime", lambda: SimpleNamespace(tools=registry))
+    monkeypatch.setattr(
+        llm, "create_runtime", lambda: create_runtime_for_plan(registry)
+    )
     monkeypatch.setattr(
         llm,
-        "OpenAIProvider",
+        "yandex_provider",
         lambda *a, **k: pytest.fail("Ответ по плану вызывает модель"),
     )
     history = []

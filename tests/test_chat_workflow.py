@@ -174,7 +174,6 @@ def test_summary_cards_calendar():
 async def test_missing_model_key_keeps_archive_available(monkeypatch):
     from src.chat.turn import Chat
 
-    monkeypatch.setenv("LLM_PROVIDER", "yandex")
     monkeypatch.setenv("YANDEX_AISTUDIO_API_KEY", "")
     reply = await Chat(create_runtime(), new_dialog()).ask("Что с продажами?")
     assert reply.failed and "архив" in reply.content and ".env" not in reply.content
