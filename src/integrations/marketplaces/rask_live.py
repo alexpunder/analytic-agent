@@ -151,8 +151,14 @@ class LiveRask:
         self.key = key.get_secret_value().strip()
         if not self.key or not self.key.isascii() or not self.key.isprintable():
             raise RaskError("Укажите RASK_API_KEY в .env")
+        from src.core.timing import begin, received
+
         self.http = httpx.AsyncClient(
-            transport=transport, trust_env=False, follow_redirects=False, timeout=40
+            event_hooks={"request": [begin], "response": [received("rask_http")]},
+            transport=transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=40,
         )
         self.throttle = transport is None
         self.memo = {}

@@ -202,3 +202,19 @@ def test_materials_distinguish_purchase_and_need():
     )
     row.opening = None
     assert "начало нет данных" in material_balance(plan, row)
+
+
+def test_timing_isolated_and_accumulated(monkeypatch):
+    from src.core import timing
+
+    clock = iter([10, 10.5, 11, 11.1])
+    monkeypatch.setattr(timing, "perf_counter", lambda: next(clock))
+    times = {}
+    token = timing.elapsed.set(times)
+    try:
+        for _ in range(2):
+            with timing.duration("tools"):
+                pass
+    finally:
+        timing.elapsed.reset(token)
+    assert times == {"tools": 600} and timing.elapsed.get() is None

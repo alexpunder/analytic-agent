@@ -67,7 +67,10 @@ async def investigate(runtime, history, status):
             else {}
         )
         call = ToolCallPart(name, args)
-        view = await funcs[name](**args)
+        from src.core.timing import duration
+
+        with duration("tools"):
+            view = await funcs[name](**args)
         if view.run:
             if ident and ident != view.run.id:
                 raise ValueError("Разные версии исследования")

@@ -292,7 +292,7 @@ async def stream_reply(
                     message_history=context,
                     timeout=max(settings.timeout_seconds, 3600),
                     model_settings=current_settings,
-                    usage_limits=UsageLimits(request_limit=8, tool_calls_limit=12),
+                    usage_limits=UsageLimits(request_limit=5, tool_calls_limit=8),
                 )
                 new_messages = list(result.new_messages())
                 finish_reason = result.response.finish_reason

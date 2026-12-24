@@ -3,6 +3,7 @@
 import asyncio
 import re
 from dataclasses import dataclass
+from time import perf_counter
 
 from pydantic_ai.exceptions import ModelHTTPError
 
@@ -17,6 +18,7 @@ from src.chat.messages import Message, assistant_message
 from src.chat.selection import bind, capture, selection
 from src.chat.summaries import run_card
 from src.chat.visuals import builders
+from src.core.timing import duration, elapsed, record
 from src.llm import ChatSettings, ReplyStatus, stream_reply
 from src.memory.models import Conversation
 from src.reports.owners.focus import last_view
@@ -56,6 +58,9 @@ class Chat:
         await self.runtime.memory.save_conversation(self.dialog)
         from src.reports.owners.periods import moscow_today, turn_day
 
+        start = perf_counter()
+        times = {}
+        timer = elapsed.set(times)
         day_token = turn_day.set(moscow_today())
         row_token = selection.set({})
         intent_token = current.set(None)
@@ -91,6 +96,7 @@ class Chat:
                         )
                 intent = bind(intent, self.dialog.messages, focus)
                 current.set(intent)
+                record("parse", start)
                 prompt = intent.prompt
                 requested = intent.period
                 notify(
@@ -104,6 +110,7 @@ class Chat:
                     prompt, history, ChatSettings(), status=status, runtime=self.runtime
                 ):
                     text.append(part)
+                rendering = perf_counter()
                 view = last_view(history[first:])
                 if (
                     requested
@@ -147,9 +154,11 @@ class Chat:
                 if answer.owner_report_id:
                     notify("Готовлю показатели для чата…")
                     await illustrate(self.runtime.settings, answer, prompt, view)
+                record("render", rendering)
                 chunk(answer.content)
             if answer.attachment:
-                await prepare_document(self.runtime.settings, answer, notify)
+                with duration("pdf"):
+                    await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
         except PeriodIssue as exc:
             answer = Message(role="assistant", content=str(exc))
@@ -180,11 +189,14 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            record("total", start)
+            elapsed.reset(timer)
             selection.reset(row_token)
             current.reset(intent_token)
             turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)
+        answer.timings_ms = times
         self.dialog.messages[-1] = answer.saved()
         await self.runtime.memory.save_conversation(self.dialog)
         return answer

@@ -73,10 +73,20 @@ def yandex_provider(
     from src.agent.budget import active
 
     budget = active.get()
-    hooks = {"request": [require_ai_studio]}
+    from src.chat.events import progress
+    from src.core.timing import begin, received
+
+    async def notify(request):
+        progress.get()("Ожидаю ответ Qwen4…")
+        await begin(request)
+
+    hooks = {
+        "request": [require_ai_studio, notify],
+        "response": [received("model_http")],
+    }
     if budget:
         hooks["request"].append(budget.before)
-        hooks["response"] = [budget.after]
+        hooks["response"].append(budget.after)
     return OpenAIProvider(
         openai_client=AsyncOpenAI(
             api_key=key,

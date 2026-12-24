@@ -169,6 +169,7 @@ async def turn(chat, question, card=None):
             "status": (getattr(answer, "grounding", None) or {}).get("status"),
             "corrections": getattr(answer, "corrections", 0),
             "progress": len(progress),
+            "timings_ms": getattr(answer, "timings_ms", {}),
             "evidence": sum(bool(i.get("refs")) for i in answer.evidence),
             "plots": len(answer.plots),
             "pdf": bool(answer.document_name),
