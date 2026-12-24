@@ -40,6 +40,8 @@ def values_for(profile, section, inputs):
         if section != SCHEDULE
         else ("SVODKA_SCHEDULE", "SVODKA_WEEKDAY", "SVODKA_TIME", "SVODKA_AUTO_SEND")
     )
+    if section == ONEC:
+        allowed = (*allowed, "ONEC_ODATA_ARCHIVE_2025")
     updates = {
         k: v.strip() if k != "ONEC_ODATA_PASSWORD" else v
         for k, v in inputs.items()

@@ -83,6 +83,8 @@ async def run_card(runtime, card, history):
     text = f"**{card.title} · {card.dates}**. {DATA_STATES[report.data_status]}."
     if view.facts:
         text += "\n\n" + "\n".join(f"- {fact.text}" for fact in view.facts[:3])
+    if view.notice:
+        text += "\n\n" + view.notice
     answer = Message(
         role="assistant", content=text, owner_report_id=run.id, attachment=True
     )

@@ -149,6 +149,8 @@ def snapshot_facts(
     metric: str,
     dimension: str,
 ) -> OwnerReportView:
+    from src.reports.owners.coverage import coverage_notice
+
     facts = []
     sources = {source.id: source for source in report.sources}
     exact_metrics = (
@@ -269,7 +271,11 @@ def snapshot_facts(
     return OwnerReportView(
         run=snapshot_ref(report),
         facts=tuple(facts),
-        notice=NO_MATCH if not facts else None,
+        notice=NO_MATCH
+        if not facts
+        else coverage_notice(report)
+        if section == SectionId.SUMMARY and not metric and not dimension
+        else None,
     )
 
 

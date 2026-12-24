@@ -441,6 +441,8 @@ def build_hybrid_report(
         )
 
     def section(id_: SectionId, payload: SectionPayload, *limits: str) -> SectionResult:
+        from src.reports.owners.coverage import section_status
+
         block = SectionResult(
             id=id_,
             title=SECTION_TITLES[id_],
@@ -458,9 +460,7 @@ def build_hybrid_report(
             update={
                 "status": "ready",
                 "source_refs": refs,
-                "data_status": "partial"
-                if any(item.value is not None for item in metrics)
-                else "unavailable",
+                "data_status": section_status(block),
             }
         )
 
@@ -684,7 +684,9 @@ def build_hybrid_report(
         revision=revision,
         parent_id=parent_id,
         status="ready",
-        data_status="partial",
+        data_status="complete"
+        if all(s.data_status == "complete" for s in sections)
+        else "partial",
         sections=sections,
         sources=sources,
     )
