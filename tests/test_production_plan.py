@@ -109,6 +109,18 @@ def scenario():
     return forecast, inputs
 
 
+def test_independent_replay_catches_altered_quantity():
+    from src.validation.requirements import verify
+
+    forecast, inputs = scenario()
+    plan = build_production_plan(forecast, inputs, "mean_4")
+    assert all(c["status"] == "match" for c in verify(forecast, inputs, plan))
+    wrong = plan.rows[0].model_copy(update={"quantity": Decimal(1000)})
+    changed = plan.model_copy(update={"rows": (wrong, *plan.rows[1:])})
+    failures = [c for c in verify(forecast, inputs, changed) if c["status"] == "diff"]
+    assert len(failures) == 1 and failures[0]["metric"].endswith("/quantity")
+
+
 def test_plan_explodes_only_net_production_and_moves_planned_lots_forward():
     forecast, inputs = scenario()
     plan = build_production_plan(forecast, inputs, "mean_4")
