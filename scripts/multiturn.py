@@ -149,6 +149,8 @@ async def run_series(folder, phase, paid=False):
             stack.enter_context(synthetic(fixed=True))
             runtime = create_runtime()
         for key, path in dialogues(phase):
+            if phase == "language" and key not in ("C03", "C04"):
+                continue
             chat = Chat(runtime, new_dialog())
             span = None
             for index, (goal, question) in enumerate(path, 1):
@@ -216,7 +218,7 @@ def summary(path: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "phase", choices=["work", "before", "after", "blind", "holdout"]
+        "phase", choices=["work", "before", "after", "blind", "holdout", "language"]
     )
     parser.add_argument("series", type=int)
     parser.add_argument("--paid", action="store_true")

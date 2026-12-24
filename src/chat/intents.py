@@ -69,6 +69,7 @@ class Intent:
     channel_contribution: bool = False
     horizon: Literal[1, 4, 8, 13, 26] | None = None
     group: str = ""
+    proposed: tuple[str, ...] = ()
 
     @property
     def channel(self):

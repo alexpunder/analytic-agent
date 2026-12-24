@@ -39,6 +39,16 @@ TITLES = {
 def tasks(intent):
     if not intent:
         return []
+    if getattr(intent, "proposed", ()):
+        return [
+            {
+                "measure": "measure_performance",
+                "compare": "measure_performance",
+                "coverage": "check_coverage",
+                "recommend": "recommend_next_step",
+            }[key]
+            for key in intent.proposed
+        ]
     s = intent.prompt.lower().replace("ё", "е")
 
     def has(pattern):

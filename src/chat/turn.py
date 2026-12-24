@@ -11,6 +11,7 @@ from src.agent.runtime import AgentRuntime
 from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.continuation import Missing, resolve
+from src.chat.decision import interpret
 from src.chat.dialogue import checkpoint, restore
 from src.chat.documents import prepare_document
 from src.chat.events import progress
@@ -103,6 +104,7 @@ class Chat:
                             "Уточните неделю, месяц, полугодие или год для исходного вопроса."
                         )
                     intent = understand(f"{previous['content']} {prompt}", anchor)
+                intent, decision_usage = await interpret(intent, prior)
                 intent, inherited = resolve(intent, prior, prompt)
                 if (
                     intent.period
@@ -158,6 +160,12 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
+                if decision_usage:
+                    usage = answer.model_usage or {}
+                    answer.model_usage = {
+                        k: usage.get(k, 0) + decision_usage.get(k, 0)
+                        for k in usage.keys() | decision_usage.keys()
+                    }
                 if view and view.period_required:
                     answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)

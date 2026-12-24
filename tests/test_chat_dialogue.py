@@ -53,3 +53,26 @@ async def test_clarify_forecast_object_and_horizon(local):
     assert restore(local.dialog.messages).pending == "object"
     await local.ask("Дай прогноз продаж канала WB на 6 недель")
     assert restore(local.dialog.messages).pending == "horizon"
+
+
+@pytest.mark.anyio
+async def test_proposed_steps_use_verified_facts(local):
+    from src.chat.decision import DialogueDecision
+
+    with patch(
+        "src.chat.decision.propose",
+        return_value=(
+            DialogueDecision(metric="revenue", operations=["measure", "coverage"]),
+            {"requests": 1},
+        ),
+    ):
+        answer = await local.ask(
+            "Сколько денег принёс WB за ноябрь и проверь полноту данных"
+        )
+        assert answer.model_usage["requests"] == 1
+        assert "200 ₽" in answer.content
+        assert {"measure_performance", "check_coverage"} <= {
+            e.get("tool") for e in answer.evidence
+        }
+        denied = await local.ask("Сколько денег принёс WB?")
+        assert "Уточните" in denied.content
