@@ -87,3 +87,25 @@ async def test_onec_only_bounded_reads():
             settings | {"ONEC_ODATA_WEB_URL": "http://example.test/base"},
             transport=httpx.MockTransport(handler),
         )
+
+
+@pytest.mark.anyio
+async def test_marketplace_scope_has_no_seller_ids():
+    import httpx
+
+    from src.preferences.checks import check_rask
+
+    def handler(request):
+        assert request.method == "GET" and request.url.path.endswith("/sellers")
+        return httpx.Response(
+            200, json={"sellers": [{"foreignSellerId": "987", "marketplaceId": 2}]}
+        )
+
+    message = await check_rask(
+        {"RASK_API_KEY": "fixture"}, transport=httpx.MockTransport(handler)
+    )
+    assert (
+        "WB — доступен" in message
+        and "Ozon — нет доступа" in message
+        and "987" not in message
+    )

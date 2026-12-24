@@ -118,3 +118,28 @@ async def check_onec(values, *, transport=None):
         if not failed
         else "Не удалось прочитать — " + ", ".join(failed)
     )
+
+
+RASK = "РАСК"
+FIELDS[RASK] = {"RASK_API_KEY": "API-ключ РАСК"}
+
+
+async def check_rask(values, *, transport=None):
+    from pydantic import SecretStr
+
+    from src.integrations.marketplaces.rask_data import RaskError
+    from src.integrations.marketplaces.rask_live import LiveRask
+
+    try:
+        async with LiveRask(
+            SecretStr(values.get("RASK_API_KEY", "")), transport=transport
+        ) as api:
+            sellers = await api.sellers()
+    except RaskError as exc:
+        if "не открывает" in str(exc):
+            return "Для этого ключа нет поддерживаемых кабинетов."
+        return "Не удалось получить кабинеты. Проверьте подключение и ключ с одним кабинетом на площадку."
+    return " · ".join(
+        f"{name} — {'доступен' if code in sellers else 'нет доступа'}"
+        for code, name in (("wb", "WB"), ("ozon", "Ozon"), ("yandex", "Яндекс Маркет"))
+    )
