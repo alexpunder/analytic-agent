@@ -33,3 +33,21 @@ def test_plot(qt):
         qt.processEvents()
         assert not view.grab().isNull()
         view.close()
+
+
+@pytest.mark.anyio
+async def test_local_discussion(monkeypatch):
+    from scripts.desktop_cases import synthetic
+    from src.agent.runtime import create_runtime
+    from src.chat.actions import archive, discuss
+    from src.chat.summaries import run_card, summary_cards
+    from src.reports.owners.focus import report_focus
+
+    with synthetic() as state:
+        runtime = create_runtime()
+        answer = await run_card(runtime, summary_cards()[0], [])
+        state.fail = True
+        run = (await archive(runtime.settings).recent_ready())[0]
+        dialog = await discuss(runtime, run)
+        assert answer.owner_report_id == report_focus(dialog.history)[0]
+        assert state.collections == 1
