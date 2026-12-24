@@ -22,6 +22,8 @@ TITLES = {
     "decompose_change": "Факторы изменения выручки",
     "detect_anomaly": "Отклонения от истории",
     "product_contributions": "Вклад товаров",
+    "review_forecast": "Проверка прогноза",
+    "evaluate_forecast": "Прогноз и факт",
     "check_coverage": "Полнота и источники",
     "define_metric": "Методика расчёта",
     "measure_performance": "Показатели и сравнение",
@@ -52,6 +54,12 @@ def tasks(intent):
         jobs.append("detect_anomaly")
     if has("вклад.*(?:товар|артикул|sku)|товар.*вклад"):
         jobs.append("product_contributions")
+    if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
+        jobs.append("evaluate_forecast")
+    elif has(
+        "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор"
+    ):
+        jobs.append("review_forecast")
     if "quality" in intent.actions:
         jobs.append("check_coverage")
     if (
@@ -233,7 +241,11 @@ class Analysis:
         refs = ()
         from src.analytics.drivers import anomaly, breakdown, product_changes
 
-        if name == "decompose_change":
+        if name in {"evaluate_forecast", "review_forecast"}:
+            from src.reports.forecast_review import review
+
+            lines, refs = await review(self, name == "evaluate_forecast")
+        elif name == "decompose_change":
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":
             if (

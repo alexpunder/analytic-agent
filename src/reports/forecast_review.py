@@ -1,0 +1,168 @@
+"""Проверка закреплённого прогноза по полным неделям без переобучения."""
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from src.analytics.sales_projection import NAMES, WEEK
+from src.core.config import MOSCOW
+from src.reports import product_forecast as api
+from src.reports.assortment import latest, save_version
+from src.reports.owners.base import Contract, Date, Exact
+from src.reports.owners.periods import moscow_today
+from src.reports.product_pdf import number
+from src.tools.calendar import PeriodIssue
+
+
+class ActualReview(Contract):
+    id: str
+    report_id: str
+    projection_id: str
+    captured: datetime
+    actual: dict[Date, Exact]
+    issues: tuple[str, ...]
+
+
+def explain(f):
+    if any(d >= f.cutoff or d.weekday() for d in f.history):
+        raise PeriodIssue("Обнаружена дата вне периода обучения. Прогноз исключён.")
+    n = 0
+    while f.cutoff - (n + 1) * WEEK in f.history:
+        n += 1
+    lines = [
+        f"{f.label} · прогноз продаж нетто в штуках с {f.cutoff:%d.%m.%Y}, горизонт {f.horizon} нед. До этой даты {len(f.history)} недель, непрерывно перед прогнозом {n}. Скрытый спрос при отсутствии товара неизвестен."
+    ]
+    if not f.method:
+        lines.append("Истории недостаточно. Пропущенные продажи не заменены нулями.")
+    elif f.scores:
+        lines.append(
+            f"Выбран метод «{NAMES[f.method]}» по минимальной MAE, затем по абсолютному смещению на одинаковых прошлых окнах. Ошибки на истории не гарантируют будущую точность."
+        )
+        for s in f.scores:
+            lines.append(
+                f"{NAMES[s.method]} · MAE {number(s.mae)} шт., WAPE "
+                + (
+                    f"{number(s.wape)} %"
+                    if s.wape is not None
+                    else "не определена при нулевом факте"
+                )
+                + f", смещение {number(s.bias)} шт., окон {s.folds}, наблюдений {s.count}."
+            )
+    else:
+        lines.append("Базовый метод без достаточного числа окон для проверки точности.")
+    return lines + list(f.issues)
+
+
+def compare(f, actual, today):
+    expected = {f.cutoff + i * WEEK for i in range(f.horizon)}
+    if (
+        f.cutoff.weekday()
+        or set(f.predictions) != expected
+        or any(d >= f.cutoff for d in f.history)
+    ):
+        raise PeriodIssue("Проверьте границы истории и горизонт версии.")
+    days = sorted(d for d in expected if d + WEEK <= today and d in actual)
+    if not days:
+        raise PeriodIssue(
+            "Нет завершённых недель с подтверждённым фактом для этой версии."
+        )
+    errors = [f.predictions[d] - actual[d] for d in days]
+    absolute = sum(abs(x) for x in errors)
+    total = sum(abs(actual[d]) for d in days)
+    wape = (
+        f"{number(100 * absolute / total)} %"
+        if total
+        else "не определена при нулевом факте"
+    )
+    label = (
+        "Ретроспективное сравнение"
+        if f.captured.astimezone(MOSCOW).date() > f.cutoff
+        else "Сравнение с фактом"
+    )
+    return [
+        f"{label} · {f.label}. Подтверждено {len(days)} из {f.horizon} недель. MAE {number(absolute / len(days))} шт., WAPE {wape}, смещение (прогноз минус факт) {number(sum(errors) / len(days))} шт.",
+        *(
+            f"С {d:%d.%m.%Y} прогноз {number(f.predictions[d])} шт., факт {number(actual[d])} шт."
+            for d in days
+        ),
+    ]
+
+
+async def review(analysis, check):
+    from src.tools.products import archived_projection
+
+    store, r, i = analysis.store, analysis.report, analysis.intent
+    if not analysis.forecast or not (
+        f := await archived_projection(store, r.id, analysis.forecast)
+    ):
+        raise PeriodIssue(
+            "В этой версии нет выбранного прогноза. Уточните товар, канал и горизонт."
+        )
+    cat = await latest(store, r.id, version=f.catalog_id)
+    if (
+        not cat
+        or cat.report_id != r.id
+        or f.channel in cat.incomplete
+        or i.channels
+        and i.channels != (f.channel,)
+    ):
+        raise PeriodIssue("Не подтверждена версия каталога или канал прогноза.")
+    rows = [
+        row
+        for row in cat.rows
+        if row.channel == f.channel
+        and (f.level != "group" or row.group)
+        and api.selection(row, f.level, f.horizon) == f.key
+    ]
+    if (
+        not rows
+        or f.level == "product"
+        and len(rows) != 1
+        or i.article
+        and (
+            f.level != "product"
+            or i.article.casefold()
+            not in (rows[0].article.casefold(), rows[0].label.casefold())
+        )
+    ):
+        raise PeriodIssue("Выбранный прогноз относится к другому товару или уровню.")
+    refs = (f.catalog_id, f.id)
+    lines = explain(f)
+    if not check:
+        return lines, refs
+    today = moscow_today()
+    stop = min(f.cutoff + f.horizon * WEEK, today)
+    stop = f.cutoff + ((stop - f.cutoff) // WEEK) * WEEK
+    if stop <= f.cutoff:
+        raise PeriodIssue("С начала прогноза ещё не завершилась ни одна неделя.")
+    if "open" in i.actions:
+        saved = await latest(store, r.id, "actuals", f.id, ActualReview)
+        if not saved or saved.report_id != r.id or saved.projection_id != f.id:
+            raise PeriodIssue("Проверка этой версии ещё не сохранялась.")
+    else:
+        try:
+            if f.channel in api.MARKET_IDS:
+                actual, issues = await api.market_history(
+                    r, rows[0], f.level, f.cutoff, stop
+                )
+            else:
+                actual, issues = await api.onec_history(
+                    store, r, rows[0], f.level, f.cutoff, stop, None, True
+                )
+        except (ValueError, OSError, api.RaskError, api.ODataIssue) as exc:
+            raise PeriodIssue(
+                "Факт не получен. Проверьте подключение и профиль источника."
+            ) from exc
+        actual = {
+            d: v for d, v in actual.items() if f.cutoff <= d < stop and not d.weekday()
+        }
+        saved = ActualReview(
+            id=str(uuid4()),
+            report_id=r.id,
+            projection_id=f.id,
+            captured=datetime.now(UTC),
+            actual=actual,
+            issues=tuple(issues),
+        )
+        compare(f, actual, today)
+        await save_version(store, r.id, "actuals", f.id, saved)
+    return compare(f, saved.actual, today) + list(saved.issues), (*refs, saved.id)

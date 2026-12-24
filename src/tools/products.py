@@ -67,6 +67,9 @@ def projection_facts(run, projection):
         f"{projection.label[:100]} · прогноз на неделю с {day:%d.%m.%Y} — {number(value)} шт."
         for day, value in sorted(projection.predictions.items())[:12]
     )
+    from src.reports.forecast_review import explain
+
+    lines.extend(explain(projection)[: max(0, 15 - len(lines))])
     return OwnerReportView(
         run=report_view(run, None).run,
         forecast_ref=ForecastRef(
