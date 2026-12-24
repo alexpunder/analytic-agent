@@ -19,6 +19,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-ai-slim[mcp,openai]>=2.77.0",
     "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
     "reportlab>=4.4,<5",
     "streamlit>=1.68.0",
     "uvicorn>=0.56.0",

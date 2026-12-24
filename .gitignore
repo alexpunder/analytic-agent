@@ -241,3 +241,6 @@ vkrs/
 *.sqlite3-wal
 *.sqlite3-shm
 *.sqlite3-journal
+
+# Encrypted Windows application preferences
+/config/

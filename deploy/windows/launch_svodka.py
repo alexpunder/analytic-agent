@@ -24,6 +24,9 @@ def prepare_profile() -> None:
 def main() -> int:
     action, *args = sys.argv[1:] or ["open"]
     prepare_profile()
+    from src.preferences.profile import Profile
+
+    Profile().activate()
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     if action == "report":
         from scripts.weekly_owner_report import main as run_report
