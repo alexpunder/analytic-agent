@@ -101,24 +101,35 @@ async def verified_plan_reply(registry, prompt, previous_plan_id):
     if re.search(r"сырь|материал|закуп", prompt, re.I) and not re.search(
         r"риск|ограничен|сверк|проверь", prompt, re.I
     ):
-        match = re.search(r"материал\w*\s*№?\s*(\d+)", prompt, re.I)
-        local = re.search(r"\b(\d\d)\.(\d\d)\.(\d{4})\b", prompt)
-        try:
-            day = (
-                date.fromisoformat(week)
-                if week
-                else date(int(local[3]), int(local[2]), int(local[1]))
-                if local
-                else None
+        numbers = set(
+            re.findall(
+                r"материал\w*\s*(?:№\s*|номер\s+)?(\d{1,8})\b(?![.-]\d)", prompt, re.I
             )
+        )
+        dates = {
+            f"{y}-{m}-{d}"
+            for d, m, y in re.findall(r"\b(\d\d)\.(\d\d)\.(\d{4})\b", prompt)
+        } | weeks
+        if len(numbers) > 1 or len(dates) > 1:
+            return ForecastToolResult(
+                text="Уточните один номер материала и одну неделю.",
+                fact_count=0,
+                plan_id=id_,
+            )
+        try:
+            day = date.fromisoformat(next(iter(dates))) if dates else None
+            if day and day.weekday():
+                raise ValueError
         except ValueError:
-            return ForecastToolResult(text="Проверьте дату недели.", fact_count=0)
+            return ForecastToolResult(
+                text="Проверьте дату понедельника недели.", fact_count=0, plan_id=id_
+            )
         return await tools["get_production_plan"](
             plan_id=id_,
             sku=key,
             materials=True,
             week=day,
-            position=int(match[1]) if match else None,
+            position=int(next(iter(numbers))) if numbers else None,
         )
     if week and not (key and id_):
         return ForecastToolResult(

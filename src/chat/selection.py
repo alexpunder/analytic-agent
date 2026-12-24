@@ -60,6 +60,8 @@ def bind(intent, messages, focus):
         plan_id=prior.get("plan"),
         revisit_scenario=revisit,
     )
+    if intent.subject == "plan" and re.search("сырь|материал|закуп", text):
+        return intent
     if revisit:
         if not prior.get("catalog"):
             raise PeriodIssue("Уточните вариант расчёта и товар.")

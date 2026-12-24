@@ -12,7 +12,7 @@ def valid(r):
     n = r["case"]
     calls = r["calls"]
     expected = CASES[n - 1][1].split()
-    if n == 6:
+    if n in (6, 27):
         expected.append("measure_performance")
     if n == 20:
         expected.append("review_forecast")

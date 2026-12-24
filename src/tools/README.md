@@ -9,6 +9,10 @@
 | Узнать возможности и прочитать навык | `get_capabilities`, `list_skills`, `read_skill` |
 | Получить версию отчёта | `create_owner_report`, `get_owner_report` |
 | Сопоставить периоды | `compare_revenue` |
+| Получить конкретные показатели по каналам и определения | `measure_performance`, `define_metric`, `metric_series` |
+| Проверить динамику и вклад товаров | `decompose_change`, `detect_anomaly`, `product_contributions` |
+| Проверить ассортимент и запас | `classify_products`, `check_stock` |
+| Построить условный вариант и объяснить следующий шаг | `simulate_scenario`, `recommend_next_step` |
 | Детализировать продажи и прогноз | `analyze_products` |
 | Проверить источники и расхождения каталога | `check_coverage` |
 | Объяснить выбор метода и ошибку на истории | `review_forecast` |

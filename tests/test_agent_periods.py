@@ -82,3 +82,40 @@ def test_period_rejected(query):
 
     with pytest.raises(PeriodIssue):
         parse_period(query, today=date(2026, 12, 24))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "с аналогичной неделей прошлого года",
+        "за тот же период предыдущего года",
+        "к соответствующему периоду прошлого года",
+    ],
+)
+def test_reference_does_not_change_active_period(base):
+    from src.chat.intents import understand
+    from src.tools.calendar import PeriodIssue, parse_period
+
+    active = parse_period("за 14.12.2026–20.12.2026", today=date(2026, 12, 24))
+    question = "Сравни выручку " + base
+    with pytest.raises(PeriodIssue):
+        understand(question)
+    result = understand(question, active)
+    assert result.period is None and result.reference is None
+    assert result.baseline == "year_ago"
+
+
+def test_explicit_report_wins_over_comparison_reference():
+    from src.chat.intents import understand
+    from src.reports.owners.periods import turn_day
+
+    token = turn_day.set(date(2026, 12, 24))
+    try:
+        i = understand(
+            "Сравни выручку за ноябрь 2026 с аналогичным месяцем прошлого года"
+        )
+        assert i.period.kind == "month" and i.period.start == date(2026, 11, 1)
+        assert i.baseline == "year_ago"
+        assert understand("Выручка за прошлый год").period.kind == "year"
+    finally:
+        turn_day.reset(token)

@@ -403,6 +403,22 @@ async def test_observed_plan_requires_reviewer_comment_and_chat_has_no_model_cal
         ]
     )
     assert "одну неделю" in ambiguous
+    from src.chat.intents import understand
+    from src.tools.production_plan import verified_plan_reply
+
+    for day in (str(WEEK), f"{WEEK:%d.%m.%Y}"):
+        question = f"Покажи материал №1 на {day}"
+        assert understand(question).period is None
+        line = await verified_plan_reply(registry, question, saved.plan.id)
+        assert line.plan_id == saved.plan.id and line.fact_count == 1
+        assert f"{WEEK:%d.%m.%Y}" in line.text
+    for question in (
+        f"Материал №1 на {WEEK} и {WEEK + timedelta(weeks=1):%d.%m.%Y}",
+        f"Материал №1 на {WEEK + timedelta(days=1)}",
+        "Материал №1 и материал №2",
+    ):
+        result = await verified_plan_reply(registry, question, saved.plan.id)
+        assert result.fact_count == 0 and result.plan_id == saved.plan.id
 
 
 @pytest.mark.anyio

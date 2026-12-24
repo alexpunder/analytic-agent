@@ -94,9 +94,13 @@ def tasks(intent):
         jobs.append("check_stock")
     # У вопроса о числе есть проверяемый адрес. Не поручать модели поиск
     # нужного показателя по первым строкам произвольного раздела.
-    precise = not set(intent.actions).intersection(
-        {"forecast", "plan", "refresh", "open", "product", "recommend"}
-    ) and not getattr(intent, "pdf", False)
+    precise = (
+        not set(intent.actions).intersection(
+            {"forecast", "plan", "refresh", "open", "product"}
+        )
+        and ("recommend" not in intent.actions or "compare" in intent.actions)
+        and not getattr(intent, "pdf", False)
+    )
     compare_revenue = intent.metrics == ("revenue",) and (
         "compare" in intent.actions
         or intent.baseline == "year_ago"
@@ -112,11 +116,10 @@ def tasks(intent):
         and (intent.detail == "channels" or not has("топ|рейтинг"))
         and (
             not compare_revenue
-            or has("по каналам")
-            and "compare" not in intent.actions
-            or len(intent.channels) > 1
+            or (has("по каналам") or len(intent.channels) > 1)
             and intent.reference is None
-            and not has("вклад")
+            and not has("вклад|почему|причин|сопоставимость")
+            and not intent.direction
         )
     ):
         jobs.append("measure_performance")
@@ -158,7 +161,7 @@ def measure(report, intent):
         refs = list(p.source_refs)
         text = f"{label} — {metric_value(p)}"
         if p.value is None:
-            text += ". " + missing_reason(p)
+            text = f"{label} — нет данных. {missing_reason(p).rstrip('.')}"
         elif intent.baseline != "selected":
             base = getattr(m, intent.baseline)
             delta = getattr(m, intent.baseline + "_change")
@@ -181,7 +184,27 @@ def measure(report, intent):
                     text += ", процент не определён"
             elif "compare" in intent.actions:
                 text += ". Сопоставимой базы нет"
-        add(text + ".", refs)
+        add(text.rstrip(".") + ".", refs)
+    if any(
+        slot == ("revenue", None) and m and m.current.value is None
+        for slot, m in result.rows
+    ):
+        # У компании может отсутствовать общий итог при наличии части каналов.
+        coverage_result = AnswerRequirements(
+            report.id, (("covered_revenue", None),)
+        ).validate(report)
+        partial = coverage_result.rows[0][1]
+        summary = report.sections[0].payload
+        if partial and partial.current.value is not None and summary.total_channels:
+            text = "Выручка только по доступным каналам — " + metric_value(
+                partial.current
+            )
+            text += ". Учтены " + ", ".join(CHANNELS[c] for c in summary.total_channels)
+            if summary.missing_revenue_channels:
+                text += ". Нет сопоставимых сумм по каналам " + ", ".join(
+                    CHANNELS[c] for c in summary.missing_revenue_channels
+                )
+            add(text + ".", partial.current.source_refs)
     if {"orders_value", "revenue"} <= set(intent.metrics):
         add(
             "Заказы — сумма оформленных заказов. Выручка отражает реализации за вычетом возвратов. Заказ и реализация могут приходиться на разные недели. По этим суммам нельзя определить выкуп одной группы заказов.",

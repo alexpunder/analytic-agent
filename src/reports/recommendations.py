@@ -25,6 +25,27 @@ async def advise(a):
             else "Рекомендация · проверьте расходы канала и остаток перед решением об увеличении продаж.",
             "Для количественной оценки укажите изменение цены и объёма. Связь между ними не установлена.",
         ], a.refs
+    if set(i.metrics).intersection(
+        {"margin_percent", "gross_margin", "operating_profit"}
+    ):
+        from src.chat.requirements import AnswerRequirements
+
+        checked = AnswerRequirements.from_intent(a.report, i).validate(a.report)
+        refs = tuple(
+            dict.fromkeys(
+                ref
+                for _, series in checked.rows
+                if series
+                for ref in series.current.source_refs
+            )
+        )
+        if checked.status != "complete":
+            return [
+                "Рекомендация · сверьте покрытие себестоимости и расходов площадки. По неполным данным нельзя судить об изменении рентабельности."
+            ], refs or (a.report.id,)
+        return [
+            "Рекомендация · сравните скидки, себестоимость и расходы канала для одних и тех же товаров. По одному показателю причину установить нельзя."
+        ], refs
     if i.baseline == "selected":
         raise PeriodIssue(
             "Для рекомендации выберите сравнение с прошлым периодом или годом."

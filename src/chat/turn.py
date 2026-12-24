@@ -106,10 +106,22 @@ class Chat:
                 )
                 status = ReplyStatus()
                 text = []
+                # Обычный разговор можно показывать сразу. Результат аналитики
+                # ждёт сверки периода, версии и ссылок.
+                stream_text = not (
+                    focus
+                    or requested
+                    or intent.actions
+                    or intent.metrics
+                    or intent.channels
+                    or intent.article
+                )
                 async for part in stream_reply(
                     prompt, history, ChatSettings(), status=status, runtime=self.runtime
                 ):
                     text.append(part)
+                    if stream_text:
+                        chunk(part)
                 rendering = perf_counter()
                 view = last_view(history[first:])
                 if (
@@ -155,7 +167,8 @@ class Chat:
                     notify("Готовлю показатели для чата…")
                     await illustrate(self.runtime.settings, answer, prompt, view)
                 record("render", rendering)
-                chunk(answer.content)
+                if not stream_text:
+                    chunk(answer.content)
             if answer.attachment:
                 with duration("pdf"):
                     await prepare_document(self.runtime.settings, answer, notify)

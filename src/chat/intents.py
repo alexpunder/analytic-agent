@@ -146,7 +146,16 @@ def understand(prompt, anchor=None):
     )
     if relative and (not anchor or getattr(anchor, "kind", "week") != "week"):
         raise PeriodIssue("Откройте недельную сводку или укажите даты недели.")
-    period = parse_period(text, anchor=anchor)
+    # Дата строки сырья может быть в будущем. Она не задаёт период отчёта.
+    calendar_text = text
+    if has(r"сырь|материал|закуп") and not has("отчет|сводк|выручк"):
+        calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
+    from src.tools.calendar import YEAR_REFERENCE
+
+    period = parse_period(calendar_text, anchor=anchor)
+    year_reference = bool(YEAR_REFERENCE.search(s))
+    if year_reference and not period and not anchor:
+        raise PeriodIssue("Уточните основной период для сравнения год к году.")
     reference = None
     if (
         len(pair) == 2
@@ -200,7 +209,7 @@ def understand(prompt, anchor=None):
             "quality",
             r"качеств\w+ данных|частичн|пропуск|чего не хватает|каких данных|полнот|покрытие данных|источник\w* данных|расхождени\w*.*(?:товар|сумм)|(?:товар|сводк).*расхождени",
         ),
-        ("plan", r"сырь|план\w* выпуск|необходим\w* выпуск"),
+        ("plan", r"сырь|материал|закуп|план\w* выпуск|необходим\w* выпуск"),
         ("forecast", r"прогноз|спрогноз"),
         ("compare", r"сравн|сопостав|изменил|против|вклад|динамик|год к году|отклонен"),
         ("product", r"товар|артикул|\bsku\b|ассортимент"),
@@ -250,7 +259,7 @@ def understand(prompt, anchor=None):
         "selected"
         if reference
         else "year_ago"
-        if has("год к году|год назад|прошл\\w* год|г/г")
+        if year_reference or has("год к году|год назад|прошл\\w* год|г/г")
         else "previous",
         delivery == "pdf",
         reference,

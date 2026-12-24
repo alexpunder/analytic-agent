@@ -218,3 +218,53 @@ def test_timing_isolated_and_accumulated(monkeypatch):
     finally:
         timing.elapsed.reset(token)
     assert times == {"tools": 600} and timing.elapsed.get() is None
+
+
+def test_comparison_before_advice_and_explicit_channel():
+    from src.chat.intents import understand
+    from src.tools.analysis import tasks
+
+    assert tasks(understand("Сопоставь маржу WB и порекомендуй что проверить")) == [
+        "measure_performance",
+        "recommend_next_step",
+    ]
+    assert tasks(understand("Оборот по каналам Ozon год к году")) == [
+        "measure_performance"
+    ]
+    assert tasks(understand("Покажи вклад каждого канала в изменение выручки")) == []
+
+
+def test_partial_company_does_not_replace_total_or_other_channel():
+    import asyncio
+
+    from scripts.desktop_cases import synthetic
+    from src.agent.runtime import create_runtime
+    from src.chat.messages import new_dialog
+    from src.chat.summaries import summary_cards
+    from src.chat.turn import Chat
+
+    async def run():
+        with synthetic(fixed=True):
+            chat = Chat(create_runtime(), new_dialog())
+            await chat.ask("Неделя", card=summary_cards()[0])
+            from src.chat.actions import archive
+            from src.reports.owners.discussion import snapshot_facts
+
+            report = await archive(chat.runtime.settings).get(
+                chat.dialog.messages[-1]["owner_report_id"]
+            )
+            view = snapshot_facts(report, None, "revenue", "")
+            assert view.facts[0].source_refs == (report.id,)
+            assert "нет данных" in view.facts[0].text
+            result = await chat.ask("Какая выручка в этой версии?")
+            text = result.content.replace("\xa0", " ")
+            assert "Компания · Выручка — нет данных" in text
+            assert "только по доступным каналам — 300 ₽" in text
+            assert "Учтены Wildberries, Ozon" in text
+            assert "Нет сопоставимых сумм" in text
+            channel = await chat.ask("Покажи выручку WB в рублях")
+            assert "только по доступным каналам" not in channel.content
+            assert "200 ₽" in channel.content.replace("\xa0", " ")
+            assert not result.model_usage and not channel.model_usage
+
+    asyncio.run(run())
