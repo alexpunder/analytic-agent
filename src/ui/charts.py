@@ -178,3 +178,33 @@ def render_metric(label: str, value, unit: str, percent=None) -> None:
         delta_color="off",
         help="Готовые показатели сохранённого расчёта. Прочерк означает недоступное значение.",
     )
+
+
+def render_timeline(series, *, key: str, unit: str, step: int = 1):
+    """Показать датированные данные. Пропущенные дни или недели разрывают линию."""
+    from datetime import timedelta
+
+    figure = go.Figure()
+    for label, values in series.items():
+        if not values:
+            continue
+        days = sorted(values)
+        if step:
+            days = [
+                days[0] + timedelta(days=i)
+                for i in range(0, (days[-1] - days[0]).days + 1, step)
+            ]
+        figure.add_scatter(
+            x=days,
+            y=[float(values[d]) if d in values else None for d in days],
+            text=[exact_label(values[d]) if d in values else "" for d in days],
+            mode="lines+markers",
+            name=label,
+            connectgaps=False,
+            line={"dash": "dash" if label == "Прогноз" else "solid"},
+            hovertemplate="%{x|%d.%m.%Y} · %{text} "
+            + unit
+            + "<extra>%{fullData.name}</extra>",
+        )
+    figure.update_layout(yaxis_title=unit, legend={"orientation": "h", "y": -0.2})
+    st.plotly_chart(figure, key=key, width="stretch", config={"displaylogo": False})

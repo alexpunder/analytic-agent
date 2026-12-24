@@ -12,7 +12,12 @@ from src.reports.owners.constants import (
     MAX_ROWS,
     ChannelId,
 )
-from src.reports.owners.models import ChannelCostAudit, CostGap, ReportPeriod
+from src.reports.owners.models import (
+    ChannelCostAudit,
+    CostGap,
+    MonthPeriod,
+    ReportPeriod,
+)
 from src.reports.owners.workbooks import CostBook, CostProfile, normalized
 
 ZERO = Decimal(0)
@@ -23,6 +28,8 @@ COFFEE_COST = Decimal("0.25")
 class CostResult:
     direct_cost: Decimal
     coverage: Decimal | None
+    covered_margin: Decimal | None
+    covered_margin_percent: Decimal | None
     missing_count: int
     net_cost: Decimal | None
     gross_margin: Decimal | None
@@ -37,10 +44,26 @@ def calculate_costs(
     book: CostBook,
     profile: CostProfile,
     period: ReportPeriod,
+    *,
+    costs: dict | None = None,
+    comparison_for: ReportPeriod | None = None,
 ) -> dict[ChannelId, CostResult]:
     """Оценить затраты по SKU и сверить базу выручки с текущим снимком УНФ."""
     through = profile.pilot_through or profile.valid_through
-    if not profile.valid_from <= period.start <= period.end <= through:
+    # На пилоте допускаем одну пару соседних месяцев в единых ценах
+    # калькулятора, если для него явно задан период пилотного использования.
+    prior_month = (
+        profile.pilot_through is not None
+        and isinstance(comparison_for, MonthPeriod)
+        and comparison_for.kind == "month"
+        and comparison_for.start == profile.valid_from
+        and comparison_for.end <= through
+        and period == comparison_for.comparable(comparison_for.previous_start)
+    )
+    if (
+        not prior_month
+        and not profile.valid_from <= period.start <= period.end <= through
+    ):
         raise ValueError("Профиль калькулятора не покрывает весь период отчёта")
     by_id = {(link.channel, link.item): link for link in profile.links}
     if len(by_id) != len(profile.links) or any(
@@ -53,6 +76,19 @@ def calculate_costs(
         normalized(box) not in book.boxes for box in profile.reseller_packs.values()
     ):
         raise ValueError("Карта упаковки ссылается на отсутствующую цену")
+    known_items = defaultdict(list)
+    for link in profile.links:
+        known_items[link.item].append(link)
+    shared = {
+        item: links[0]
+        for item, links in known_items.items()
+        if all(
+            link.factor == link.divisor
+            and normalized(link.card) == normalized(links[0].card)
+            and normalized(link.label) == normalized(links[0].label)
+            for link in links
+        )
+    }
     grouped = defaultdict(list)
     for row in sales:
         grouped[row.channel].append(row)
@@ -65,7 +101,11 @@ def calculate_costs(
             missing = []
             fallback_count = 0
             for row in rows:
-                link = by_id.get((channel, row.item)) or by_id.get((None, row.item))
+                link = (
+                    by_id.get((channel, row.item))
+                    or by_id.get((None, row.item))
+                    or shared.get(row.item)
+                )
                 amount = None
                 if row.coffee:
                     amount = row.revenue * COFFEE_COST
@@ -106,6 +146,8 @@ def calculate_costs(
                     if row.revenue or row.units:
                         missing.append(row)
                     continue
+                if costs is not None:
+                    costs[channel, row.item] = rounded(amount)
                 direct += amount
                 basis += row.revenue
                 covered += max(ZERO, row.revenue)
@@ -137,9 +179,17 @@ def calculate_costs(
                 if net_cost is not None and revenue is not None
                 else None
             )
+            direct_cost = rounded(direct)
+            covered_margin = (
+                rounded(basis - direct_cost) if valid and covered > 0 else None
+            )
             results[channel] = CostResult(
-                direct_cost=rounded(direct),
+                direct_cost=direct_cost,
                 coverage=coverage,
+                covered_margin=covered_margin,
+                covered_margin_percent=rounded(100 * covered_margin / basis)
+                if covered_margin is not None and basis > 0
+                else None,
                 net_cost=net_cost,
                 gross_margin=margin,
                 margin_percent=rounded(100 * margin / revenue)

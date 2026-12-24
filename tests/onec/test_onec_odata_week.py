@@ -72,8 +72,10 @@ from src.reports.owners.constants import ChannelId, SectionId
 from src.reports.owners.discussion import discussion_tools
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.hybrid_sections import WeeklyObservation, build_hybrid_report
-from src.reports.owners.models import OwnerReportRequest, WeekPeriod
+from src.reports.owners.models import DimensionRef, OwnerReportRequest, WeekPeriod
+from src.reports.owners.pdf import _fonts, _production_table
 from src.reports.owners.schedule import MOSCOW, WeeklyReportSchedule, plan_weekly_report
+from src.reports.owners.workbooks import LaborHours, WeeklyWorkbookFiles, WorkbookFile
 from src.storage.sqlite import SQLiteDatabase
 
 pytestmark = pytest.mark.anyio
@@ -187,7 +189,12 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
         "ЕдиницаИзмерения": KEY,
         "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
     }
-    catalog = {"Ref_Key": OTHER, "Parent_Key": KEY, "ЕдиницаИзмерения_Key": KEY}
+    catalog = {
+        "Ref_Key": OTHER,
+        "Parent_Key": KEY,
+        "ЕдиницаИзмерения_Key": KEY,
+        "Description": "Свеча ароматическая",
+    }
 
     def handle(request):
         assert request.method == "GET"
@@ -203,7 +210,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
                 200, json={"odata.count": 1, "value": [projected[route]]}
             )
         assert route == ASSEMBLY_RESOURCE
-        assert (
+        linked = (
             f"ЗаказНаПроизводство_Key ne guid'{EMPTY}'" in request.url.params["$filter"]
         )
         return httpx.Response(
@@ -217,7 +224,7 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
                         "DeletionMark": False,
                         "Date": f"{MONDAY}T11:00:00",
                         "ВидОперации": "Сборка",
-                        "ЗаказНаПроизводство_Key": OTHER,
+                        "ЗаказНаПроизводство_Key": OTHER if linked else EMPTY,
                     }
                 ],
             },
@@ -235,12 +242,96 @@ async def test_assemblies_count_only_documents_linked_to_manufacturing(settings)
     output = await read_assembly_count(
         settings, period, transport=httpx.MockTransport(handle), profile=profile
     )
+    assert output.count == 0
     assert output.output == {"candles": 12, "diffusers": 0, "body": 0}
+    overridden = await read_assembly_count(
+        settings,
+        period,
+        transport=httpx.MockTransport(handle),
+        profile=profile.model_copy(update={"items": {UUID(OTHER): "diffusers"}}),
+    )
+    assert overridden.output == {"candles": 0, "diffusers": 12, "body": 0}
+    assert overridden.content_id != output.content_id
     unit["Code"] = "163"
     with pytest.raises(ODataIssue, match="unmapped_assembly_product_or_unit"):
         await read_assembly_count(
             settings, period, transport=httpx.MockTransport(handle), profile=profile
         )
+    partial = await read_assembly_count(
+        settings,
+        period,
+        transport=httpx.MockTransport(handle),
+        profile=profile,
+        allow_partial_output=True,
+    )
+    assert partial.count == 0 and partial.untallied_rows == 1
+
+
+def test_december_production_keeps_previous_full_metrics_and_marks_partial_estimates(
+    settings, tmp_path, monkeypatch
+):
+    runtime = create_runtime()
+    file = WorkbookFile(body=b"synthetic", digest="timesheet-test")
+    service = HybridWeekService(
+        hybrid_archive(tmp_path / "owners.sqlite3", runtime.memory.owner_id),
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=settings,
+        wb=WBSettings(_env_file=None, mode="mock"),
+        marketplace=MarketplaceSettings(_env_file=None),
+        workbooks=WeeklyWorkbookFiles(file, file, file),
+    )
+    request = OwnerReportRequest(week_start=date(2026, 12, 14), include_yoy=False)
+    context = service._context(request, None)
+    current, previous = context.periods.current, context.periods.previous
+    area = DimensionRef(kind="area", id="candles", label="Свечи")
+    hours = LaborHours(
+        {"candles": Decimal(10), "diffusers": Decimal(0), "body": Decimal(0)},
+        {},
+        Decimal(0),
+        0,
+        (),
+    )
+    monkeypatch.setattr(
+        "src.reports.owners.hybrid.read_labor_hours",
+        lambda *_: {current.start: hours, previous.start: hours},
+    )
+    sources = tuple(
+        service._source(
+            context,
+            "onec-assemblies",
+            period,
+            snapshot_id="output-test",
+            version="output-test",
+        )
+        for period in (current, previous)
+    )
+    output = [
+        WeeklyObservation("production", "recorded_output_units", 200, sources[0], area),
+        WeeklyObservation("production", "output_units", 100, sources[1], area),
+    ]
+    labor_sources, labor = service._labor(context, output)
+    report = build_hybrid_report(
+        context,
+        report_id="production-check",
+        created_at=datetime.now().astimezone(),
+        sources=(*sources, *labor_sources),
+        observations=(*output, *labor),
+    )
+    section = next(
+        item for item in report.sections if item.id == SectionId.PRODUCTION_PRODUCTS
+    )
+    candles = next(row for row in section.payload.areas if row.entity == area)
+    metrics = {row.current.definition_id: row for row in candles.series}
+    assert metrics["recorded_productivity"].current.value == 20
+    assert metrics["recorded_labor_per_item"].current.value == Decimal("24.33")
+    assert metrics["productivity"].previous.value == 10
+    assert metrics["labor_per_item"].previous.value == Decimal("48.65")
+    assert metrics["output_units"].previous_change is None
+    _fonts()
+    cells = _production_table([(area.label, candles.series)], "нед. 50")._cellvalues[1]
+    values = [cell.getPlainText() for cell in cells]
+    assert values[1:4] == ["200*", "100", "—"]
+    assert values[6:] == ["20*", "10", "24,3*", "48,7"]
 
 
 def test_company_total_counts_primary_sales_once_and_compares_a_common_scope(
@@ -357,7 +448,7 @@ async def test_hybrid_report_preserves_real_retail_and_mock_markets(
             config, day, transport=httpx.MockTransport(_endpoint)
         )
 
-    async def assembly(*args):
+    async def assembly(*args, **kwargs):
         return AssemblySnapshot(
             count=2,
             content_id="synthetic-document-digest",
@@ -1459,3 +1550,260 @@ async def test_offline_store_control_detects_offsetting_errors(
     input_rows[0]["net_revenue"] = "19.901"
     with pytest.raises(ValidationError, match="decimal places"):
         ODataStoreControl.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "status,unpaid", [("Пробит", False), ("Отложен", False), ("Пробит", True)]
+)
+async def test_archive_sales_are_checked_even_if_server_ignores_filter(
+    settings, status, unpaid
+):
+    from src.integrations.onec.odata import open_odata_client
+    from src.integrations.onec.odata_week import _read_kind
+
+    day = date(2025, 12, 1)
+
+    def handle(request):
+        assert request.method == "GET" and not request.content
+        if request.url.path.endswith("_Запасы"):
+            rows = [_line()]
+        else:
+            scope = request.url.params["$filter"]
+            assert "Posted eq false and DeletionMark eq true" in scope
+            assert "Статус eq 'Пробит'" in scope
+            assert "ЧекНеОплаченПослеПробития eq false" in scope
+            rows = [
+                _header()
+                | {
+                    "Date": f"{day}T11:00:00",
+                    "Posted": False,
+                    "DeletionMark": True,
+                    "Статус": status,
+                    "ЧекНеОплаченПослеПробития": unpaid,
+                }
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    base = settings.endpoint()
+    async with open_odata_client(
+        settings, base, httpx.MockTransport(handle), weekly=True
+    ) as client:
+        read = _read_kind(client, base, RECEIPTS[0], day, days=1, archive_2025=True)
+        if unpaid or status != "Пробит":
+            with pytest.raises(ODataIssue, match="invalid_archive_sale"):
+                await read
+        else:
+            headers, lines = await read
+            assert len(headers) == len(lines) == 1
+
+
+def test_archive_is_opt_in_and_does_not_cross_year_boundary(settings):
+    from src.integrations.onec.odata import report_intervals
+
+    start, end = date(2025, 12, 30), date(2026, 1, 3)
+    settings.report_from = start
+    assert not settings.uses_archive(start, end)
+    settings.archive_2025 = True
+    assert settings.uses_archive(start, end)
+    assert not settings.uses_archive(start - timedelta(days=1), end)
+    assert not settings.uses_archive(end, end)
+    assert list(report_intervals(start, end, 7, True)) == [
+        (start, date(2025, 12, 31), True),
+        (date(2026, 1, 1), end, False),
+    ]
+
+
+async def test_only_empty_unassigned_archived_invoices_are_skipped(settings):
+    day = date(2025, 12, 1)
+    settings.report_from = day
+    settings.archive_2025 = True
+    period = WeekPeriod(start=day, end=day + timedelta(days=6))
+    rule = ShipmentRule(
+        domain="wholesale",
+        organization=KEY,
+        excluded_buyers=(OTHER,),
+        operation="ПродажаПокупателю",
+    )
+
+    def handle(request):
+        assert request.method == "GET"
+        if "Catalog_Валюты" in request.url.path:
+            return httpx.Response(200, json={"Code": "643"})
+        scope = request.url.params["$filter"]
+        assert "Posted eq false and DeletionMark eq true" in scope
+        rows = []
+        if f"Date ge datetime'{day}" in scope:
+            sale = _header()
+            del sale["СтруктурнаяЕдиница_Key"]
+            sale.update(
+                {
+                    "Date": f"{day}T12:00:00",
+                    "Posted": False,
+                    "DeletionMark": True,
+                    "ВидОперации": rule.operation,
+                    "Организация_Key": KEY,
+                    "Контрагент_Key": KEY,
+                }
+            )
+            rows = [
+                sale,
+                sale
+                | {"Ref_Key": OTHER, "Контрагент_Key": EMPTY, "СуммаДокумента": amount},
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    amount = "0"
+    snapshot = await read_shipment_totals(
+        settings, period, rule, transport=httpx.MockTransport(handle)
+    )
+    assert snapshot.documents == snapshot.buyers == 1
+    assert snapshot.amount == Decimal("19.91")
+    amount = "1"
+    with pytest.raises(ODataIssue, match="invalid_shipments_rows"):
+        await read_shipment_totals(
+            settings, period, rule, transport=httpx.MockTransport(handle)
+        )
+
+
+def test_year_comparison_includes_only_shared_permanent_stores(settings, tmp_path):
+    from src.reports.owners.models import MonthlyOwnerReportRequest
+
+    runtime = create_runtime()
+    service = HybridWeekService(
+        hybrid_archive(tmp_path / "year.sqlite3", runtime.memory.owner_id),
+        ODataWeekReports(runtime.memory.database, runtime.memory.owner_id),
+        onec=settings,
+        wb=WBSettings(_env_file=None, enabled=True, mode="live"),
+        marketplace=MarketplaceSettings(
+            _env_file=None, ozon_mode="live", yandex_mode="live"
+        ),
+    )
+    context = service._context(
+        MonthlyOwnerReportRequest(
+            kind="year", month_start=date(2026, 1, 1), through=date(2026, 11, 30)
+        ),
+        None,
+    )
+    current, old = context.periods.distinct_periods
+    sources = []
+    observations = []
+    for period, values in ((current, (110, 20, 50)), (old, (100, 10, 0))):
+        source = service._source(context, "retail-odata", period, snapshot_id="fixture")
+        sources.append(source)
+        observations.append(
+            WeeklyObservation(
+                ChannelId.RETAIL, "revenue", sum(values), source, primary_revenue=True
+            )
+        )
+        for name, amount in zip(
+            ("Постоянный", "Выездная торговля", "Новый"), values, strict=True
+        ):
+            if amount:
+                observations.append(
+                    WeeklyObservation(
+                        ChannelId.RETAIL,
+                        "revenue",
+                        amount,
+                        source,
+                        dimension=DimensionRef(
+                            kind="store", id=name.replace(" ", "-"), label=name
+                        ),
+                    )
+                )
+    from src.reports.owners.weasy_pdf import render_print_html
+
+    source = service._source(context, "onec-online", current, snapshot_id="online")
+    sources.append(source)
+    observations.append(
+        WeeklyObservation(
+            ChannelId.ONLINE, "revenue", 900, source, primary_revenue=True
+        )
+    )
+    report = build_hybrid_report(
+        context,
+        report_id="year",
+        created_at=datetime.now().astimezone(),
+        sources=tuple(sources),
+        observations=tuple(observations),
+    )
+    retail = report.sections[2].payload
+    assert retail.comparable_store_ids == ("Постоянный",)
+    assert retail.comparable_year_ago[0].year_ago_change.percent == 10
+    assert retail.comparable_previous[0].previous_change.percent == 10
+    summary = report.sections[0].payload
+    assert summary.year_ago_channels == (ChannelId.RETAIL,)
+    comparison = summary.comparable_year_ago[0]
+    assert comparison.year_ago.value == 110
+    assert comparison.year_ago_change.absolute == 70
+    html = render_print_html(report)
+    assert "Δ г/г" in html and "Выручка 2025" in html
+    assert "сопоставимым каналам (1 из 2)" in html
+    assert "К 2025 (1 из 2)" in html
+
+
+@pytest.mark.parametrize(
+    "label,folder,expected",
+    [
+        ("П/Ф Диффузор", "diffusers", "excluded"),
+        ("ПФ спрей", "body", "excluded"),
+        ("Набор свечей", "candles", "excluded"),
+        ("Палочки для диффузора", "diffusers", "excluded"),
+        ("АРХИВ Светлая 120, свеча - Океан", None, "candles"),
+        ("КРЕМ", "candles", "body"),
+        ("ДИФФУЗОР", "candles", "diffusers"),
+        ("Тестер диффузор (мини)", None, "diffusers"),
+        ("Стакан - аромат свеча", None, None),
+    ],
+)
+def test_mixed_assembly_folders(label, folder, expected):
+    from src.integrations.onec.odata_production import production_area
+
+    assert production_area(label, folder) == expected
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+async def test_timesheet_area_requires_unique_match(settings, duplicate):
+    from src.integrations.onec.odata import STAFF_RESOURCE, TIME_RESOURCE
+    from src.integrations.onec.odata_timesheet import read_workshop_hints
+
+    settings.report_from = MONDAY
+
+    def handle(request):
+        assert request.method == "GET" and not request.content
+        route = request.url.path.split("/")[-1]
+        keys = [OTHER, KEY] if duplicate else [OTHER]
+        if route == STORE_RESOURCE:
+            rows = [{"Ref_Key": KEY, "Description": "Производство свечей"}]
+        elif route == TIME_RESOURCE:
+            rows = [
+                {
+                    "Period": f"{MONDAY}T00:00:00",
+                    "Active": True,
+                    "Сотрудник_Key": id_,
+                    "СтруктурнаяЕдиница_Key": KEY,
+                    "Часов": 8,
+                }
+                for id_ in keys
+            ]
+        else:
+            assert route == STAFF_RESOURCE
+            rows = [
+                {"Ref_Key": id_, "Description": "Тестовый Сотрудник Отчество"}
+                for id_ in keys
+            ]
+        return httpx.Response(200, json={"value": rows, "odata.count": len(rows)})
+
+    hints = await read_workshop_hints(
+        settings, MONDAY, MONDAY, transport=httpx.MockTransport(handle)
+    )
+    assert hints.assignments == (
+        {} if duplicate else {("тестовый", "сотрудник"): "candles"}
+    )
+    assert "тестовый" not in repr(hints)
+    with pytest.raises(ODataIssue, match="week_not_enabled"):
+        await read_workshop_hints(
+            settings,
+            MONDAY,
+            MONDAY + timedelta(days=1),
+            transport=httpx.MockTransport(handle),
+        )

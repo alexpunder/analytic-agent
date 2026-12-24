@@ -30,7 +30,7 @@ class ForecastPoint(Contract):
 
 class ForecastSeries(Contract):
     sku: ID
-    method: Method
+    method: Method | Literal["selected"]
     status: Literal["complete", "partial", "insufficient_history"]
     points: tuple[ForecastPoint, ...]
     paired_weeks: int
@@ -50,6 +50,7 @@ class DemandForecast(Contract):
     target_start: Date
     horizon_weeks: int
     series: tuple[ForecastSeries, ...]
+    source_versions: tuple[ID, ...] = ()
 
 
 class BacktestScore(Contract):

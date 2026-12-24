@@ -96,6 +96,11 @@ def render_production_plan(settings: AppSettings) -> None:
     )
     saved = choices[id_]
     plan = saved.plan
+    if plan.forecast_versions:
+        st.caption(
+            "Использованы только выбранные товары и каналы. Версии прогнозов · "
+            + ", ".join(plan.forecast_versions)
+        )
     st.caption(
         f"Остатки на {plan.stock_at:%d.%m.%Y} · считано {plan.observed_at:%d.%m.%Y %H:%M} UTC · {METHOD_LABELS[plan.method]}"
     )

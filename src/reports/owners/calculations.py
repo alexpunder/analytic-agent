@@ -83,7 +83,7 @@ def compare(current: ReportMetric, reference: ReportMetric) -> MetricChange:
     """
     # Повторно используем проверку совместимости DTO, не принимаем голые числа.
     previous = (
-        (current.period.start - reference.period.start).days <= 31
+        reference.period.start == current.period.previous_start
         if isinstance(current.period, MonthPeriod)
         else (current.period.start - reference.period.start).days == 7
     )

@@ -204,7 +204,6 @@ def bind_demo_sources(
         "wb",
         "ozon",
         "yandex",
-        "lamoda",
     ):
         bindings.append(DemoChannelStub.binding_for(domain))
     for key in ("costs", "labor", "sku_map"):
@@ -348,7 +347,7 @@ async def load_demo_inputs(
     Returns:
         DemoInputs с явными связями и полным/неполным/unavailable результатом каждого
         входа. Существующие сервисы сохраняют свои страницы/снимки. Stub-результаты
-        сохраняет сервис OR-004. Lamoda всегда unavailable недельно.
+        сохраняет сервис OR-004.
         Нет сборки разделов, расчёта общей прибыли, UI или вызова модели.
 
     Raises:
@@ -387,7 +386,7 @@ async def load_demo_inputs(
     async with asyncio.timeout(context.timeout_seconds):
         for role in roles:
             period = selected_period(context, role)
-            for domain in (*fixture.expected_channels, "production", "lamoda"):
+            for domain in (*fixture.expected_channels, "production"):
                 key = domain
                 if (
                     domain in {"ozon", "yandex"}

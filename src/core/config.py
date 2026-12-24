@@ -1,11 +1,17 @@
 """Настройки приложения, не зависящие от интерфейса."""
 
+import sys
 from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RESOURCE_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else RESOURCE_ROOT
+)
 
 
 class AppSettings(BaseSettings):
@@ -17,7 +23,7 @@ class AppSettings(BaseSettings):
     )
 
     memory_db_path: Path = PROJECT_ROOT / "data" / "agent.sqlite3"
-    skills_dir: Path = PROJECT_ROOT / "skills"
+    skills_dir: Path = RESOURCE_ROOT / "skills"
     owner_id: str = Field(default="local", min_length=1, max_length=100)
     history_turns: int = Field(default=4, ge=1, le=50)
     owner_reports_enabled: bool = False

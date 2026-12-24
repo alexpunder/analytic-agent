@@ -128,7 +128,11 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         valid_from=WEEK.start,
         valid_through=WEEK.end,
         version="test",
-        links=(CostLink(item=id_, label="Свеча", card="Свеча"),),
+        links=(
+            CostLink(
+                item=id_, label="Свеча", card="Свеча", channel=ChannelId.GOLDEN_APPLE
+            ),
+        ),
         reseller_packs={packing: "ЗЯ вкладыш тест"},
     )
     sales = (
@@ -170,6 +174,19 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     assert result[ChannelId.GOLDEN_APPLE].net_cost == Decimal(78)
     assert result[ChannelId.GOLDEN_APPLE].gross_margin == Decimal(132)
     assert result[ChannelId.RETAIL].net_cost == Decimal(-72)
+    assert result[ChannelId.RETAIL].covered_margin_percent is None
+    scaled = profile.model_copy(
+        update={"links": (profile.links[0].model_copy(update={"factor": Decimal(2)}),)}
+    )
+    scoped = calculate_costs(
+        sales,
+        {ChannelId.GOLDEN_APPLE: Decimal(210), ChannelId.RETAIL: Decimal(-200)},
+        book,
+        scaled,
+        WEEK,
+    )
+    assert scoped[ChannelId.GOLDEN_APPLE].net_cost == Decimal(150)
+    assert scoped[ChannelId.RETAIL].net_cost is None
     following = WeekPeriod(
         start=WEEK.start + timedelta(days=7), end=WEEK.end + timedelta(days=7)
     )
@@ -186,6 +203,25 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         following,
     )
     assert continued == result
+    from src.reports.owners.models import MonthPeriod
+
+    current = MonthPeriod(kind="month", start=date(2026, 11, 1), end=date(2026, 11, 30))
+    previous = current.comparable(current.previous_start)
+    prices = pilot.model_copy(update={"valid_from": current.start})
+    assert (
+        calculate_costs(
+            sales,
+            {ChannelId.GOLDEN_APPLE: Decimal(210), ChannelId.RETAIL: Decimal(-200)},
+            book,
+            prices,
+            previous,
+            comparison_for=current,
+        )
+        == result
+    )
+    for other in (None, previous, current.comparable(date(2025, 11, 1))):
+        with pytest.raises(ValueError, match="не покрывает"):
+            calculate_costs(sales, {}, book, prices, previous, comparison_for=other)
     assert pilot.valid_through == WEEK.end
     beyond = WeekPeriod(
         start=following.start + timedelta(days=7), end=following.end + timedelta(days=7)
@@ -198,6 +234,8 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
     )[ChannelId.GOLDEN_APPLE]
     assert partial.net_cost is None and partial.gross_margin is None
     assert partial.direct_cost == Decimal(6) and partial.audit.gaps[0].sku == str(id_)
+    assert partial.covered_margin == Decimal(4)
+    assert partial.covered_margin_percent == Decimal(40)
     assert "подтверждённая карточка" in limitation_label(
         partial.reason, fallback="См. ограничения раздела"
     )
@@ -205,6 +243,7 @@ def test_cost_calculation_uses_signed_sales_and_separate_packing_not_book_month_
         sales[:2], {ChannelId.GOLDEN_APPLE: Decimal(211)}, book, profile, WEEK
     )[ChannelId.GOLDEN_APPLE]
     assert mismatch.net_cost is None and mismatch.gross_margin is None
+    assert mismatch.covered_margin_percent is None
     assert "расходится с выручкой" in limitation_label(mismatch.reason)
 
 
@@ -213,3 +252,19 @@ def test_cost_rejects_an_inconsistent_card():
     workbook["Карточки"]["E5"] = 85
     with pytest.raises(ValueError, match="расходится"):
         read_cost_book(_file(workbook))
+
+
+def test_timesheet_uses_department_only_for_unassigned_month():
+    from src.integrations.onec.odata_timesheet import WorkshopHints
+
+    book = Workbook()
+    tab = _month(book, "Ноябрь 2026")
+    tab.cell(9, 34, "Я")
+    tab.cell(10, 34, 6)
+    source = _file(book)
+    first = read_labor_hours(source, (WEEK,))[WEEK.start]
+    assert first.unknown_months == ((2026, 11),)
+    hints = {(2026, 11): WorkshopHints({("тестовый", "сотрудник"): "body"})}
+    second = read_labor_hours(source, (WEEK,), hints)[WEEK.start]
+    assert second.hours["body"] == second.assigned_by_register == 6
+    assert not second.unallocated_hours and "сотрудник" not in repr(second)

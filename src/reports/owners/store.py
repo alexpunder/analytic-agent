@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -14,6 +15,7 @@ from uuid import uuid4
 import aiosqlite
 from pydantic import AwareDatetime
 
+from src.reports.owners.archive_view import active_report_view
 from src.reports.owners.inputs import DemoInputs
 from src.reports.owners.models import OwnerReport, ReportContext, ReportRunRef
 from src.reports.owners.scenarios import OwnerReportInvocation
@@ -178,6 +180,44 @@ class OwnerReportStore:
             exists = await _one(db, HAS_SCHEMA, ())
             yield db if exists else None
 
+    async def _save_products(self, db, report_id, rows):
+        from pydantic import TypeAdapter
+
+        from src.integrations.onec.odata_products import CostSale
+
+        await db.execute(
+            "CREATE TABLE IF NOT EXISTS owner_product_rows(scope TEXT,report_id TEXT,payload BLOB,PRIMARY KEY(scope,report_id))"
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO owner_product_rows VALUES(?,?,?)",
+            (
+                self.scope,
+                report_id,
+                TypeAdapter(tuple[CostSale, ...]).dump_json(rows),
+            ),
+        )
+
+    async def products(self, report_id):
+        from pydantic import TypeAdapter
+
+        from src.integrations.onec.odata_products import CostSale
+
+        async with self._connect() as db:
+            if not await _one(
+                db, "SELECT 1 FROM sqlite_master WHERE name='owner_product_rows'", ()
+            ):
+                return ()
+            row = await _one(
+                db,
+                "SELECT payload FROM owner_product_rows WHERE scope=? AND report_id=?",
+                (self.scope, report_id),
+            )
+        return (
+            TypeAdapter(tuple[CostSale, ...]).validate_json(row["payload"])
+            if row
+            else ()
+        )
+
     async def claim(
         self,
         context: ReportContext,
@@ -262,12 +302,18 @@ class OwnerReportStore:
         )
 
     async def claim_mail(
-        self, run_id: str, message: bytes | None = None
+        self,
+        run_id: str,
+        message: bytes | None = None,
+        *,
+        check_existing: Callable[[bytes, MailStatus], None] | None = None,
+        retry_rejected: bool = False,
     ) -> tuple[MailStatus, bytes | None] | None:
         """Зарезервировать доставку своего готового снимка и вернуть сохранённое MIME.
 
         None означает, что для первой попытки требуется подготовить письмо.
         При активной или завершённой доставке возвращается только статус.
+        check_existing может отклонить попытку с изменёнными реквизитами.
         """
         async with self._connect() as db:
             await db.execute("BEGIN IMMEDIATE")
@@ -283,13 +329,18 @@ class OwnerReportStore:
             now = datetime.now(UTC).isoformat()
             if row:
                 status = row["status"]
-                if status != "retry":
+                if check_existing is not None:
+                    check_existing(row["message"], status)
+                if status == "retry":
+                    message = row["message"]
+                elif not (retry_rejected and status == "rejected"):
                     return status, None
-                message = row["message"]
+                if message is None:
+                    return None
                 await db.execute(
-                    """UPDATE owners_report_mail SET status='sending', updated_at=?
+                    """UPDATE owners_report_mail SET message=?, status='sending', updated_at=?
                        WHERE run_id=?""",
-                    (now, run_id),
+                    (message, now, run_id),
                 )
             elif message is None:
                 return None
@@ -450,7 +501,9 @@ class OwnerReportStore:
                 raise RuntimeError("Контрольная точка недоступна")
             await db.commit()
 
-    async def finish(self, run: OwnerReportRun, report: OwnerReport) -> None:
+    async def finish(
+        self, run: OwnerReportRun, report: OwnerReport, *, products=None
+    ) -> None:
         """Атомарно опубликовать семь разделов и сведения об источниках снимка."""
         if (report.id, report.revision, report.parent_id, report.status) != (
             run.id,
@@ -474,6 +527,8 @@ class OwnerReportStore:
                    AND julianday(deadline)>julianday('now')""",
             ):
                 raise RuntimeError("Запуск недоступен для завершения")
+            if products is not None:
+                await self._save_products(db, run.id, products)
             await db.executemany(
                 "INSERT INTO owners_report_sections VALUES (?, ?, ?)", sections
             )
@@ -507,4 +562,4 @@ class OwnerReportStore:
         report = json.loads(rows[0]["report"])
         report["context"] = json.loads(rows[0]["context"])
         report["sections"] = [json.loads(row["payload"]) for row in rows]
-        return OwnerReport.model_validate(report)
+        return active_report_view(OwnerReport.model_validate(report))

@@ -17,7 +17,9 @@ from src.integrations.onec.odata import (
     ODataIssue,
     ODataSettings,
     _read_json,
+    document_state,
     open_odata_client,
+    report_intervals,
 )
 from src.integrations.onec.odata_week import _counted_rows
 from src.reports.owners.base import Contract, Exact
@@ -112,12 +114,18 @@ def load_shipment_profile(path: Path | None, scope_key: str) -> ShipmentProfile 
 async def read_shipment_totals(
     settings: ODataSettings, period: DateSpan, rule: ShipmentRule, *, transport=None
 ) -> ShipmentTotals:
-    """Прочитать только заголовки проведённых продаж, проверить группы и валюту."""
+    """Прочитать заголовки продаж по правилам периода, проверить группы и валюту."""
     if not settings.permits_report(period.start, period.end):
         raise ODataIssue("week_not_enabled")
     base = settings.endpoint()
     async with open_odata_client(settings, base, transport, shipments=True) as client:
-        invoices = await read_shipment_headers(client, base, period, rule)
+        invoices = await read_shipment_headers(
+            client,
+            base,
+            period,
+            rule,
+            archive_2025=settings.uses_archive(period.start, period.end),
+        )
     with localcontext() as decimal_context:
         decimal_context.prec = 64
         by_buyer = defaultdict(Decimal)
@@ -145,7 +153,9 @@ async def read_shipment_totals(
         )
 
 
-async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRule):
+async def read_shipment_headers(
+    client, base, period: DateSpan, rule: ShipmentRule, *, archive_2025=False
+):
     """Одна проекция документов для денежных итогов и связанных товарных строк."""
     inclusion = " or ".join(f"Контрагент_Key eq guid'{buyer}'" for buyer in rule.buyers)
     exclusion = " and ".join(
@@ -153,11 +163,13 @@ async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRu
     )
     buyer_filter = f"({inclusion})" if inclusion else f"({exclusion})"
     invoices = {}
-    for offset in range((period.end - period.start).days + 1):
-        day = period.start + timedelta(days=offset)
-        end = day + timedelta(days=1)
+    step = 7 if (period.end - period.start).days > 7 else 1
+    for day, stop, archive in report_intervals(
+        period.start, period.end, step, archive_2025
+    ):
+        end = stop + timedelta(days=1)
         filter_text = (
-            f"Posted eq true and DeletionMark eq false and Date ge datetime'{day}T00:00:00'"
+            f"{document_state(archive)} and Date ge datetime'{day}T00:00:00'"
             f" and Date lt datetime'{end}T00:00:00' and Организация_Key eq guid'{rule.organization}'"
             f" and ВидОперации eq '{rule.operation}' and {buyer_filter}"
         )
@@ -174,15 +186,19 @@ async def read_shipment_headers(client, base, period: DateSpan, rule: ShipmentRu
                 row = _Invoice.model_validate(item)
                 if (
                     row.id in invoices
-                    or not row.posted
-                    or row.deleted
-                    or row.date.date() != day
+                    or row.posted == archive
+                    or row.deleted != archive
+                    or not day <= row.date.date() < end
                     or row.organization != rule.organization
                     or row.operation != rule.operation
-                    or row.buyer.int == 0
                     or (rule.buyers and row.buyer not in rule.buyers)
                     or row.buyer in rule.excluded_buyers
                 ):
+                    raise ODataIssue("invalid_shipments_rows")
+                if row.buyer.int == 0:
+                    # Нулевая архивная заготовка не является отгрузкой.
+                    if archive and row.amount == 0:
+                        continue
                     raise ODataIssue("invalid_shipments_rows")
                 invoices[row.id] = row
         except ValidationError:

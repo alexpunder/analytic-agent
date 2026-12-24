@@ -52,6 +52,8 @@ def period_label(period: ReportPeriod) -> str:
     label = f"{period.start:%d.%m.%Y} — {period.end:%d.%m.%Y}"
     return (
         f"{label} · неполный месяц"
+        if isinstance(period, MonthPeriod) and period.kind == "month" and period.partial
+        else f"{label} · неполный период"
         if isinstance(period, MonthPeriod) and period.partial
         else label
     )
@@ -117,8 +119,8 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             (
                 "Разрез",
                 "Показатель",
-                "Месяц" if monthly else "Неделя",
-                "Месяцем ранее" if monthly else "Неделей ранее",
+                report.context.periods.current.title if monthly else "Неделя",
+                "Ранее" if monthly else "Неделей ранее",
                 "Изменение",
                 "Годом ранее",
                 "Изменение",
@@ -132,7 +134,7 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             channels = (
                 ("В итоге", payload.total_channels),
                 (
-                    "В сравнении с предыдущим месяцем"
+                    "В сравнении с предыдущим периодом"
                     if monthly
                     else "В сравнении с предыдущей неделей",
                     payload.previous_channels,
@@ -150,7 +152,7 @@ def render_report_html(report: OwnerReport, report_url: str) -> str:
             stores = {row.entity.id: row.entity.label for row in payload.stores}
             groups = (
                 (
-                    "Сопоставимые магазины к предыдущему месяцу"
+                    "Сопоставимые магазины к предыдущему периоду"
                     if monthly
                     else "Сопоставимые магазины к предыдущей неделе",
                     payload.comparable_previous_ids,

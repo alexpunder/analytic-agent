@@ -1,18 +1,25 @@
 """Локальный чат: uv run streamlit run src/main.py."""
 
+import os
+import sys
 from collections.abc import Iterator
 from threading import Lock
 from uuid import uuid4
 
 import streamlit as st
 from pydantic import ValidationError
-from pydantic_ai.exceptions import OutputTokenLimitExceeded, RunTimedOut
+from pydantic_ai.exceptions import ModelHTTPError, OutputTokenLimitExceeded, RunTimedOut
+from streamlit.runtime import Runtime
 
 from src.agent.runtime import create_runtime
+from src.agent.yandex import MODEL, YandexConfigurationError, YandexSettings
+from src.core.config import PROJECT_ROOT
 from src.llm import ChatSettings, ReplyStatus, stream_reply_sync
 from src.reports.chat_charts import collect_chat_charts
 from src.reports.report_forecast import QUERY_KEY as REPORT_FORECAST_QUERY
 from src.ui.analytics import collect_wb_results, render_wb_details, render_wb_warnings
+from src.ui.assortment import PAGE as PRODUCT_PAGE
+from src.ui.assortment import render_catalog
 from src.ui.chat_charts import render_chat_charts
 from src.ui.demand_forecast import PAGE as FORECAST_PAGE
 from src.ui.demand_forecast import render_demand_forecast
@@ -69,6 +76,7 @@ def main() -> None:
         [
             "Чат",
             OWNER_PAGE,
+            PRODUCT_PAGE,
             "Отчёты WB",
             "Отчёты 1С",
             FORECAST_PAGE,
@@ -76,6 +84,13 @@ def main() -> None:
         ],
         key="app_section",
     )
+    if getattr(sys, "frozen", False):
+        st.sidebar.button(
+            "Открыть папку приложения", on_click=os.startfile, args=(PROJECT_ROOT,)
+        )
+        if st.sidebar.button("Закрыть «Сводку»"):
+            Runtime.instance().stop()
+            st.stop()
     if page != FORECAST_PAGE and REPORT_FORECAST_QUERY in st.query_params:
         del st.query_params[REPORT_FORECAST_QUERY]
     if page == OWNER_PAGE:
@@ -83,6 +98,9 @@ def main() -> None:
         return
     if OWNER_QUERY_KEY in st.query_params:
         del st.query_params[OWNER_QUERY_KEY]
+    if page == PRODUCT_PAGE:
+        render_catalog(runtime.settings)
+        return
     if page == "Отчёты 1С":
         render_onec_reports(runtime.memory)
         return
@@ -119,7 +137,9 @@ def main() -> None:
 
     with st.sidebar:
         st.header("Диалог")
-        st.caption(f"Модель: {settings.model}")
+        st.caption(
+            f"{MODEL} · Yandex AI Studio" if settings.uses_yandex else settings.model
+        )
         st.button("Новый диалог", on_click=clear_chat)
         st.caption("Диалоги сохраняются локально. Новый диалог не удаляет старые.")
         render_memory_controls(runtime.memory)
@@ -132,9 +152,19 @@ def main() -> None:
     if active_report is not None:
         st.title("Обсуждение прогноза" if active_forecast else "Обсуждение отчёта")
     else:
-        st.title("Чат с локальной моделью")
-        st.caption("Задайте вопрос. Ответ будет появляться по мере генерации.")
+        st.title("Аналитический чат")
         render_task_cards(runtime)
+
+    chat_ready = True
+    if settings.uses_yandex:
+        try:
+            YandexSettings().credentials()
+        except YandexConfigurationError as exc:
+            st.warning(str(exc))
+            st.caption(
+                f"Файл настроек чата находится в папке приложения. {PROJECT_ROOT / '.env'}"
+            )
+            chat_ready = False
 
     for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
@@ -182,6 +212,11 @@ def main() -> None:
                     )
             elif message.get("limited"):
                 st.warning(limit_warning())
+            if usage := message.get("model_usage"):
+                st.caption(
+                    f"Токены AI Studio · вход {usage['input_tokens']} · "
+                    f"выход {usage['output_tokens']} · запросов {usage['requests']}"
+                )
             render_wb_details(wb_results)
             if message["role"] == "assistant" and not message.get("failed"):
                 render_chat_charts(
@@ -193,7 +228,7 @@ def main() -> None:
     continue_reply = False
     if st.session_state.messages and st.session_state.messages[-1].get("limited"):
         continue_reply = st.button("Продолжить ответ", key="continue_reply")
-    prompt = st.chat_input("Напишите сообщение")
+    prompt = st.chat_input("Напишите сообщение", disabled=not chat_ready)
     if continue_reply:
         prompt = "Продолжи предыдущий ответ с места остановки, не повторяя написанное."
     if prompt is None or not prompt.strip():
@@ -245,6 +280,17 @@ def main() -> None:
                         "Истекло время ожидания ответа модели. "
                         "Повторите запрос или увеличьте LLM_TIMEOUT_SECONDS в .env."
                     )
+                elif isinstance(exc, YandexConfigurationError):
+                    error = str(exc)
+                elif settings.uses_yandex and isinstance(exc, ModelHTTPError):
+                    error = {
+                        401: "AI Studio отклонила API-ключ. Проверьте YANDEX_AISTUDIO_API_KEY в .env.",
+                        403: "AI Studio не разрешила запрос. Проверьте каталог и роль сервисного аккаунта.",
+                        429: "AI Studio сообщила о лимите. Проверьте квоту и баланс каталога.",
+                    }.get(
+                        exc.status_code,
+                        f"Yandex AI Studio вернула HTTP {exc.status_code}.",
+                    )
                 else:
                     error = (
                         "Ответ не завершён из-за ошибки запроса или обрыва потока. "
@@ -289,6 +335,7 @@ def main() -> None:
                         "model_draft": status.model_draft,
                         "owner_report_id": status.owner_report_id,
                         "onec_odata_report_id": status.onec_odata_report_id,
+                        "model_usage": status.model_usage,
                     }
                 )
                 st.session_state.model_history = history

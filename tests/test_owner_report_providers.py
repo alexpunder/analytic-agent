@@ -87,18 +87,12 @@ def values(result):
 def test_full_inputs_exact_roundtrip_and_explicit_origins(services):
     bundle = load(services)
     assert DemoInputs.model_validate_json(bundle.model_dump_json()) == bundle
-    assert len(bundle.channels) == 27 and len(bundle.costs) == len(bundle.labor) == 3
+    assert len(bundle.channels) == 24 and len(bundle.costs) == len(bundle.labor) == 3
     assert select(bundle, "wb").source.origin == "computed_from_mock"
     assert select(bundle, "wb", "year_ago").source.origin == "synthetic_stub"
     assert select(bundle, "online", "previous").source.origin == "synthetic_stub"
     assert select(bundle, "ozon").source.origin == "synthetic_stub"
-    for role in ("current", "previous", "year_ago"):
-        lamoda = select(bundle, "lamoda", role)
-        assert (
-            lamoda.data is None
-            and lamoda.source.origin == "unavailable"
-            and lamoda.source.limitations
-        )
+    assert all(binding.domain != "lamoda" for binding in bundle.context.bindings)
     assert bundle.sku_map.data.version == "owners-demo-sku-v1"
     assert values(select(bundle, "retail"))["revenue"] == Decimal("1600.10")
     assert values(select(bundle, "wb"))["revenue"] == Decimal("1500.00")
@@ -214,7 +208,7 @@ def test_edge_scenarios_are_visible_and_independent(services, scenario):
 
 def test_without_yoy_does_not_invent_history(services):
     bundle = load(services, include_yoy=False)
-    assert len(bundle.channels) == 18 and len(bundle.costs) == len(bundle.labor) == 2
+    assert len(bundle.channels) == 16 and len(bundle.costs) == len(bundle.labor) == 2
     assert bundle.context.periods.year_ago is None
     assert bundle.comparable_channels.year_ago is None
 

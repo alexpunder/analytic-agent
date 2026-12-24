@@ -23,10 +23,10 @@ from src.reports.owners.base import Contract, Date, Exact, Text
 from src.reports.owners.constants import ChannelId
 from src.reports.owners.models import ReportPeriod
 
-TAB_VERSION = "owners-production-timesheet-v2"
+TAB_VERSION = "owners-production-timesheet-v3"
 COST_VERSION = "owners-cost-calculator-v1"
 COST_PILOT_VERSION = "owners-cost-calculator-pilot-v1"
-LABOR_RATE_VERSION = "owners-labor-reference-nov-2026"
+LABOR_RATE_VERSION = "owners-labor-nov-2026-dec-projection-v3"
 AREAS = {"candles": "Свечи", "diffusers": "Диффузоры", "body": "ГШБ"}
 MONTHS = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
 MONTH_REFERENCE_RATES = {
@@ -160,6 +160,8 @@ class LaborHours:
     unallocated_hours: Decimal
     unallocated_entries: int
     missing_days: tuple[date, ...]
+    unknown_months: tuple[tuple[int, int], ...] = ()
+    assigned_by_register: Decimal = Decimal(0)
 
     def complete(self, area: str) -> bool:
         return not (
@@ -206,7 +208,7 @@ def _employees(sheet, year, month):
 
 
 def read_labor_hours(
-    file: WorkbookFile, periods: tuple[ReportPeriod, ...]
+    file: WorkbookFile, periods: tuple[ReportPeriod, ...], hints=None
 ) -> dict[date, LaborHours]:
     """Использовать заголовки участков и точное совпадение сотрудника внутри книги."""
     workbook = _book(file)
@@ -229,6 +231,8 @@ def read_labor_hours(
             uncertain = defaultdict(int)
             unallocated = Decimal(0)
             unknown_count = 0
+            assigned = Decimal(0)
+            unknown_months = set()
             missing = []
             for offset in range((period.end - period.start).days + 1):
                 day = period.start + timedelta(days=offset)
@@ -251,6 +255,24 @@ def read_labor_hours(
                 for name, area, row, cells in entries:
                     if area is None and len(roster[name]) == 1:
                         area = next(iter(roster[name]))
+                    mapped = False
+                    if (
+                        area is None
+                        and hints
+                        and (hint := hints.get((day.year, day.month)))
+                    ):
+                        words = tuple(name.split())
+                        if len(words) == 2:
+                            area = hint.assignments.get(words)
+                            mapped = area is not None
+                    if area is None and isinstance(row[2], str):
+                        area = {
+                            "мастер участка гшб": "body",
+                            "мастер участка диф": "diffusers",
+                            "мастер уастка свечи": "candles",
+                            "мастер участка свечи": "candles",
+                            "специалист чз": "other",
+                        }.get(normalized(row[2]))
                     if area == "other":
                         continue
                     mark, raw = row[col], cells[col]
@@ -272,13 +294,23 @@ def read_labor_hours(
                     if area is None:
                         if valid_work:
                             unallocated += amount
+                            if amount:
+                                unknown_months.add((day.year, day.month))
                         unknown_count += 1
                     elif valid_work:
                         hours[area] += amount
+                        if mapped:
+                            assigned += amount
                     else:
                         uncertain[area] += 1
             result[period.start] = LaborHours(
-                hours, dict(uncertain), unallocated, unknown_count, tuple(missing)
+                hours,
+                dict(uncertain),
+                unallocated,
+                unknown_count,
+                tuple(missing),
+                tuple(sorted(unknown_months)),
+                assigned,
             )
         return result
     except (OSError, ParseError, zipfile.BadZipFile):

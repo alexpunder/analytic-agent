@@ -1,8 +1,11 @@
 """Сверка REST и XLSX в недельной сводке, включая разрывы календаря."""
 
 import json
+import re
 from datetime import date, datetime
 from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
 
 import httpx
 import pytest
@@ -25,13 +28,14 @@ from src.integrations.onec.odata import ODataSettings
 from src.integrations.wildberries.config import WBSettings
 from src.reports.onec_odata import ODataWeekReports
 from src.reports.owners.constants import SectionId
-from src.reports.owners.discussion import _demo_facts
+from src.reports.owners.discussion import snapshot_facts
 from src.reports.owners.hybrid import HybridWeekService, hybrid_archive
 from src.reports.owners.models import (
     MonthlyOwnerReportRequest,
     MonthPeriod,
     OwnerReportRequest,
 )
+from src.reports.owners.smtp import SmtpSettings, deliver_working_report
 from src.storage.sqlite import SQLiteDatabase
 
 START = date(2026, 11, 30)
@@ -157,8 +161,8 @@ async def test_rask_mock_routes_and_contract_match_weekly_book(manifest):
         assert banner.profit == expected.values.profit
         assert [r.url.path for r in requested] == [SELLERS, WEEKLY, GENERAL]
         assert requested[1].url.params.get_list("dateEndWeekWb") == [
-            "2026-12-06T00:00:00+03:00",
-            "2026-12-13T00:00:00+03:00",
+            "2026-12-06T00:00:00Z",
+            "2026-12-13T00:00:00Z",
         ]
         assert requested[2].url.params["deliveryMethod"] == GENERAL_DELIVERY
         assert all(req.headers["X-API-Key"] == MOCK_KEY for req in requested)
@@ -228,7 +232,7 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
 
     assert reports[0].id != reports[1].id
     assert amounts(reports[0]) == amounts(reports[1])
-    view = _demo_facts(
+    view = snapshot_facts(
         reports[1], SectionId.MARKETPLACES, "rask_operating_profit", "ozon"
     )
     assert len(view.facts) == 1
@@ -238,13 +242,11 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         for section in reports[0].sections
         if section.id == SectionId.MARKETPLACES
     )
+    assert {row.channel for row in market.rows} == {"wb", "ozon", "yandex"}
     for row in market.rows:
         by_metric = {
             series.current.definition_id: series.current.value for series in row.series
         }
-        if row.channel == "lamoda":
-            assert by_metric["revenue"] is None
-            continue
         assert by_metric["revenue"] == Decimal("62.45")
         assert by_metric["average_price"] == Decimal("12.49")
         assert by_metric["rask_cost"] == Decimal("18")
@@ -260,6 +262,93 @@ async def test_rask_modes_save_equal_weekly_report_metrics(
         for item in summary.series
         if item.current.definition_id == "covered_revenue"
     ) == Decimal("124.90")
+
+
+@pytest.mark.anyio
+async def test_smtp_retries_rejected_working_snapshot_only_explicitly(
+    manifest, tmp_path, monkeypatch
+):
+    archive = hybrid_archive(tmp_path / "smtp.sqlite3", "fixture")
+    service = HybridWeekService(
+        archive,
+        ODataWeekReports(SQLiteDatabase(tmp_path / "memory.sqlite3"), "fixture"),
+        onec=ODataSettings(_env_file=None, enabled=False),
+        wb=WBSettings(_env_file=None),
+        marketplace=MarketplaceSettings(
+            _env_file=None, rask_mode="workbook", rask_manifest_path=manifest
+        ),
+    )
+    run = await service.create(OwnerReportRequest(week_start=START))
+    assert run.status == "ready", run.error
+    settings = SmtpSettings(
+        _env_file=None,
+        hostname="smtp.example.test",
+        login="fixture-login",
+        api_key="fixture-key",
+        sender="reports@example.test",
+        report_base_url="https://reports.example.test/app",
+    )
+    recipient = "owner@example.test"
+    attempts = []
+    senders = []
+
+    class Smtp:
+        def __init__(self, hostname, port, *, context, timeout):
+            assert hostname == settings.hostname and port == settings.port
+            assert context.check_hostname
+
+        def login(self, login, key):
+            assert (login, key) == ("fixture-login", "fixture-key")
+
+        def mail(self, sender):
+            senders.append(sender)
+            return 250, b""
+
+        def rcpt(self, address):
+            assert address == recipient
+            return 250, b""
+
+        def data(self, message):
+            attempts.append(message)
+            return (501 if len(attempts) == 1 else 250), b""
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("src.reports.owners.smtp.smtplib.SMTP_SSL", Smtp)
+    rejected = await deliver_working_report(archive, run.id, settings, recipient)
+    assert (rejected.status, rejected.stage, rejected.code) == ("rejected", "data", 501)
+    assert (
+        await deliver_working_report(archive, run.id, settings, recipient)
+    ).status == "rejected"
+    with pytest.raises(ValueError, match="с другими адресами"):
+        await deliver_working_report(
+            archive, run.id, settings, "other@example.test", retry_rejected=True
+        )
+    corrected = settings.model_copy(update={"sender": "reports@verified.example.test"})
+    sent = await deliver_working_report(
+        archive, run.id, corrected, recipient, retry_rejected=True
+    )
+    assert (sent.status, sent.stage, sent.code) == ("sent", "data", 250)
+    assert (
+        await deliver_working_report(
+            archive, run.id, corrected, recipient, retry_rejected=True
+        )
+    ).status == "sent"
+    assert len(attempts) == 2 and senders == [settings.sender, corrected.sender]
+    message = BytesParser(policy=policy.default).parsebytes(attempts[1])
+    assert message["Message-ID"] == f"<{run.id}@verified.example.test>"
+    assert "Демо" not in message["Subject"]
+    assert message.get_body(("html",)) is None
+    assert (
+        f"https://reports.example.test/app?owner_report={run.id}"
+        in message.get_body(("plain",)).get_content()
+    )
+    (attachment,) = message.iter_attachments()
+    assert attachment.get_content_type() == "application/pdf"
+    assert attachment.get_filename() == "owner-report-2026-11-30-2026-12-06-v1.pdf"
+    pdf = attachment.get_payload(decode=True)
+    assert pdf.startswith(b"%PDF-") and len(re.findall(rb"/Type /Page\b", pdf)) >= 7
 
 
 @pytest.mark.anyio

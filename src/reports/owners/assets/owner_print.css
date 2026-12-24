@@ -1,0 +1,43 @@
+@page {
+  size: A4;
+  margin: 52pt 38pt 42pt;
+  background: #f8f7f1;
+
+  @top-left { content: element(report-header); }
+  @bottom-left { content: element(report-footer); }
+  @bottom-right { content: counter(page); color: #575f62; font-size: 8pt; }
+}
+
+html { font: 9pt Arial, "DejaVu Sans", sans-serif; color: #20262b; }
+body, p, h1, h2 { margin: 0; }
+p { line-height: 1.22; }
+.report-header { position: running(report-header); }
+.report-footer { position: running(report-footer); }
+.report-header, .report-footer { color: #575f62; font-size: 8pt; }
+.report-section + .report-section { break-before: page; }
+h1, h2 { break-after: avoid; line-height: 1.15; }
+
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8pt; margin-bottom: 8pt; }
+.card, .callout {
+  box-sizing: border-box;
+  border: .55pt solid #d7d4ca;
+  border-radius: 9pt;
+  background: #eeebe1;
+  padding: 8pt 9pt;
+  break-inside: avoid;
+}
+.card { min-height: 77pt; }
+.card p + p, .callout p + p { margin-top: 3pt; }
+.company { background: #29536a; border-color: #29536a; }
+.chart { display: block; max-width: 100%; height: auto; break-inside: avoid; }
+
+table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+thead { display: table-header-group; }
+th, td { padding: 3.5pt 4pt; vertical-align: middle; }
+th { border-bottom: .85pt solid #575f62; line-height: 1.16; }
+td { border-bottom: .35pt solid #d7d4ca; overflow-wrap: anywhere; }
+td.gain { background: #e8f0e7; }
+td.loss { background: #f5e9e1; }
+tr { break-inside: avoid; }
+.group-start td, .total td { border-top: .8pt solid #575f62; }
+.total td { background: #eeebe1; }

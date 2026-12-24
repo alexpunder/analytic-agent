@@ -74,10 +74,12 @@ def build_monthly_periods(
     request: MonthlyOwnerReportRequest, *, as_of: date
 ) -> ReportPeriods:
     """Разрешить открытый месяц по последний завершённый день включительно."""
-    current = MonthPeriod(kind="month", start=request.month_start, end=request.through)
+    current = MonthPeriod(
+        kind=request.kind, start=request.month_start, end=request.through
+    )
     if current.end >= as_of:
         raise ValueError("Граница месяца должна приходиться на завершённый день")
-    previous_start = (current.start - timedelta(days=1)).replace(day=1)
+    previous_start = current.previous_start
     year_ago = (
         current.comparable(current.start.replace(year=current.start.year - 1))
         if request.include_yoy

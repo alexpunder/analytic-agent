@@ -82,6 +82,7 @@ class ChannelId(StrEnum):
     WB = "wb"
     OZON = "ozon"
     YANDEX = "yandex"
+    # Устаревший идентификатор нужен для чтения ранее выпущенных снимков.
     LAMODA = "lamoda"
 
 
@@ -131,9 +132,8 @@ SECTION_TITLES = MappingProxyType(
         )
     )
 )
-MARKETPLACE_CHANNELS = frozenset(
-    {ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX, ChannelId.LAMODA}
-)
+MVP_CHANNELS = tuple(channel for channel in ChannelId if channel != ChannelId.LAMODA)
+MARKETPLACE_CHANNELS = frozenset({ChannelId.WB, ChannelId.OZON, ChannelId.YANDEX})
 COMMERCIAL_CHANNELS = frozenset(
     {ChannelId.ONLINE, ChannelId.WHOLESALE, ChannelId.GOLDEN_APPLE}
 )
@@ -156,6 +156,11 @@ METRIC_SPECS = MappingProxyType(
         "margin_percent": ("Маржинальность", Unit.PERCENT),
         "operating_profit": ("Операционная прибыль", Unit.MONEY),
         "cost_covered_rows": ("Себестоимость по оценённым строкам", Unit.MONEY),
+        "gross_margin_covered_rows": ("Валовая маржа по оценённым строкам", Unit.MONEY),
+        "margin_percent_covered_rows": (
+            "Маржинальность по оценённым строкам",
+            Unit.PERCENT,
+        ),
         "cost_revenue_coverage": (
             "Покрытие положительной выручки оценкой",
             Unit.PERCENT,
@@ -183,6 +188,7 @@ METRIC_SPECS = MappingProxyType(
         "revenue_per_client": ("Выручка на клиента", Unit.MONEY_PER_CLIENT),
         "top5_share": ("Доля пяти крупнейших клиентов", Unit.PERCENT),
         "output_units": ("Выпуск", Unit.ITEM),
+        "recorded_output_units": ("Выпуск по учтённым строкам 1С", Unit.ITEM),
         "production_order_assemblies": (
             "Проведённые сборки по заказам производства",
             Unit.DOCUMENT,
@@ -195,10 +201,13 @@ METRIC_SPECS = MappingProxyType(
         ),
         "timesheet_reference_hours": ("Часы в контрольном отчёте", Unit.HOUR),
         "timesheet_reference_delta": ("Табель минус контрольный отчёт", Unit.HOUR),
-        "recorded_productivity": ("Выработка по учтённым часам", Unit.ITEMS_PER_HOUR),
+        "recorded_productivity": (
+            "Выработка по учтённому выпуску и часам",
+            Unit.ITEMS_PER_HOUR,
+        ),
         "recorded_labor": ("Оценка оплаты по учтённым часам", Unit.MONEY),
         "recorded_labor_per_item": (
-            "Оплата на штуку по учтённым часам",
+            "Оценка оплаты на штуку по учтённому выпуску и часам",
             Unit.MONEY_PER_ITEM,
         ),
         "productivity": ("Производительность", Unit.ITEMS_PER_HOUR),

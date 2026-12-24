@@ -1,7 +1,7 @@
 """REST-клиент Раска и локальный транспорт для отчётного контура."""
 
 import json
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -67,7 +67,7 @@ GENERAL_FIELDS = {
 GENERAL_INTS = {"realized_units", "orders_units"}
 GENERAL_REQUIRED = {"sales_after_spp", "returns_after_spp", "eaes_after_spp"}
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-MAX_WEEKS = 260
+MAX_WEEKS = 1024
 
 
 class _WireModel(BaseModel):
@@ -112,7 +112,6 @@ class _Weekly(_WireModel):
             len(set(ends)) != len(ends)
             or len(set(available)) != len(available)
             or not set(ends).issubset(available)
-            or any(day.weekday() != 6 for day in available)
         ):
             raise ValueError("Несогласованные недели в ответе Раска")
         return self
@@ -157,7 +156,16 @@ class RaskClient:
         params = [(SELLER_FILTERS[market], seller_id), ("currency", "RUB")]
         params.extend(("dateEndWeekWb", _timestamp(day)) for day in ends)
         answer = await self._get(WEEKLY, _Weekly, params)
-        if any(period.end not in ends for period in answer.details):
+        if any(
+            period.end not in ends
+            or (
+                period.periodName
+                and not period.periodName.endswith(
+                    f"({period.end - timedelta(days=6):%d.%m}-{period.end:%d.%m})"
+                )
+            )
+            for period in answer.details
+        ):
             raise RaskError("Ответ Раска содержит незапрошенную неделю")
         try:
             return tuple(
@@ -235,7 +243,7 @@ def _decode(payload: dict, fields: dict[str, str]) -> RaskValues:
 
 
 def _timestamp(day: date) -> str:
-    return datetime.combine(day, time.min, tzinfo=MOSCOW).isoformat()
+    return f"{day.isoformat()}T00:00:00Z"
 
 
 def _day(value: str) -> date:

@@ -31,6 +31,7 @@ from src.reports.owners.constants import (
     MARKETPLACE_METRICS,
     METRIC_SPECS,
     MONETARY_UNITS,
+    MVP_CHANNELS,
     PRODUCTION_METRICS,
     RATIO_PLACES,
     RETAIL_METRICS,
@@ -731,7 +732,7 @@ class _Builder:
                 SectionId.CHANNEL_ECONOMICS,
                 ChannelEconomicsPayload(
                     rows=self.channel_rows(
-                        SectionId.CHANNEL_ECONOMICS, tuple(ChannelId), ECONOMIC_METRICS
+                        SectionId.CHANNEL_ECONOMICS, MVP_CHANNELS, ECONOMIC_METRICS
                     )
                 ),
             ),
@@ -812,7 +813,7 @@ class _Builder:
     def expenses(self) -> tuple[MetricSeries, ...]:
         """Сохранить диагностические расходы раздельно по группе и валюте, без P&L."""
         points = []
-        for domain in ChannelId:
+        for domain in MVP_CHANNELS:
             if domain not in MARKETPLACE_CHANNELS:
                 continue
             result = self.source(domain, "current")
@@ -869,7 +870,7 @@ def build_owner_report(
 
     Returns:
         Ready-снимок семи разделов. Общая полнота partial: операционная прибыль,
-        Ламода и live-проверки недоступны даже в full_demo. Неизвестные значения —
+        Live-проверки недоступны даже в full_demo. Неизвестные значения —
         null с причиной, суммы — Decimal, факты ссылаются на готовые метрики.
         ready означает окончание сборки, не бизнес-приёмку или запись в SQLite.
 

@@ -13,6 +13,7 @@ from src.reports.owners.constants import (
     MARKETPLACE_METRICS,
     METRIC_SPECS,
     MONETARY_UNITS,
+    MVP_CHANNELS,
     PRODUCTION_METRICS,
     RASK_METRICS,
     RETAIL_METRICS,
@@ -42,9 +43,9 @@ from src.reports.owners.models import (
     SummaryPayload,
     WeekPeriod,
 )
-from src.reports.owners.workbooks import COST_PILOT_VERSION
+from src.reports.owners.workbooks import COST_PILOT_VERSION, COST_VERSION
 
-HYBRID_VERSION = "owners-weekly-sources-v8"
+HYBRID_VERSION = "owners-weekly-sources-v18"
 REVENUE_VERSION = "weekly-channel-revenue-v1"
 CHECK_COVERAGE = (
     "В сводке используются рабочие продажи по первичному источнику каждого канала."
@@ -64,9 +65,14 @@ NO_COMMERCIAL_PROFILE = (
     "Показатели заголовков передаются отдельно от возвратов и строк товаров."
 )
 NO_PRODUCTION_PROFILE = "Часы и труд берутся из производственного табеля."
-NO_FINANCE = "Маржа рассчитана при полном покрытии рабочей выручки. У площадок заказы, реализация и начисления учитываются отдельно."
+NO_FINANCE = (
+    "Маржа по всему каналу показана при полном покрытии. Частичная оценка использует "
+    "только строки с известной себестоимостью. У площадок заказы, реализация "
+    "и начисления учитываются отдельно."
+)
 HYBRID_PRODUCTION_METRICS = (
     *PRODUCTION_METRICS,
+    "recorded_output_units",
     "recorded_hours",
     "recorded_productivity",
     "recorded_labor",
@@ -110,11 +116,7 @@ def build_hybrid_report(
     stock_items = {}
     expenses = []
     current_period = context.periods.current
-    scope = (
-        (*REVENUE_SCOPE, ChannelId.LAMODA)
-        if isinstance(current_period, MonthPeriod)
-        else REVENUE_SCOPE
-    )
+    scope = REVENUE_SCOPE
     report_periods = (
         current_period,
         context.periods.previous,
@@ -202,7 +204,11 @@ def build_hybrid_report(
             channel=channel if isinstance(channel, ChannelId) else None,
             dimension=dimension,
             period=period,
-            methodology_version=found.source.methodology_version
+            # Пилот меняет период применимости цены, формула и книга
+            # в границах снимка остаются общими. В SourceRef сохраняем признак оценки.
+            methodology_version=COST_VERSION
+            if found and found.source.methodology_version == COST_PILOT_VERSION
+            else found.source.methodology_version
             if found
             else HYBRID_VERSION,
             data_status="complete" if found else "unavailable",
@@ -236,12 +242,34 @@ def build_hybrid_report(
             ):
                 continue
             historical = point(section, metric, period, channel, dimension)
-            if historical.value is None or current.value is None:
+            if historical.value is None:
                 continue
+            if current.value is None:
+                if not (
+                    (channel == "production" and metric in HYBRID_PRODUCTION_METRICS)
+                    or historical.methodology_version == COST_VERSION
+                ):
+                    continue
+                if not values:
+                    current = current.model_copy(
+                        update={"methodology_version": historical.methodology_version}
+                    )
             if historical.methodology_version != current.methodology_version:
                 continue
+            if role == "year_ago" and period == context.periods.previous:
+                historical = historical.model_copy(update={"id": historical.id + "/y"})
             values[role] = historical
-            values[f"{role}_change"] = compare(current, historical)
+            if (
+                current.value is not None
+                and not metric.startswith("recorded_")
+                and metric
+                not in {
+                    "cost_covered_rows",
+                    "gross_margin_covered_rows",
+                    "margin_percent_covered_rows",
+                }
+            ):
+                values[f"{role}_change"] = compare(current, historical)
         return MetricSeries(current=current, **values)
 
     def revenue_point(period, channels, definition="revenue", variant=""):
@@ -306,6 +334,69 @@ def build_hybrid_report(
                 ),
             )
 
+    # Отдельная база по работающим точкам. Закрытые магазины остаются в итоге всей розницы.
+    store_changes = {}
+    for role in ("previous", "year_ago"):
+        old_period = getattr(context.periods, role)
+        if old_period is None or (
+            isinstance(current_period, MonthPeriod)
+            and current_period.partial
+            and current_period.end.day != old_period.end.day
+        ):
+            continue
+        members = tuple(
+            key
+            for key, store in stores.items()
+            if "выездн" not in store.label.casefold()
+            and all(
+                (ChannelId.RETAIL, "revenue", p.start, key) in available
+                for p in (current_period, old_period)
+            )
+        )
+        if not members:
+            continue
+        dimension = DimensionRef(
+            kind="coverage", id="stores-" + role, label="Общие работающие магазины"
+        )
+        pair = []
+        for span in (current_period, old_period):
+            items = [
+                available[ChannelId.RETAIL, "revenue", span.start, key]
+                for key in members
+            ]
+            ref = items[0].source
+            if any(x.source.id != ref.id for x in items):
+                break
+            pair.append(
+                ReportMetric(
+                    id=f"retail/common/{role}/{span.start}",
+                    definition_id="revenue",
+                    value=sum(x.value for x in items),
+                    unit=METRIC_SPECS["revenue"][1],
+                    currency="RUB",
+                    period=span,
+                    channel=ChannelId.RETAIL,
+                    dimension=dimension,
+                    methodology_version=ref.methodology_version,
+                    data_status="complete",
+                    source_refs=(ref.id,),
+                )
+            )
+        if (
+            len(pair) == 2
+            and pair[0].methodology_version == pair[1].methodology_version
+        ):
+            store_changes[
+                "comparable_previous_ids"
+                if role == "previous"
+                else "comparable_store_ids"
+            ] = members
+            store_changes[f"comparable_{role}"] = (
+                MetricSeries(
+                    current=pair[0], **{role: pair[1], role + "_change": compare(*pair)}
+                ),
+            )
+
     cost_reasons = {row.channel: row.reason for row in cost_audit if row.reason}
     pilot_cost_notes = tuple(
         source.limitations[0]
@@ -313,14 +404,6 @@ def build_hybrid_report(
         if source.binding_key == "owner-calculator"
         and source.methodology_version == COST_PILOT_VERSION
         and source.limitations
-    )
-    lamoda_notes = tuple(
-        note
-        for source in sources
-        if source.binding_key == "onec-lamoda-month"
-        and source.period == current_period
-        and source.data_status == "unavailable"
-        for note in source.limitations
     )
     rask_channels = {
         binding.domain
@@ -338,7 +421,17 @@ def build_hybrid_report(
                     and key in {"cost", "gross_margin", "margin_percent"}
                     else series(section, key, channel)
                     for key in (
-                        (*metrics, *RASK_METRICS)
+                        (
+                            "revenue",
+                            "rask_cost",
+                            "rask_gross_margin",
+                            "rask_margin_percent",
+                            "rask_operating_profit",
+                            "rask_ebitda",
+                        )
+                        if section == SectionId.CHANNEL_ECONOMICS
+                        and channel in rask_channels
+                        else (*metrics, *RASK_METRICS)
                         if section == SectionId.MARKETPLACES
                         and channel in rask_channels
                         else metrics
@@ -437,8 +530,14 @@ def build_hybrid_report(
                 cost_audit=cost_audit,
                 rows=channels(
                     SectionId.CHANNEL_ECONOMICS,
-                    tuple(ChannelId),
-                    (*ECONOMIC_METRICS, "cost_covered_rows", "cost_revenue_coverage"),
+                    MVP_CHANNELS,
+                    (
+                        *ECONOMIC_METRICS,
+                        "cost_covered_rows",
+                        "cost_revenue_coverage",
+                        "gross_margin_covered_rows",
+                        "margin_percent_covered_rows",
+                    ),
                 ),
             ),
             NO_FINANCE,
@@ -447,6 +546,7 @@ def build_hybrid_report(
         section(
             SectionId.RETAIL,
             RetailPayload(
+                **store_changes,
                 series=tuple(
                     series(SectionId.RETAIL, key, ChannelId.RETAIL)
                     for key in RETAIL_METRICS
@@ -487,7 +587,6 @@ def build_hybrid_report(
                 ),
             ),
             NO_FINANCE,
-            *lamoda_notes,
         ),
         section(
             SectionId.COMMERCIAL_CHANNELS,
