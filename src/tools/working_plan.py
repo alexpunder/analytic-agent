@@ -49,6 +49,18 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
             return OwnerReportView(
                 notice="Для выпуска нужен отчёт и актуальный прогноз товара."
             )
+        from src.chat.intents import current
+
+        intent = current.get()
+        if intent and (
+            report_id
+            and report_id != active_report
+            or not any(a in intent.actions for a in ("plan", "scenario"))
+            and not active_forecast
+        ):
+            return OwnerReportView(
+                notice="Уточните прогноз и версию отчёта для плана выпуска."
+            )
         try:
             pinned = None
             if items is None:

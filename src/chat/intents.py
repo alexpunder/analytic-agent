@@ -1,0 +1,165 @@
+"""Проверяемая часть поручения. Модель не может расширять границы запроса."""
+
+import re
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from src.tools.calendar import PeriodIssue, ResolvedPeriod, parse_period, resolved
+
+ALIASES = {
+    "wb": r"\b(?:wb|вб|wildberries|вайлдберри[зс])\b",
+    "ozon": r"\b(?:ozon|озон)[аеу]?\b",
+    "yandex": r"\b(?:ям|яндекс(?:[ .-]маркет)?|yandex)\b",
+    "retail": r"розни[цч]",
+    "online": r"интернет[ -]магазин|\bим\b",
+    "wholesale": r"\bопт",
+    "golden_apple": r"золот\w+ яблок|\bзя\b",
+}
+METRICS = {
+    "revenue": r"выруч|оборот",
+    "margin_percent": r"марж",
+    "gross_margin": r"валов\w* прибыл",
+    "cost": r"себестоим",
+    "operating_profit": r"операцион\w* прибыл",
+    "average_check": r"средн\w* чек",
+    "sale_checks": r"числ\w+ чек|количеств\w+ чек",
+    "hours": r"трудочас|час\w* (?:труда|работы)",
+    "productivity": r"производительност",
+    "output_units": r"объем выпуск",
+    "returned_units": r"возврат",
+    "orders_value": r"заказ",
+    "units": r"штук|продан\w+ шт",
+    "physical_stock": r"остатк",
+}
+
+
+@dataclass(frozen=True)
+class Intent:
+    prompt: str
+    period: ResolvedPeriod | None
+    actions: tuple[str, ...]
+    metrics: tuple[str, ...]
+    channels: tuple[str, ...]
+    article: str
+    baseline: str
+    pdf: bool
+    reference: ResolvedPeriod | None = None
+
+    @property
+    def channel(self):
+        return self.channels[0] if len(self.channels) == 1 else None
+
+    def check_request(self, request, *, refresh=False, reference=False):
+        expected = self.reference if reference else self.period
+        if expected and (
+            resolved(request).start,
+            resolved(request).end,
+            resolved(request).kind,
+        ) != (expected.start, expected.end, expected.kind):
+            raise PeriodIssue(
+                f"Нужен период {expected.label}. Запрос других дат отклонён."
+            )
+        if reference and not expected:
+            raise PeriodIssue("Уточните базу сравнения.")
+        if refresh and "refresh" not in self.actions:
+            raise PeriodIssue("Для новой версии явно попросите обновить отчёт.")
+        if not expected and not refresh and "forecast" not in self.actions:
+            raise PeriodIssue("Уточните период сводки.")
+
+
+current: ContextVar[Intent | None] = ContextVar("current_request", default=None)
+
+
+def understand(prompt, anchor=None):
+    text = re.split(
+        r"\b(?:нет,? лучше|поправка|точнее|я имел в виду)\b", prompt, flags=re.I
+    )[-1].strip()
+    s = text.casefold().replace("ё", "е")
+
+    def has(pattern):
+        return bool(re.search(pattern, s))
+
+    if (
+        has(r"вчера(?!ш)")
+        and not has("по вчера")
+        or has(
+            r"скользящ|последн\w* (?:семь|тридцать) дн|за квартал|сегодняшн|на этой неделе"
+        )
+    ):
+        from src.tools.calendar import LIMITATION
+
+        raise PeriodIssue(LIMITATION)
+    if has(r"ламод|lamoda|kaspi|каспи"):
+        raise PeriodIssue(
+            "Этот канал не входит в сводку. Из площадок доступны WB, Ozon и Яндекс Маркет."
+        )
+    pair = (
+        re.split(r"\s+(?:и|с|против|относительно)\s+", s, maxsplit=1)
+        if has("сравн|сопостав|против")
+        else []
+    )
+    period = parse_period(text, anchor=anchor)
+    reference = None
+    if (
+        len(pair) == 2
+        and period
+        and parse_period(pair[0], anchor=anchor)
+        and not re.search("предыдущ|прошл.*год", pair[1])
+    ):
+        reference = parse_period(pair[1], anchor=anchor)
+        if reference and period.kind != reference.kind:
+            raise PeriodIssue("Для сравнения нужны периоды одного типа.")
+    channels = tuple(
+        k
+        for k, v in ALIASES.items()
+        if has(v) and (k != "online" or "интернет" in s or re.search(r"\bИМ\b", text))
+    )
+    metrics = tuple(k for k, v in METRICS.items() if has(v))
+    article = re.search(
+        r"(?:\b(?:артикул\w*|sku)\s*[№:#]?\s*|(?=\b[A-Za-z]+[-_]?\d))([A-Za-zА-Яа-я0-9][\w./-]{0,80})",
+        text,
+        re.I,
+    )
+    actions = []
+    for action, pattern in [
+        (
+            "scenario",
+            r"что (?:будет,? )?если|сценари|безубыточ|какую цену|на сколько может|при какой цене",
+        ),
+        (
+            "quality",
+            r"качеств\w+ данных|частичн|пропуск|чего не хватает|каких данных|полнот|покрытие данных|источник\w* данных",
+        ),
+        ("plan", r"сырь|план\w* выпуск|необходим\w* выпуск"),
+        ("forecast", r"прогноз|спрогноз"),
+        ("compare", r"сравн|изменил|против|вклад|динамик|год к году|отклонен"),
+        ("product", r"товар|артикул|\bsku\b|ассортимент"),
+        ("report", r"сводк|отчет|pdf|пдф"),
+        ("refresh", r"\bобнови(?:ть|те)?\b|пересобер|заново из источников"),
+        ("open", r"готов\w* сводк|без обновлен|из архив|уже готов|сохраненн\w+ отчет"),
+        (
+            "recommend",
+            r"рекоменд|посовет|что (?:делать|проверить|предпринять)|как улучшить",
+        ),
+    ]:
+        if has(pattern):
+            actions.append(action)
+    if "refresh" in actions and (has("не обнов") or "open" in actions):
+        if not has("не обнов"):
+            raise PeriodIssue("Открыть готовую версию или собрать новую?")
+        actions.remove("refresh")
+    return Intent(
+        text,
+        period,
+        tuple(actions),
+        metrics,
+        channels,
+        article[1].rstrip(".") if article else "",
+        "selected"
+        if reference
+        else "year_ago"
+        if has("год к году|год назад|прошл\\w* год|г/г")
+        else "previous",
+        has(r"pdf|пдф"),
+        reference,
+    )

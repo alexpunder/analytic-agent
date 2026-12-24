@@ -11,6 +11,7 @@ from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
 from src.chat.documents import prepare_document
 from src.chat.events import progress
+from src.chat.intents import current, understand
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
 from src.chat.summaries import run_card
@@ -55,6 +56,7 @@ class Chat:
         from src.reports.owners.periods import moscow_today, turn_day
 
         day_token = turn_day.set(moscow_today())
+        intent_token = current.set(None)
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
@@ -64,7 +66,6 @@ class Chat:
             else:
                 from src.chat.actions import archive
                 from src.reports.owners.focus import report_focus
-                from src.tools.calendar import parse_period
 
                 focus = report_focus(history)
                 active = (
@@ -72,9 +73,10 @@ class Chat:
                     if focus
                     else None
                 )
-                requested = parse_period(
-                    prompt, anchor=active.period if active else None
-                )
+                intent = understand(prompt, active.period if active else None)
+                current.set(intent)
+                prompt = intent.prompt
+                requested = intent.period
                 notify(
                     f"Период запроса · {requested.label}"
                     if requested
@@ -148,6 +150,7 @@ class Chat:
                 content="Не удалось завершить запрос. Проверьте подключения в настройках и повторите.",
             )
         finally:
+            current.reset(intent_token)
             turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)

@@ -375,7 +375,7 @@ class OwnerReportStore:
             row = await self._row(db, run_id) if db else None
         return _run(row) if row else None
 
-    async def recent_ready(self) -> tuple[OwnerReportRun, ...]:
+    async def recent_ready(self, *, all_versions=False) -> tuple[OwnerReportRun, ...]:
         """Перечислить до 30 последних готовых снимков текущего владельца."""
         async with self._read() as db:
             if db is None:
@@ -389,8 +389,8 @@ class OwnerReportStore:
                         WHERE json_extract(b.value,'$.mode')='mock'
                            OR json_extract(b.value,'$.provider') LIKE '%-api_mock'
                     )
-                    ORDER BY finished_at DESC, revision DESC, id DESC LIMIT 30""",
-                (self.scope,),
+                    ORDER BY finished_at DESC, revision DESC, id DESC LIMIT ?""",
+                (self.scope, -1 if all_versions else 30),
             ) as cursor:
                 return tuple(_run(row) for row in await cursor.fetchall())
 

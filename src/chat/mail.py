@@ -21,7 +21,9 @@ def mail_request(prompt, dialog):
         r"\b(?:отправь|пришли|перешли|вышли|отправить|отослать)\b", prompt, re.I
     ):
         return None
-    if not re.search("почт|отч[её]т|сводк|пдф|pdf|@", prompt, re.I):
+    if re.search(
+        r"\bне\s+(?:отправ|присыл|перешл|пришл)", prompt, re.I
+    ) or not re.search("почт|e-?mail|@", prompt, re.I):
         return None
     reference = next(
         (

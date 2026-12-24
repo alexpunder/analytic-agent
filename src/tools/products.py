@@ -348,6 +348,35 @@ def register_products(
             сопоставления или данных верни пояснение из notice.
         """
         try:
+            from src.chat.intents import current
+
+            if intent := current.get():
+                if (
+                    action == "predict"
+                    and "forecast" not in intent.actions
+                    or action == "collect"
+                    and "refresh" not in intent.actions
+                ):
+                    return OwnerReportView(
+                        notice="Подтвердите новый сбор данных или прогноз."
+                    )
+                if (
+                    report_id
+                    and report_id != active_report
+                    and report_id not in intent.prompt
+                ):
+                    return OwnerReportView(notice="Уточните версию для анализа.")
+                if intent.channel:
+                    channel = intent.channel
+                if intent.article:
+                    query = intent.article
+                if intent.period:
+                    start, period, kind, report_id = (
+                        intent.period.start,
+                        None,
+                        intent.period.kind,
+                        None,
+                    )
             if (start or period) and report_id:
                 return OwnerReportView(
                     notice="Для выбора укажите один период или одну версию."

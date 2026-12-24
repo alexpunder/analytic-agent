@@ -81,7 +81,8 @@ def register_working_owner_tools(
     app = runtime.settings
     archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
 
-    from src.tools.calendar import register_calendar
+    from src.chat.intents import current as request_scope
+    from src.tools.calendar import PeriodIssue, register_calendar
 
     register_calendar(registry, archive)
 
@@ -157,6 +158,12 @@ def register_working_owner_tools(
                 return OwnerReportView(
                     notice="Дата начала не соответствует выбранному периоду."
                 )
+            if intent := request_scope.get():
+                intent.check_request(request, refresh=refresh)
+                if "open" in intent.actions:
+                    return await get_owner_report(
+                        section=section, metric=metric, dimension=dimension
+                    )
             if not (
                 service.onec.enabled or service.marketplace.rask_mode != "disabled"
             ):
@@ -164,6 +171,8 @@ def register_working_owner_tools(
                     notice="Подключите источники в настройках приложения."
                 )
             run = await service.resolve_owner_report(request, refresh=refresh)
+        except PeriodIssue as exc:
+            return OwnerReportView(notice=str(exc), clarification_required=True)
         except RaskError:
             return OwnerReportView(
                 notice="РАСК недоступен. Проверьте подключение и доступ к кабинетам в настройках."
@@ -207,6 +216,32 @@ def register_working_owner_tools(
         Returns:
             ID, состояние и проверенные факты выбранного снимка.
         """
+        intent = request_scope.get()
+        if intent and intent.period:
+            versions = await archive.recent_ready(all_versions=True)
+            match = next(
+                (
+                    v
+                    for v in versions
+                    if intent.period.matches(v.period)
+                    and (not report_id or v.id == report_id)
+                ),
+                None,
+            )
+            if not match:
+                return OwnerReportView(
+                    notice="Готовой версии за "
+                    + intent.period.label
+                    + " нет. Попросите собрать сводку."
+                )
+            report_id = match.id
+        elif (
+            intent
+            and report_id
+            and report_id not in focus
+            and report_id not in intent.prompt
+        ):
+            return OwnerReportView(notice="Уточните версию в этом диалоге.")
         if report_id is None and selection != "latest":
             index = 1 if selection == "previous" else 0
             if len(focus) <= index:
@@ -272,6 +307,24 @@ def register_working_owner_tools(
                 notice="Укажите для каждого периода дату или версию."
             )
 
+        intent = request_scope.get()
+        if intent:
+            if intent.period:
+                start, kind, period, report_id = (
+                    intent.period.start,
+                    intent.period.kind,
+                    None,
+                    None,
+                )
+            if intent.reference:
+                reference_start, reference_id = intent.reference.start, None
+            elif reference_start or reference_id and reference_id not in focus[1:]:
+                return OwnerReportView(notice="Уточните базу сравнения.")
+            if intent.channel:
+                channel = intent.channel
+            if intent.baseline != "previous":
+                baseline = intent.baseline
+
         async def resolve(ident, day, index, relative=None):
             if day or relative:
                 service = working_report_service(
@@ -285,6 +338,19 @@ def register_working_owner_tools(
                     if service.onec.enabled
                     else None,
                 )
+                if intent := request_scope.get():
+                    intent.check_request(req, reference=bool(index))
+                    if "open" in intent.actions:
+                        span = intent.reference if index else intent.period
+                        match = next(
+                            (
+                                v
+                                for v in await archive.recent_ready(all_versions=True)
+                                if span.matches(v.period)
+                            ),
+                            None,
+                        )
+                        return await archive.get(match.id) if match else None
                 run = await service.resolve_owner_report(req)
                 ident = run.id
             elif not ident and index < len(focus):
