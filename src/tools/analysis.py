@@ -117,6 +117,9 @@ def tasks(intent):
         and (intent.detail == "channels" or not has("топ|рейтинг"))
         and (
             not compare_revenue
+            or intent.channel
+            and not intent.reference
+            and not has("почему|причин|вклад|фактор")
             or (has("по каналам") or len(intent.channels) > 1)
             and not intent.channel_contribution
             and intent.reference is None

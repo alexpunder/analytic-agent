@@ -67,6 +67,8 @@ class Intent:
     plan_id: str | None = None
     revisit_scenario: bool = False
     channel_contribution: bool = False
+    horizon: Literal[1, 4, 8, 13, 26] | None = None
+    group: str = ""
 
     @property
     def channel(self):
@@ -186,7 +188,7 @@ def understand(prompt, anchor=None):
     if relative and (not anchor or getattr(anchor, "kind", "week") != "week"):
         raise PeriodIssue("Откройте недельную сводку или укажите даты недели.")
     # Дата строки сырья может быть в будущем. Она не задаёт период отчёта.
-    calendar_text = text
+    calendar_text = re.sub(r"вернись к (прошл\w+ недел\w*)", r"за \1", text, flags=re.I)
     if has(r"сырь|материал|закуп") and not has("отчет|сводк|выручк"):
         calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
     from src.tools.calendar import YEAR_REFERENCE
@@ -308,7 +310,7 @@ def understand(prompt, anchor=None):
         "selected"
         if reference
         else "year_ago"
-        if year_reference or has("год к году|год назад|прошл\\w* год|г/г")
+        if year_reference or has("год к году|год назад|годом ранее|прошл\\w* год|г/г")
         else "previous",
         delivery == "pdf",
         reference,

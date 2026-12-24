@@ -132,6 +132,18 @@ def parse_period(
         return build("week", week_in_month(named, now))
     month_names = MONTH_NAMES
     months = "|".join(month_names)
+    if start := re.search(
+        rf"\bнедел\w* с (\d{{1,2}}) ({months})(?: (\d{{4}}))?(?![\d ]*(?:по|[-–—]))\b",
+        s,
+    ):
+        month = month_names.index(start[2]) + 1
+        try:
+            day = date(
+                int(start[3] or now.year - (month > now.month)), month, int(start[1])
+            )
+        except ValueError as exc:
+            raise PeriodIssue("Проверьте дату начала недели.") from exc
+        return build("week", day)
     interval = re.search(
         rf"\b(\d{{1,2}}) ({months})(?: (\d{{4}})(?: года)?)?\s*(?:–|—|-|по)\s*(\d{{1,2}}) ({months})(?: (\d{{4}}))?\b",
         s,

@@ -10,7 +10,8 @@ from pydantic_ai.exceptions import ModelHTTPError
 from src.agent.runtime import AgentRuntime
 from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
-from src.chat.dialogue import checkpoint
+from src.chat.continuation import Missing, resolve
+from src.chat.dialogue import checkpoint, restore
 from src.chat.documents import prepare_document
 from src.chat.events import progress
 from src.chat.intents import current, period_question, understand
@@ -51,6 +52,8 @@ class Chat:
         previous = (
             period_question(self.dialog.messages, prompt) if card is None else None
         )
+        prior = restore(self.dialog.messages)
+        inherited = ()
         history = list(self.dialog.history)
         first = len(history)
         self.dialog.messages.extend(
@@ -71,7 +74,15 @@ class Chat:
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
-            if card is not None:
+            if card is None and re.fullmatch(
+                r"(отмени(?:ть)?|стоп|отмена|забудь)(?: (?:эту |текущую )?(?:задачу|поручение|вопрос))?[.!]?",
+                prompt,
+                re.I,
+            ):
+                answer = Message(
+                    role="assistant", content="Поручение отменено.", cancelled=True
+                )
+            elif card is not None:
                 notify("Подбираю сводку за выбранный период…")
                 answer = await run_card(self.runtime, card, history)
             else:
@@ -86,12 +97,13 @@ class Chat:
                 )
                 anchor = active.period if active else None
                 intent = understand(prompt, anchor)
-                if previous:
+                if previous and not prior:
                     if not intent.period:
                         raise PeriodIssue(
                             "Уточните неделю, месяц, полугодие или год для исходного вопроса."
                         )
                     intent = understand(f"{previous['content']} {prompt}", anchor)
+                intent, inherited = resolve(intent, prior, prompt)
                 if (
                     intent.period
                     and intent.period.kind != "week"
@@ -149,7 +161,9 @@ class Chat:
                 if view and view.period_required:
                     answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
-                checkpoint(self.dialog.messages[:-1], answer, intent, view)
+                checkpoint(
+                    self.dialog.messages[:-1], answer, intent, view, inherited=inherited
+                )
                 parts = owner_parts(history[first:])
                 from src.chat.evidence import trace
 
@@ -187,12 +201,24 @@ class Chat:
                 with duration("pdf"):
                     await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
+        except Missing as exc:
+            answer = Message(role="assistant", content=str(exc))
+            checkpoint(
+                self.dialog.messages[:-1],
+                answer,
+                exc.task,
+                None,
+                pending=exc.slot,
+                inherited=inherited,
+            )
         except PeriodIssue as exc:
             answer = Message(
                 role="assistant",
                 content=str(exc),
                 period_question_id=previous["id"] if previous else None,
             )
+            if prior and prior.pending and previous:
+                answer.dialogue = prior.model_dump(mode="json")
         except asyncio.CancelledError:
             answer = Message(
                 role="assistant", failed=True, content="Выполнение отменено."

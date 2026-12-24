@@ -29,3 +29,27 @@ async def test_scope_and_reopening(local):
     assert not restore(new_dialog().messages)
     assert not restore([{"role": "assistant", "dialogue": {"version": 99}}])
     assert not restore([{"role": "assistant", "content": "архив"}])
+
+
+@pytest.mark.anyio
+async def test_correction_and_combined_scope(local):
+    await local.ask("Какие каналы сильнее всего повлияли на выручку?")
+    a = await local.ask("На первую неделю июня")
+    b = await local.ask("А теперь только Ozon")
+    assert a.owner_report_id == b.owner_report_id and "Ozon · Выручка" in b.content
+    assert "25.05.2026" in b.content
+    c = await local.ask("Нет, за ноябрь и только WB")
+    assert "Wildberries · Выручка" in c.content and "01.11.2026" in c.content
+    d = await local.ask("Я имел в виду маржу")
+    assert restore(local.dialog.messages).task.channels == ("wb",)
+    assert "Wildberries" in d.content
+    await local.ask("Отмена")
+    assert restore(local.dialog.messages) is None
+
+
+@pytest.mark.anyio
+async def test_clarify_forecast_object_and_horizon(local):
+    assert "Укажите товар" in (await local.ask("Прогноз товара на 4 недели")).content
+    assert restore(local.dialog.messages).pending == "object"
+    await local.ask("Дай прогноз продаж канала WB на 6 недель")
+    assert restore(local.dialog.messages).pending == "horizon"
