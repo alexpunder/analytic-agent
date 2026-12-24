@@ -299,7 +299,10 @@ class Chat:
                 answer.dialogue = prior.model_dump(mode="json")
         except asyncio.CancelledError:
             answer = Message(
-                role="assistant", failed=True, content="Выполнение отменено."
+                role="assistant",
+                failed=True,
+                interrupted=True,
+                content="Выполнение отменено.",
             )
         except YandexConfigurationError:
             answer = Message(
@@ -344,6 +347,7 @@ def recover_interrupted(dialog):
             role="assistant",
             failed=True,
             content="Предыдущий запрос был прерван. Можно повторить.",
+            interrupted=True,
         ).saved()
         return True
     return False
