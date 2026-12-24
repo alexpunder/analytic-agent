@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 
-from deploy.windows.profile import migrate_profile
+from deploy.windows.migrate import migrate_profile
 
 
 def test_profile_migration_backups_the_active_database_and_preserves_settings(tmp_path):

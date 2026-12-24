@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from shutil import copyfile
 
-from deploy.windows.profile import migrate_profile
+from deploy.windows.migrate import migrate_profile
 from src.core.config import PROJECT_ROOT, RESOURCE_ROOT
 
 
@@ -42,6 +42,10 @@ def main() -> int:
         os.startfile(PROJECT_ROOT)
         return 0
 
+    if action == "self-test":
+        from deploy.windows.verify import verify
+
+        return verify()
     if action != "open":
         raise ValueError("Неизвестная команда Сводки.")
     from src.desktop.window import main as launch

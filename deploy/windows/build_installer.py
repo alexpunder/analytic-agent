@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from cx_Freeze import Executable, setup
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 RENDERER_RELEASE = "70.0"
 ARCHIVE_NAME = "weasyprint-windows-onefile.zip"
 ARCHIVE_SHA256 = "1f62721d818f963c3eb82e92ba0851e31d0fc0550224e5eb4c073cb295bc4f3d"
@@ -64,6 +64,21 @@ def main() -> None:
         "src/reports/owners/assets",
     )
     launch = Path(__file__).resolve().with_name("launch_svodka.py")
+    from importlib.metadata import distribution
+
+    from PySide6.QtWidgets import QApplication
+
+    from src.desktop.widgets import icon
+
+    app = QApplication([])
+    image = str(work / "svodka.ico")
+    if not icon().pixmap(64, 64).save(image):
+        raise RuntimeError("Не удалось создать значок.")
+    app.quit()
+    pg = distribution("pyqtgraph")
+    license_file = next(
+        pg.locate_file(f) for f in pg.files if str(f).endswith("licenses/LICENSE.txt")
+    )
     os.chdir(work)
     setup(
         name="Svodka",
@@ -73,6 +88,7 @@ def main() -> None:
             Executable(
                 str(launch),
                 base="gui",
+                icon=image,
                 target_name="Svodka.exe",
                 shortcut_name="Сводка",
                 shortcut_dir="ProgramMenuFolder",
@@ -83,15 +99,51 @@ def main() -> None:
             "build_exe": {
                 "build_exe": str(work / "application"),
                 "include_msvcr": True,
+                "replace_paths": [("*", "")],
                 "include_files": [
                     *renderer,
                     *((str(ROOT / name), f"lib/{name}") for name in assets),
-                    (str(ROOT / "src" / "main.py"), "lib/svodka_ui.py"),
+                    (str(ROOT / "deploy/windows/licenses"), "licenses"),
+                    (str(license_file), "licenses/pyqtgraph.txt"),
                     (str(ROOT / ".env.example"), "lib/svodka.env.example"),
                 ],
-                "includes": ["pyarrow.vendored.version"],
-                "packages": ["src", "streamlit", "tzdata", "unittest"],
-                "excludes": ["tkinter", "pytest", "_pytest", "IPython", "matplotlib"],
+                "includes": [
+                    "pydoc",
+                    "PySide6.QtOpenGL",
+                    "PySide6.QtOpenGLWidgets",
+                    "PySide6.QtCore",
+                    "PySide6.QtGui",
+                    "PySide6.QtWidgets",
+                ],
+                "packages": ["src", "tzdata", "unittest", "pyqtgraph"],
+                "excludes": [
+                    "src.main",
+                    "pyqtgraph.examples",
+                    "pyqtgraph.tests",
+                    "pyqtgraph.opengl",
+                    "pyqtgraph.jupyter",
+                    "src.ui",
+                    "src.mcp",
+                    "src.desktop.__main__",
+                    "streamlit",
+                    "plotly",
+                    "fastapi",
+                    "pyarrow",
+                    "pandas",
+                    "pymupdf",
+                    "onnxruntime",
+                    "scipy",
+                    "jupyter",
+                    "OpenGL",
+                    "PyQt5",
+                    "PyQt6",
+                    "PySide2",
+                    "tkinter",
+                    "pytest",
+                    "_pytest",
+                    "IPython",
+                    "matplotlib",
+                ],
             },
             "bdist_msi": {
                 "bdist_dir": str(work / "msi-stage"),
@@ -100,7 +152,28 @@ def main() -> None:
                 "product_name": "Svodka",
                 "initial_target_dir": r"[LocalAppDataFolder]Programs\Svodka",
                 "upgrade_code": "{45E3ED27-4F69-4F77-8165-C1EC87CC5229}",
-                "data": {"Directory": [("ProgramMenuFolder", "TARGETDIR", ".")]},
+                "data": {
+                    "Directory": [
+                        ("ProgramMenuFolder", "TARGETDIR", "."),
+                        ("DesktopFolder", "TARGETDIR", "."),
+                    ],
+                    "Shortcut": [
+                        (
+                            "S_DESKTOP",
+                            "DesktopFolder",
+                            "Сводка",
+                            "TARGETDIR",
+                            "[TARGETDIR]Svodka.exe",
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            "TARGETDIR",
+                        )
+                    ],
+                },
                 "launch_on_finish": True,
             },
         },
