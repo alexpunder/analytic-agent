@@ -61,8 +61,9 @@
 формулировок Qwen4 выбирает инструменты из разрешённого набора. Программа
 проверяет выбранные факты и строит ответ из результатов инструментов.
 См. [план](research/AGENT_INTELLIGENCE_ROADMAP.md),
-[методику вариантов](research/AGENT_SCENARIO_METHODOLOGY.md) и
-[протокол проверок](research/AGENT_EVALUATION.md).
+[методику вариантов](research/AGENT_SCENARIO_METHODOLOGY.md),
+[протокол проверок](research/AGENT_EVALUATION.md) и
+[результаты чата на рабочих данных](research/AGENT_FIELD_BASELINE.md).
 
 ## Файлы и доступ
 

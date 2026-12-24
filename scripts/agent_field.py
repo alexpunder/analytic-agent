@@ -272,7 +272,7 @@ async def cold(folder, meter):
             )
 
 
-async def field(folder, meter, source):
+async def field(folder, meter, source, prior=None):
     """Проверить все сценарии без подмены выбора инструмента или результатов API."""
     from uuid import uuid4
 
@@ -280,9 +280,18 @@ async def field(folder, meter, source):
     from scripts.agent_field_score import grade
     from src.chat.summaries import summary_cards
 
-    if not (folder / "versions.json").exists():
-        await prepare(folder, source)
-    inputs = json.loads((folder / "versions.json").read_bytes())
+    if moscow_today() != date(2026, 12, 24):
+        raise ValueError("Относительные периоды привязаны к 24.12.2026")
+    dialogs = {}
+    if prior:
+        from scripts.agent_questions import copy_profile, questions, supplement
+
+        inputs, dialogs = copy_profile(prior, folder)
+        save(folder / "versions.json", inputs)
+    else:
+        if not (folder / "versions.json").exists():
+            await prepare(folder, source)
+        inputs = json.loads((folder / "versions.json").read_bytes())
     if (
         source.meta["sealed"] != inputs["inputs"]
         or inputs["forecast"] != source.verified("forecast")[1]
@@ -298,9 +307,9 @@ async def field(folder, meter, source):
     objects = {x.uid: x for x in catalog.rows}
     if not re.fullmatch(r"[\w.-]{2,40}", objects[mapping["retail"]].article):
         raise ValueError("Неподходящий артикул")
-    tasks = list(cases(objects[mapping["wb"]], objects[mapping["retail"]]))
+    item = objects[mapping["wb"]]
+    tasks = list(questions() if prior else cases(item, objects[mapping["retail"]]))
     snapshot = folder / "cases.jsonl"
-    dialogs = {}
     if snapshot.exists():
         raise ValueError("Для первого запуска нужна новая серия")
     with patch("src.chat.documents.PROJECT_ROOT", folder):
@@ -318,9 +327,18 @@ async def field(folder, meter, source):
             answer, _, row = await turn(chat, case.question, card)
             dialogs[case.key] = dialog.id
             report = await store.get(mapping[case.period]["report"])
-            checks = await grade(
-                case, answer, row, store, report, catalog, inputs["forecast"], folder
+            selected = (
+                await latest(store, report.id, version=mapping[case.period]["catalog"])
+                if case.forecast and report.id != catalog.report_id
+                else catalog
             )
+            checks = await grade(
+                case, answer, row, store, report, selected, inputs["forecast"], folder
+            )
+            if prior:
+                await supplement(
+                    checks, case, answer, row, store, report, base.messages[-1], item
+                )
             write_record(
                 snapshot,
                 row

@@ -23,6 +23,7 @@ def test_field_protocol():
     seen = set()
     for case in plan:
         assert case.key not in seen
+        assert isinstance(case.expect, tuple)
         assert not case.parent or case.parent in seen
         seen.add(case.key)
     assert len(seen) == 86
