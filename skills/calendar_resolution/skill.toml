@@ -1,4 +1,4 @@
 name = "calendar_resolution"
 description = "Период по Москве"
-version = "2.1"
+version = "2.2"
 required_tools = ["resolve_period"]
