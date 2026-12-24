@@ -153,13 +153,16 @@ async def stream_reply(
         OutputTokenLimitExceeded: Лимит исчерпан без завершённых новых WB-данных.
         Exception: Ошибка модели/инструмента; неполная история не публикуется.
     """
+    from src.reports.owners.focus import report_focus
+
     runtime = create_runtime()
+    focus = report_focus(history) if settings.uses_yandex else ()
     if report_id is not None:
         runtime = replace(
             runtime, tools=discussion_tools(runtime, report_id, forecast_id)
         )
     elif settings.uses_yandex:
-        runtime = replace(runtime, tools=working_chat_tools(runtime))
+        runtime = replace(runtime, tools=working_chat_tools(runtime, focus))
     private_onec = bool(LIVE_ODATA_TOOLS.intersection(runtime.tools.names)) or any(
         part.tool_name in LIVE_ODATA_TOOLS for part in onec_parts(history)
     )
@@ -268,6 +271,7 @@ async def stream_reply(
         ) or (plan_available and is_plan_request(prompt))
         owner_scope = (
             report_id is not None
+            or bool(focus)
             or is_owner_request(prompt)
             or (
                 has_owner_context(context)
@@ -432,6 +436,12 @@ async def stream_reply(
                 policy_metadata["onec_grounding_policy"] = ONEC_POLICY
             if owner_scope:
                 policy_metadata["owner_grounding_policy"] = OWNER_POLICY
+                if (
+                    owner_report_id
+                    and settings.uses_yandex
+                    and owner_report_id in report_focus(new_messages)
+                ):
+                    policy_metadata["owner_report_id"] = owner_report_id
             if forecast_scope:
                 policy_metadata["demand_forecast_grounding_policy"] = FORECAST_POLICY
             new_messages = with_grounded_response(

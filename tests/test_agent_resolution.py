@@ -104,3 +104,59 @@ async def test_concurrent_initial_load_one_snapshot(service, monkeypatch):
     left, right = await asyncio.gather(service.create(week), service.create(week))
     assert left.id == right.id and "ready" in (left.status, right.status)
     read.assert_awaited_once()
+
+
+async def test_focus_after_reload_and_failed_turn(service, monkeypatch):
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        ToolReturnPart,
+    )
+
+    from src.agent.runtime import create_runtime
+    from src.memory.models import Conversation
+    from src.reports.owners.focus import report_focus
+    from src.tools.working_owners import working_chat_tools
+
+    app = AppSettings(
+        _env_file=None,
+        owner_id="test",
+        owner_reports_db_path=service.store.path,
+        memory_db_path=service.store.path.parent / "dialogs",
+    )
+    runtime = create_runtime(app)
+    first = await snapshot(
+        service, service._context(week, *service._local_profiles()[-1], {"wb": "42"})
+    )
+    second = await snapshot(service, first.context, first)
+    await snapshot(service, first.context, second)
+    history = [
+        ModelResponse(parts=[TextPart("отчёт")], metadata={"owner_report_id": s.id})
+        for s in (first, second)
+    ]
+    history.extend(ModelResponse(parts=[TextPart("...")]) for _ in range(10))
+    history.append(
+        ModelRequest(
+            parts=[ToolReturnPart("get_owner_report", {"notice": "недоступно"})]
+        )
+    )
+    await runtime.memory.save_conversation(
+        Conversation(id="one", title="А", history=history)
+    )
+    restored = await runtime.memory.load_conversation("one")
+    assert report_focus(restored.history) == (second.id, first.id)
+    assert not report_focus([])
+
+    def tool(focus):
+        return next(
+            t.function
+            for t in working_chat_tools(runtime, focus).definitions
+            if t.name == "get_owner_report"
+        )
+
+    read = tool(report_focus(restored.history))
+    assert (await read()).run.id == second.id
+    assert (await read(selection="previous")).run.id == first.id
+    assert (await read(selection="latest")).run.revision == 3
+    assert (await tool(())()).run is None

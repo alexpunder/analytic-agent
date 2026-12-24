@@ -131,7 +131,7 @@ async def product_facts(store, report_id, query, channel, level, horizon, action
     return OwnerReportView(run=report_view(run, None).run, facts=tuple(facts))
 
 
-def register_products(registry, store):
+def register_products(registry, store, *, active_report=None):
     """Зарегистрировать общий для MCP и чата инструмент чтения и сбора по запросу."""
 
     async def analyze_products(
@@ -142,7 +142,7 @@ def register_products(registry, store):
         level: Level = "product",
         horizon: Horizon = 4,
     ) -> OwnerReportView:
-        """Показать товары, продажи и прогноз к рабочей сводке. Без ID берётся последняя сводка.
+        """Показать товары, продажи и прогноз к рабочей сводке. Без ID используется сводка этого диалога.
 
         read читает до 10 товаров по выручке, forecast читает готовый прогноз без сети.
         По просьбе собрать историю отдельного артикула РАСК используй history и точный query.
@@ -152,7 +152,7 @@ def register_products(registry, store):
         Не возвращай собственные расчёты. Выбери до трёх fact_ids.
 
         Args:
-            report_id: ID из create_owner_report или get_owner_report. Без ID последняя готовая сводка.
+            report_id: ID из create_owner_report или get_owner_report. Без ID нужна активная сводка.
             query: Артикул, название товара или группа. Для всего канала оставь пустым.
             channel: Код одного канала, например wb, ozon, yandex или retail.
             level: product, group или channel для прогноза.
@@ -165,8 +165,16 @@ def register_products(registry, store):
             сопоставления или данных верни пояснение из notice.
         """
         try:
+            if not (report_id or active_report):
+                return OwnerReportView(notice="Уточните период для анализа товаров.")
             return await product_facts(
-                store, report_id, query, channel, level, horizon, action
+                store,
+                report_id or active_report,
+                query,
+                channel,
+                level,
+                horizon,
+                action,
             )
         except (ValueError, sqlite3.Error, OSError) as exc:
             return OwnerReportView(

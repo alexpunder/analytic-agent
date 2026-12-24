@@ -41,6 +41,18 @@ def build_agent(
                 '{"fact_ids":[...]} с максимум тремя ID инструментальных фактов.'
             )
         if "analyze_products" in runtime.tools.names:
+            from src.reports.owners.periods import moscow_today
+
+            instructions += (
+                f"\nСегодня по Москве {moscow_today()}. Для вопроса за заданный период "
+                "используй create_owner_report, даже если нужен один показатель. "
+                "Для прошлого периода period=last_closed, для текущего period=current. "
+                "Указывай calendar_kind (week, month, half_year, year). "
+                "Для продолжения без изменения периода используй get_owner_report без ID. "
+                "Вернуться к прошлой обсуждавшейся версии — selection=previous. "
+                "Не путай её с предыдущим календарным периодом. "
+                "Последний отчёт всего архива — только по явной просьбе selection=latest."
+            )
             instructions += "\nДля карточек товаров, артикула, прогноза по группе или площадке используй analyze_products. Для полугодия и года у create_owner_report передавай calendar_kind и month_start. Прогноз по каналу требует level=channel."
     return Agent(
         model,

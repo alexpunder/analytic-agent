@@ -15,7 +15,9 @@ from src.tools.owners import OWNER_TOOLS
 from src.tools.registry import ToolRegistry
 
 
-def working_chat_tools(runtime: AgentRuntime) -> ToolRegistry:
+def working_chat_tools(
+    runtime: AgentRuntime, focus: tuple[str, ...] = ()
+) -> ToolRegistry:
     """Подключить рабочие снимки, оставив произвольные записи памяти локальными."""
     registry = ToolRegistry()
     for tool in runtime.tools.definitions:
@@ -37,11 +39,13 @@ def working_chat_tools(runtime: AgentRuntime) -> ToolRegistry:
         }
 
     registry.register(get_capabilities)
-    register_working_owner_tools(registry, runtime)
+    register_working_owner_tools(registry, runtime, focus)
     return registry
 
 
-def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) -> None:
+def register_working_owner_tools(
+    registry: ToolRegistry, runtime: AgentRuntime, focus: tuple[str, ...] = ()
+) -> None:
     """Использовать архив текущего владельца и тот же сборщик, что и на экране."""
     app = runtime.settings
     archive = hybrid_archive(app.resolve_path(app.owner_reports_db_path), app.owner_id)
@@ -127,6 +131,7 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
 
     async def get_owner_report(
         report_id: ID | None = None,
+        selection: Literal["active", "previous", "latest"] = "active",
         section: SectionId | None = None,
         metric: TextFilter | None = None,
         dimension: TextFilter | None = None,
@@ -134,7 +139,10 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         """Прочитать готовый снимок владельца без запросов к источникам.
 
         Args:
-            report_id: ID отчёта. Для запроса о последнем отчёте оставь пустым.
+            report_id: ID известной версии. Для обсуждения опусти.
+            selection: active для этой беседы, previous для ранее обсуждавшейся версии,
+                latest только для явного запроса последней сводки в архиве.
+                Для новой даты вызови create_owner_report.
             section: Раздел, например summary для компании или retail для розницы.
             metric: Определение показателя или часть русской подписи.
             dimension: Название конкретного канала, участка или товара.
@@ -142,6 +150,11 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
         Returns:
             ID, состояние и проверенные факты выбранного снимка.
         """
+        if report_id is None and selection != "latest":
+            index = 1 if selection == "previous" else 0
+            if len(focus) <= index:
+                return OwnerReportView(notice="Уточните период сводки для обсуждения.")
+            report_id = focus[index]
         if report_id is None:
             latest = await archive.recent_ready()
             if not latest:
@@ -172,4 +185,4 @@ def register_working_owner_tools(registry: ToolRegistry, runtime: AgentRuntime) 
     registry.register(get_owner_report)
     from src.tools.products import register_products
 
-    register_products(registry, archive)
+    register_products(registry, archive, active_report=focus[0] if focus else None)
