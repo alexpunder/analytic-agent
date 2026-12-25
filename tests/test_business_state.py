@@ -247,6 +247,31 @@ def test_repeatable_trials_and_no_foresight():
         list(trajectories(company(25), req))
 
 
+def test_history_diagnostic_does_not_change_live_coverage():
+    from scripts.replay_portfolio_risk import cohort
+    from src.analytics.demand_history import WEEK
+
+    base = company()
+    s = base.model_copy(
+        update={
+            "lines": (base.lines[0], base.lines[1].model_copy(update={"price": None})),
+            "forecast_ids": ("a", "b"),
+        }
+    )
+    history = {r.key: {MON - i * WEEK: 0 for i in range(1, 25)} for r in s.lines}
+    assert cohort(s, history, "all") is s
+    assert cohort(s, history, "history") == s
+    assert cohort(s, history, "priced").forecast_ids == ("a",)
+    history[s.lines[0].key].pop(MON - WEEK)
+    assert cohort(s, history, "history").forecast_ids == ("b",)
+    with pytest.raises(ValueError):
+        cohort(s, history, "priced")
+    history[s.lines[1].key][MON - WEEK] = -1
+    with pytest.raises(ValueError):
+        cohort(s, history, "history")
+    assert len(s.lines) == 2
+
+
 def test_rolling_risk_rejects_gaps_and_missing_price():
     from src.analytics.demand_history import WEEK
     from src.analytics.linked import DecisionPolicy, ScenarioDefinition
