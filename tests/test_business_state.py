@@ -358,6 +358,32 @@ def test_tariffs_change_ranking_without_replacing_gross_margin():
     assert optimize(s, holding).attempts[0].known_cost == 101
 
 
+def test_verify_choice_and_separate_stress_limits():
+    from time import monotonic
+
+    from src.analytics.decision_worker import run_cases
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.optimization import verify_choice
+    from src.analytics.policies import OptimizationRequest
+    from src.reports.study import findings
+
+    s = delayed_company()
+    req = OptimizationRequest(
+        scenario=ScenarioDefinition(demand_pct=25), max_shortage=0
+    )
+    result = run_cases(s, req, (), None, monotonic() + 15, lambda msg: None)
+    item = result.search.selected[0]
+    assert item.shortage == 0 and result.stresses["1/delay"].reason
+    assert "1/capacity" not in result.stresses
+    with pytest.raises(ValueError):
+        verify_choice(s, req, item.model_copy(update={"margin": item.margin + 1}))
+    lines = []
+    findings(result, req, simulate(s, req.scenario, DecisionPolicy()), lines, [])
+    assert any(
+        "Задержка ещё на 7 дней" in line and "не прошёл" in line for line in lines
+    )
+
+
 def test_full_grid_and_infeasible_request():
     from src.analytics.linked import ScenarioDefinition, Shift
     from src.analytics.optimization import optimize

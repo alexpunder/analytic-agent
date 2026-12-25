@@ -4,8 +4,13 @@ import asyncio
 import multiprocessing
 from time import monotonic
 
-from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
-from src.analytics.optimization import SearchResult, optimize
+from src.analytics.linked import DecisionPolicy, ScenarioDefinition
+from src.analytics.optimization import (
+    SearchResult,
+    StrategyEvaluation,
+    evaluate,
+    optimize,
+)
 from src.analytics.risk import RiskSummary, rolling_errors, summarize_risk
 from src.analytics.simulation import Trial, fingerprint
 from src.reports.owners.base import Contract, Exact
@@ -14,6 +19,7 @@ from src.reports.owners.base import Contract, Exact
 class Computation(Contract):
     search: SearchResult | None = None
     validation: dict[str, tuple[Exact, Exact | None]] = {}
+    stresses: dict[str, StrategyEvaluation] = {}
     trial: Trial | None = None
     risk: RiskSummary | None = None
     note: str = ""
@@ -49,21 +55,52 @@ def run_cases(snapshot, request, policies, histories, deadline, notify):
         progress=lambda n, total: notify(f"Сравниваю варианты · {n} из {total}"),
         deadline=deadline,
     )
+    if not search.selected:
+        return Computation(search=search)
     checks = {}
-    for pct in (-10, 10):
-        params = request.scenario.model_dump()
-        params["demand_pct"] += pct
-        if not -100 <= params["demand_pct"] <= 500:
+    stresses = {}
+    notes = []
+    for condition, field, delta, low, high in (
+        ("-10", "demand_pct", -10, -100, 500),
+        ("10", "demand_pct", 10, -100, 500),
+        ("delay", "delivery_delay", 7, 0, 365),
+        ("capacity", "capacity_pct", -20, -100, 500),
+    ):
+        if condition == "capacity" and not snapshot.capacity:
+            notes.append("Для проверки потери мощности нет ограничений по часам.")
             continue
-        changed = ScenarioDefinition(**params)
+        if condition == "delay" and not any(
+            x.kind == "purchase" and x.due >= snapshot.inputs.stock_at
+            for stock in snapshot.inputs.stock.values()
+            for x in stock.receipts
+        ):
+            notes.append("Нет будущих закупок для проверки дополнительной задержки.")
+            continue
+        params = request.scenario.model_dump()
+        params[field] += delta
+        if not low <= params[field] <= high:
+            notes.append("Часть проверок выходит за границы допустимых условий.")
+            continue
+        change = request.model_copy(update={"scenario": ScenarioDefinition(**params)})
         for i, policy in enumerate(
             [DecisionPolicy(), *(r.policy for r in search.selected)]
         ):
             if monotonic() >= deadline:
+                notes.append(
+                    "Время проверки устойчивости истекло. Часть условий не проверена."
+                )
                 break
-            result = simulate(snapshot, changed, policy)
-            checks[f"{i}/{pct}"] = result.total("shortage"), result.total("margin")
-    return Computation(search=search, validation=checks)
+            key = f"{i}/{condition}"
+            v = evaluate(snapshot, change, policy)
+            stresses[key] = v
+            if condition in ("-10", "10") and v.shortage is not None:
+                checks[key] = v.shortage, v.margin
+    return Computation(
+        search=search,
+        validation=checks,
+        stresses=stresses,
+        note=" ".join(dict.fromkeys(notes)),
+    )
 
 
 def _entry(sender, args):

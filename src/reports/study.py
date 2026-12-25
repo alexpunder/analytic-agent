@@ -309,7 +309,11 @@ def findings(data, req, result, lines, charts):
     lines.append(
         f"Цель · {priority}. Проверено {len(search.attempts)} вариантов. "
         + ("Время вышло. " if search.timed_out else "")
-        + "Сравнение ограничено проверенными правилами."
+        + (
+            "Проверена вся заданная сетка правил."
+            if search.exhausted
+            else "Сравнение ограничено проверенными правилами."
+        )
     )
     rates = [
         f"{label} {fmt(getattr(req, k))} {unit}"
@@ -375,19 +379,34 @@ def findings(data, req, result, lines, charts):
                 lines.append(
                     f"Потеря по марже с заданными расходами {fmt(-extra)} ₽. Проверьте ценность снижения дефицита или запаса."
                 )
-        for pct in (-10, 10):
-            if (v := data.validation.get(f"{i}/{pct}")) and (
-                b := data.validation.get(f"0/{pct}")
-            ):
-                review = v[0] > b[0] or (None not in (v[1], b[1]) and v[1] < b[1])
-                lines.append(
-                    f"Спрос {pct:+d} п. п. к условию · дефицит {fmt(v[0])} шт., маржа {fmt(v[1])} ₽. "
-                    + (
-                        "Пересмотрите вариант, есть ухудшение относительно исходного правила."
-                        if review
-                        else "Сверьте издержки смены плана."
-                    )
+        for factor, label in (
+            ("-10", "Спрос −10 п. п."),
+            ("10", "Спрос +10 п. п."),
+            ("delay", "Задержка ещё на 7 дней"),
+            ("capacity", "Мощность −20 п. п."),
+        ):
+            v = data.stresses.get(f"{i}/{factor}")
+            b = data.stresses.get(f"0/{factor}")
+            if not v or not b:
+                continue
+            if v.reason:
+                lines.append(f"{label} · вариант {i} не прошёл проверку. {v.reason}.")
+                continue
+            if b.shortage is None:
+                lines.append(f"{label} · нет допустимой базы сравнения.")
+                continue
+            review = v.shortage > b.shortage or (
+                None not in (v.margin, b.margin)
+                and v.margin - v.known_cost < b.margin - b.known_cost
+            )
+            lines.append(
+                f"{label} · дефицит {fmt(v.shortage)} шт., маржа {fmt(v.margin)} ₽, средний запас {fmt(v.inventory)} шт. "
+                + (
+                    "Пересмотрите вариант, есть ухудшение относительно исходного правила."
+                    if review
+                    else "Пороги соблюдены. Сверьте издержки смены плана."
                 )
+            )
     charts.append(
         Chart(
             title="Сравнение решений",

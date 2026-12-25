@@ -121,6 +121,67 @@ def best(attempts, goal):
     return tuple(result)
 
 
+def verify_choice(snapshot, request, item):
+    """Пересчитать итог из каналов и недель независимо от отбора и проверить ограничения.
+
+    При разрыве баланса, несовпадении сумм или нарушении порогов сохранение
+    рекомендации запрещено. Для проверки используется тот же физический расчёт.
+    """
+    if item.reason or reject_action(item.policy, request):
+        raise ValueError("Недопустимое действие")
+    replay = simulate(snapshot, request.scenario, item.policy)
+    sold = missing = gross = Decimal(0)
+    for w in replay.weeks[replay.target_offset :]:
+        units = sum(c[0] for c in w.channels.values())
+        gap = sum(c[1] for c in w.channels.values())
+        margins = [c[2] for c in w.channels.values()]
+        total = None if None in margins else sum(margins)
+        if (units, gap, units + gap, total) != (
+            w.fulfilled,
+            w.shortage,
+            w.demand,
+            w.margin,
+        ):
+            raise ValueError("Расхождение итогов каналов")
+        sold += units
+        missing += gap
+        gross = None if gross is None or total is None else gross + total
+    remaining = sum(w.end_stock for w in replay.weeks)
+    moved = sum(w.transferred for w in replay.weeks)
+    costs = item.policy.action_cost
+    if item.policy.advance_days:
+        costs += request.expedite_cost
+    if request.transfer_rate is not None:
+        costs += moved * request.transfer_rate
+    if request.holding_rate is not None:
+        costs += remaining * request.holding_rate
+    if (
+        (
+            sold,
+            missing,
+            gross,
+            moved,
+            rounded(costs),
+            rounded(remaining / len(replay.weeks), 6),
+        )
+        != (
+            item.fulfilled,
+            item.shortage,
+            item.margin,
+            item.transferred,
+            item.known_cost,
+            item.inventory,
+        )
+        or request.max_shortage is not None
+        and missing > request.max_shortage
+        or request.max_inventory is not None
+        and remaining > request.max_inventory * len(replay.weeks)
+        or request.min_margin is not None
+        and (gross is None or gross < request.min_margin)
+    ):
+        raise ValueError("Показатели или ограничения не прошли сверку")
+
+
 def optimize(
     snapshot,
     request: OptimizationRequest,
@@ -165,8 +226,7 @@ def optimize(
                         )
     chosen = best(attempts, request.goal)
     for item in chosen:
-        if evaluate(snapshot, request, item.policy) != item:
-            raise ValueError("Повторная проверка не совпала с результатом поиска")
+        verify_choice(snapshot, request, item)
     return SearchResult(
         attempts=tuple(attempts),
         selected=chosen,
