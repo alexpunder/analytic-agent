@@ -1,0 +1,71 @@
+from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
+
+import pytest
+
+from src.analytics.business_state import (
+    POOL,
+    BusinessSnapshot,
+    BusinessState,
+    Movement,
+    SalesLine,
+)
+from src.analytics.production_plan import Component, Item, PlanningInputs, Recipe, Stock
+
+MON = date(2026, 12, 28)
+
+
+def company(q=100, material=120, lines=None):
+    a = Item(id=UUID(int=1), label="A", piece=True, unit="шт")
+    m = Item(id=UUID(int=2), label="M", piece=True, unit="шт")
+    inputs = PlanningInputs(
+        observed_at=datetime(2026, 12, 28, tzinfo=UTC),
+        stock_at=MON,
+        scope_id="org",
+        revision="1",
+        items={a.key: a, m.key: m},
+        stock={a.key: Stock(physical=q), m.key: Stock(physical=material)},
+        recipes={
+            a.key: Recipe(
+                version_id="r", components=(Component(key=m.key, per_unit=1),)
+            )
+        },
+    )
+    return BusinessSnapshot(
+        id="b",
+        report_id="r",
+        catalog_id="c",
+        forecast_ids=("f",),
+        synthetic=True,
+        inputs=inputs,
+        lines=lines
+        or (
+            SalesLine(sku=a.key, channel="wb", units=(60,), price=400, cost=100),
+            SalesLine(sku=a.key, channel="retail", units=(40,), price=600, cost=100),
+        ),
+    )
+
+
+def test_stock_in_transit():
+    snapshot = company()
+    state = BusinessState(snapshot)
+    line = snapshot.lines[0]
+    transfer = Movement(
+        id="transfer",
+        sku=line.sku,
+        site="wb",
+        kind="transfer",
+        due=MON + timedelta(days=2),
+        quantity=90,
+    )
+    state.schedule(transfer)
+    assert state.take((line.sku, POOL), 20) == 10
+    assert state.take(line.key, 10) == 0
+    with pytest.raises(ValueError):
+        state.schedule(transfer)
+    state.verify()
+    state.advance(transfer.due)
+    assert state.take(line.key, 120) == 90
+    state.verify()
+    with pytest.raises(ValueError):
+        state.advance(MON)
