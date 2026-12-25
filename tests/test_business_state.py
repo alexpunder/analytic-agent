@@ -157,3 +157,67 @@ def test_return_and_late_shipment():
     )
     assert r.total("fulfilled") == 0 and r.total("margin") == -900
     assert r.weeks[0].end_stock == 103
+
+
+def delayed_company():
+    from src.analytics.production_plan import Receipt
+
+    s = company(0)
+    line = s.lines[0].model_copy(update={"units": (40,) * 4})
+    stocks = s.inputs.stock.copy()
+    key = next(k for k in stocks if k != line.sku)
+    stocks[key] = Stock(
+        physical=120,
+        receipts=(
+            Receipt(
+                id="supplier",
+                kind="purchase",
+                due=MON + timedelta(days=14),
+                quantity=80,
+            ),
+        ),
+    )
+    return s.model_copy(
+        update={
+            "lines": (line,),
+            "inputs": s.inputs.model_copy(update={"stock": stocks}),
+        }
+    )
+
+
+def test_stress_combination_and_first_breach():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.sensitivity import sensitivity, stress
+
+    s = delayed_company()
+    policy = DecisionPolicy(allocation="adapt")
+    for args in ({}, {"demand_pct": 25}, {"delivery_delay": 7}):
+        assert simulate(s, ScenarioDefinition(**args), policy).total("shortage") == 0
+    both = ScenarioDefinition(demand_pct=25, delivery_delay=7)
+    assert simulate(s, both, policy).total("shortage") == 30
+    assert sensitivity(s, both)["delivery_delay"][0] == 30
+    critical = stress(s, both, policy, "delivery_delay", range(8))[-1]
+    assert critical.first == MON + timedelta(days=14) and critical.change == 1
+    receipt = next(item for item in s.inputs.stock.values() if item.receipts)
+    from src.analytics.production_plan import Receipt
+
+    receipt_split = receipt.model_copy(
+        update={
+            "receipts": (
+                Receipt(
+                    id="early",
+                    kind="purchase",
+                    quantity=30,
+                    due=MON + timedelta(days=7),
+                ),
+                receipt.receipts[0].model_copy(update={"quantity": 50}),
+            )
+        }
+    )
+    stocks = {
+        k: receipt_split if v is receipt else v for k, v in s.inputs.stock.items()
+    }
+    revised = s.model_copy(
+        update={"inputs": s.inputs.model_copy(update={"stock": stocks})}
+    )
+    assert simulate(revised, both, policy).total("shortage") == 0

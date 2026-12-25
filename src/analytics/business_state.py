@@ -26,7 +26,7 @@ class SalesLine(Contract):
     price: Amount | None = None
     cost: Amount | None = None
     fee: Amount | None = None
-    dedicated: Amount = 0
+    dedicated: Amount = D(0)
     shipping_days: int = Field(default=0, ge=0, le=365)
     returned: tuple[Amount, ...] = ()
     restock: bool = False

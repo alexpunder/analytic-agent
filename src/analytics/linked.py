@@ -33,13 +33,13 @@ class Shift(Contract):
 class ScenarioDefinition(Contract):
     channel: ID | None = None
     sku: ID | None = None
-    demand_pct: Exact = Field(default=0, ge=-100, le=500)
-    price_pct: Exact = Field(default=0, ge=-100, le=500)
-    cost_pct: Exact = Field(default=0, ge=-100, le=500)
-    capacity_pct: Exact = Field(default=0, ge=-100, le=500)
+    demand_pct: Exact = Field(default=D(0), ge=-100, le=500)
+    price_pct: Exact = Field(default=D(0), ge=-100, le=500)
+    cost_pct: Exact = Field(default=D(0), ge=-100, le=500)
+    capacity_pct: Exact = Field(default=D(0), ge=-100, le=500)
     delivery_delay: int = Field(default=0, ge=0, le=365)
     shipping_delay: int = Field(default=0, ge=0, le=365)
-    purchase_pct: Exact = Field(default=0, ge=-100, le=500)
+    purchase_pct: Exact = Field(default=D(0), ge=-100, le=500)
     shifts: tuple[Shift, ...] = ()
     from_week: int = Field(default=0, ge=0, le=51)
 
@@ -54,7 +54,7 @@ class DecisionPolicy(Contract):
     output_pct: int = Field(default=0, ge=-100, le=200)
     reserve_weeks: int = Field(default=0, ge=0, le=4)
     advance_days: int = Field(default=0, ge=0, le=365)
-    action_cost: Amount = 0
+    action_cost: Amount = ZERO
     priority: tuple[ID, ...] = ()
     extra_orders: tuple[Movement, ...] = ()
     purchase_spend: Amount | None = None
