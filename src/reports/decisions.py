@@ -150,6 +150,12 @@ async def decide(a, name):
         )
     req = parameters(task, old.request if old else None)
     policy = choose_policy(text, old)
+    from src.analytics.policies import reject_action
+
+    if "без ускорения" in text or not req.scenario.delivery_delay:
+        policy = policy.model_copy(update={"advance_days": 0})
+    if issue := reject_action(policy, req):
+        raise PeriodIssue(issue + ". Выберите исходное правило или уточните условия.")
     bundle = await data_for(a, old, season, notify)
     snapshot = bundle.snapshot
     req = scoped(task, req, bundle)

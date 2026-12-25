@@ -1,5 +1,6 @@
 """Бюджетированный поиск по вычислимым правилам. Выбор из проверенных вариантов."""
 
+from decimal import Decimal
 from random import Random
 from time import monotonic
 
@@ -17,6 +18,8 @@ from src.reports.owners.calculations import rounded
 class StrategyEvaluation(Contract):
     policy: DecisionPolicy
     margin: Exact | None = None
+    known_cost: Exact = Decimal(0)
+    transferred: Exact | None = None
     shortage: Exact | None = None
     inventory: Exact | None = None
     fulfilled: Exact | None = None
@@ -24,7 +27,7 @@ class StrategyEvaluation(Contract):
 
     def objectives(self):
         return (
-            -self.margin if self.margin is not None else None,
+            self.known_cost - self.margin if self.margin is not None else None,
             self.shortage,
             self.inventory,
         )
@@ -35,6 +38,26 @@ class SearchResult(Contract):
     selected: tuple[StrategyEvaluation, ...]
     exhausted: bool
     timed_out: bool
+
+
+def action_cost(result, request):
+    """Сумма заданных тарифов в рублях на всём пути, включая подготовку.
+
+    Перемещение оплачивается при отправке с общего склада, хранение по
+    конечным недельным остаткам готового товара. Неизвестные тарифы в сумму
+    не входят. Покупка материала ограничена бюджетом и не вычитается второй
+    раз сверх себестоимости. Округление до копеек за весь горизонт.
+    """
+    cost = result.policy.action_cost
+    if result.policy.advance_days:
+        if request.expedite_cost is None:
+            raise ValueError("Нет тарифа ускорения")
+        cost += request.expedite_cost
+    if request.transfer_rate is not None:
+        cost += result.total("transferred", whole=True) * request.transfer_rate
+    if request.holding_rate is not None:
+        cost += result.total("end_stock", whole=True) * request.holding_rate
+    return rounded(cost)
 
 
 def evaluate(snapshot, req, policy):
@@ -53,6 +76,8 @@ def evaluate(snapshot, req, policy):
         policy=policy,
         shortage=r.total("shortage"),
         margin=gross,
+        known_cost=action_cost(r, req),
+        transferred=r.total("transferred", whole=True),
         inventory=rounded(r.average_inventory, 6),
         fulfilled=r.total("fulfilled"),
         reason=reject_outcome(r, req),

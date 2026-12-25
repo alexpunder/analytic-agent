@@ -76,6 +76,7 @@ class WeekResult(Contract):
     fulfilled: Amount
     shortage: Amount
     end_stock: Amount
+    transferred: Amount = ZERO
     covered_margin: Exact | None = None
     covered_sales: Amount = ZERO
     production: Amount
@@ -241,7 +242,7 @@ def simulate(
         )
         initial_hours = available.copy()
         gaps = defaultdict(D)
-        produced = ZERO
+        produced = transferred = ZERO
 
         def value(line, i=i):
             p, c = pricing(line, scenario, i)
@@ -354,6 +355,7 @@ def simulate(
                 remaining -= want
                 free -= volume
                 if volume:
+                    transferred += volume
                     delay = row.shipping_days + (
                         scenario.shipping_delay
                         if i >= scenario.from_week and scenario.matches(row)
@@ -428,6 +430,7 @@ def simulate(
                 fulfilled=fulfilled,
                 shortage=wanted_total - fulfilled,
                 production=produced,
+                transferred=transferred,
                 end_stock=sum(
                     (q for (k, _), q in state.free.items() if k in groups), ZERO
                 ),

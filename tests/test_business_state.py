@@ -296,6 +296,68 @@ def test_actions_and_unknown_margin_are_not_free():
     assert reject_outcome(result, req)
 
 
+def test_strategy_tool_binds_costs_to_question():
+    from src.agent.runtime import create_runtime
+    from src.chat.intents import current, understand
+    from src.chat.strategy import resolve_study
+    from src.tools.working_owners import working_chat_tools
+
+    intent = resolve_study(
+        understand("Предложи стратегию, перемещение 2 ₽/шт."), None, False
+    )
+    token = current.set(intent)
+    try:
+        tool = next(
+            t
+            for t in working_chat_tools(create_runtime()).agent_tools()
+            if t.name == "search_strategies"
+        )
+        assert "Тарифы" in tool.description and "source_refs" in tool.description
+        assert tool.function_schema.json_schema.get("properties", {}) == {}
+    finally:
+        current.reset(token)
+
+
+def test_tariffs_change_ranking_without_replacing_gross_margin():
+    from src.analytics.linked import ScenarioDefinition
+    from src.analytics.optimization import optimize
+    from src.analytics.policies import OptimizationRequest
+    from src.chat.intents import understand
+    from src.chat.strategy import parameters, resolve_study
+    from src.tools.calendar import PeriodIssue
+
+    text = "Предложи стратегию, спрос +25%, задержка сырья на неделю, перемещение 2 ₽/шт., хранение 1,50 ₽/шт./нед., ускорение 500 ₽"
+    req = parameters(resolve_study(understand(text), None, False))
+    assert (
+        req.expedite_cost == 500
+        and req.allow_expedite
+        and req.transfer_rate == 2
+        and req.holding_rate * 2 == 3
+    )
+    with pytest.raises(PeriodIssue):
+        parameters(
+            resolve_study(
+                understand(text.replace("1,50 ₽/шт./нед.", "-10 ₽")), None, False
+            )
+        )
+    s = delayed_company()
+    search = optimize(s, req.model_copy(update={"limit": 200, "goal": "margin"}))
+    win = search.selected[0]
+    assert win.policy.advance_days == 7
+    assert win.transferred == 200 and win.margin == 60000
+    assert win.known_cost == 900
+    expensive = optimize(
+        s,
+        req.model_copy(update={"limit": 200, "goal": "margin", "expedite_cost": 50000}),
+    )
+    assert not expensive.selected[0].policy.advance_days
+    s = company(120)
+    holding = OptimizationRequest(
+        scenario=ScenarioDefinition(), holding_rate="2.55", transfer_rate="0.5"
+    )
+    assert optimize(s, holding).attempts[0].known_cost == 101
+
+
 def test_full_grid_and_infeasible_request():
     from src.analytics.linked import ScenarioDefinition, Shift
     from src.analytics.optimization import optimize
@@ -397,7 +459,13 @@ async def test_study_roundtrip_and_selection(tmp_path, monkeypatch):
             update={"delivery_delay": 2}
         )
         notified = []
-        third = await chat.ask("Предложи лучшую стратегию", notify=notified.append)
+        third = await chat.ask(
+            "Предложи лучшую стратегию, перемещение 2 ₽/шт., хранение 1 ₽/шт./нед.",
+            notify=notified.append,
+        )
+        assert (
+            "Тарифы" in third.content and "известные расходы действий" in third.content
+        ), third.content
         assert "Вариант 1" in third.content, third.content
         assert any("Сравниваю варианты" in t for t in notified)
         variant = await chat.ask("Возьми вариант 1 и измени только спрос +10%")

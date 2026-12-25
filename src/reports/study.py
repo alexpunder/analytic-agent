@@ -7,6 +7,7 @@ from typing import Literal
 from src.agent.strategy_search import Feedback
 from src.analytics.decision_worker import Computation
 from src.analytics.linked import SimulationResult
+from src.analytics.optimization import action_cost
 from src.analytics.policies import OptimizationRequest
 from src.chat.messages import Chart
 from src.chat.strategy import FACTORS
@@ -73,7 +74,12 @@ def policy_name(policy):
         "margin": "приоритет маржи",
         "proportional": "пропорционально спросу",
     }[policy.allocation]
-    return f"{label}, поправка выпуска {policy.output_pct:+d}%, запас на {policy.reserve_weeks} нед."
+    advance = (
+        f", ускорение поставок на {policy.advance_days} дн."
+        if policy.advance_days
+        else ""
+    )
+    return f"{label}, поправка выпуска {policy.output_pct:+d}%, запас на {policy.reserve_weeks} нед.{advance}"
 
 
 def describe(request):
@@ -305,6 +311,25 @@ def findings(data, req, result, lines, charts):
         + ("Время вышло. " if search.timed_out else "")
         + "Сравнение ограничено проверенными правилами."
     )
+    rates = [
+        f"{label} {fmt(getattr(req, k))} {unit}"
+        for k, label, unit in (
+            ("transfer_rate", "перемещение", "₽/шт."),
+            ("holding_rate", "хранение", "₽/шт./нед."),
+            ("expedite_cost", "ускорение", "₽ однократно"),
+        )
+        if getattr(req, k) is not None
+    ]
+    if rates:
+        lines.append(
+            "При известной марже критерий выбора учитывает заданные расходы за весь горизонт с подготовкой. Тарифы · "
+            + ", ".join(rates)
+            + "."
+        )
+    if req.transfer_rate is None or req.holding_rate is None:
+        lines.append(
+            "Часть тарифов перемещения или хранения неизвестна. Сравнение не включает отсутствующие расходы."
+        )
     limits = [
         f"{label} {fmt(getattr(req, k))}"
         for k, label in (
@@ -331,6 +356,25 @@ def findings(data, req, result, lines, charts):
         lines.append(
             f"Вариант {i} с {result.weeks[0].day:%d.%m} · {policy_name(x.policy)}. Маржа {fmt(x.margin)} ₽ ({change(x.margin, result.total('margin'))}), нехватка {fmt(x.shortage)} шт. ({change(x.shortage, result.total('shortage'))}), средний запас {fmt(x.inventory)} шт. ({change(x.inventory, result.average_inventory)})."
         )
+        if rates or x.known_cost:
+            lines.append(
+                f"Отправлено в каналы {fmt(x.transferred)} шт., известные расходы действий {fmt(x.known_cost)} ₽."
+            )
+        if x.margin is not None and result.total("margin") is not None:
+            extra = (
+                x.margin
+                - result.total("margin")
+                - x.known_cost
+                + action_cost(result, req)
+            )
+            if extra > 0:
+                lines.append(
+                    f"Порог дополнительных расходов относительно исходного варианта {fmt(extra)} ₽. При превышении выигрыш по марже исчезает."
+                )
+            elif extra < 0:
+                lines.append(
+                    f"Потеря по марже с заданными расходами {fmt(-extra)} ₽. Проверьте ценность снижения дефицита или запаса."
+                )
         for pct in (-10, 10):
             if (v := data.validation.get(f"{i}/{pct}")) and (
                 b := data.validation.get(f"0/{pct}")
