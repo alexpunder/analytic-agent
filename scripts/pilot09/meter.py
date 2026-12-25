@@ -13,7 +13,7 @@ BASE = ROOT / "data" / "agent-review"
 
 
 @contextmanager
-def session(name, paid=False):
+def session(name, paid=False, *, aggregate_only=False):
     """Ограничить транспорт в рамках одной новой серии независимо от имени прогона."""
     if not re.fullmatch("[a-z0-9-]{1,58}", name):
         raise ValueError("Недопустимое имя серии")
@@ -38,6 +38,10 @@ def session(name, paid=False):
             if not paid or active.get() is not meter.budget:
                 raise BudgetExceeded("Внешние запросы запрещены")
             body = json.loads(req.content)
+            if aggregate_only:
+                from scripts.pilot09.guard import require_aggregate
+
+                require_aggregate(body)
             schema = (body.get("response_format") or {}).get("json_schema") or {}
             calls.append(schema.get("name", "agent"))
 
