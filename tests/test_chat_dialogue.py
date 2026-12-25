@@ -141,6 +141,7 @@ async def test_tied_channel_pauses_and_reuses_comparison(local, monkeypatch):
     assert b.execution["completed"] == 2, b.content
     assert "Чай 0 — вклад -40 ₽" in b.content and "Чай 3" not in b.content
     assert "Рекомендация" in b.content and "не установлена" in b.content
+    assert "Проверка падения" in b.content and "не хватает данных" in b.content
     assert {e["tool"] for e in b.evidence if "tool" in e} == {"product_contributions"}
 
 
@@ -160,6 +161,7 @@ def test_drilldown_tool_contract():
             if t.name == "product_contributions"
         )
         assert "равенстве" in tool.description and "каталог" in tool.description
+        assert "замещения" in tool.description
         assert tool.function_schema.json_schema.get("properties", {}) == {}
     finally:
         current.reset(token)

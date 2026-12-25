@@ -42,6 +42,36 @@ def leader(now, base, task):
     return tied[0]
 
 
+def alternatives(old, catalog, base, now, channels):
+    """Ограничить анализ парами с совпадающими источниками и итогами каналов."""
+    from src.analytics.drivers import investigate_decline
+
+    def rows(catalog, channel, amount):
+        items = [r for r in catalog.rows if r.channel == channel]
+        if (
+            channel in catalog.incomplete
+            or any(r.coverage for r in items)
+            or sum(r.revenue for r in items) != amount
+        ):
+            return []
+        return items
+
+    before, after = [], []
+    for c in sorted(base.keys() & now.keys()):
+        if base[c][0] != now[c][0]:
+            continue
+        left = rows(old, c, base[c][1].value)
+        right = rows(catalog, c, now[c][1].value)
+        if left and right:
+            before.extend(left)
+            after.extend(right)
+        elif c in channels:
+            return [
+                "Суммы каналов и товаров требуют сверки. Гипотезы о падении не оценены."
+            ]
+    return investigate_decline(before, after, comparable=channels)
+
+
 async def drilldown(analysis):
     """Сверить выбор канала, обе версии, состав источников и суммы до выдачи вклада."""
     r, i = analysis.report, analysis.intent
@@ -120,10 +150,12 @@ async def drilldown(analysis):
         CHANNELS[channel] + " · изменение выручки по товарам.",
         *product_changes(before, analysis.rows, direction=i.drill, limit=int(size)),
     ]
+    if i.drill == "down":
+        lines.extend(alternatives(old, analysis.catalog, base, now, (channel,)))
     if "recommend" in i.actions or re.search(
         "проверь|проверить|первая очередь", i.prompt, re.I
     ):
         lines.append(
-            "Рекомендация · сопоставьте реализацию в штуках, возвраты и цены по указанным позициям. Причина изменения по вкладу в выручку не установлена."
+            "Рекомендация · сверьте по дням остатки и условия акций. Причина изменения по вкладу в выручку не установлена."
         )
     return lines, (r.id, analysis.catalog.id, other.id, old.id)

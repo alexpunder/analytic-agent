@@ -450,6 +450,12 @@ class Analysis:
                 lines = explain_margin(before, self.rows)
             else:
                 lines = product_changes(before, self.rows)
+                if i.direction == "down" or re.search(
+                    "причин|гипотез|замещен", i.prompt, re.I
+                ):
+                    from src.reports.product_drilldown import alternatives
+
+                    lines.extend(alternatives(old, self.catalog, base, now, channels))
             refs = (self.catalog.id, other.id, old.id)
         elif name == "metric_series":
             if i.metrics and i.metrics != ("revenue",):
@@ -545,7 +551,13 @@ class Analysis:
                 lines.extend(stock_diagnosis(older, row))
         else:
             raise PeriodIssue("Уточните задачу.")
-        view = evidence(r, name, lines, refs or self.refs)
+        view = evidence(
+            r,
+            name,
+            lines,
+            refs or self.refs,
+            limit=22 if name == "product_contributions" else 15,
+        )
         if name == "classify_products":
             from src.chat.visuals import product_ranking, with_chart
 
@@ -639,7 +651,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "classify_products": "Рассчитать доли и HHI по доступным каналам или концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
                 "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
                 "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений. По двум каталогам доступна оценка оборачиваемости. Конечный остаток не доказывает потерю продаж.",
-                "product_contributions": "Найти вклад товаров в рублях по двум полным каталогам отчётов. Для детализации лидера после compare_revenue выбрать один сопоставимый канал по абсолютной сумме роста или снижения. При равенстве запросить канал. Новые и отсутствующие позиции учитывать отдельно. Без покрытия сообщить ограничение, причина изменения не установлена. Для недостающего каталога возможны чтение источников и локальное сохранение.",
+                "product_contributions": "Найти вклад товаров в рублях по двум полным каталогам отчётов. Для детализации лидера после compare_revenue выбрать один сопоставимый канал по абсолютной сумме роста или снижения. При равенстве запросить канал. Новые и отсутствующие позиции учитывать отдельно. При падении сверить реализацию, цену, остатки и признаки замещения. Рост в другом канале не доказывает переход покупателей. Без покрытия сообщить ограничение, причина изменения не установлена. Для недостающего каталога возможны чтение источников и локальное сохранение.",
                 "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
             }
         )

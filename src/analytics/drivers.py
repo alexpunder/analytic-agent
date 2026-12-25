@@ -131,6 +131,110 @@ def product_changes(before, after, *, direction=None, limit=10):
     ]
 
 
+def investigate_decline(before, after, *, comparable):
+    """Проверить цену, наличие и альтернативы у лидера падения из двух каталогов.
+
+    before и after содержат все строки сопоставимых каналов. comparable
+    задаёт направления поиска лидера. Обороты других каналов сопоставляются
+    только по одному GUID номенклатуры 1С. Смена канала остаётся гипотезой.
+    """
+    from uuid import UUID
+
+    from src.integrations.marketplaces.rask_api import MARKET_IDS
+    from src.reports.owners.presentation import CHANNELS
+
+    old, new = ({r.uid: r for r in rows} for rows in (before, after))
+    if len(old) != len(before) or len(new) != len(after):
+        raise PeriodIssue("Дубли не позволяют сравнить продажи по позициям.")
+    paired = [
+        (old[k], new[k])
+        for k in sorted(old.keys() & new.keys())
+        if not (
+            old[k].coverage or new[k].coverage or new[k].key.startswith("unassigned/")
+        )
+    ]
+    lower = [
+        (a, b) for a, b in paired if b.channel in comparable and b.revenue < a.revenue
+    ]
+    if not lower:
+        return [
+            "Среди сопоставимых позиций падения выручки не найдено. Проверьте изменение состава."
+        ]
+    a, b = min(lower, key=lambda pair: pair[1].revenue - pair[0].revenue)
+
+    def pair(x, y, unit):
+        if x is None or y is None:
+            return "не хватает данных"
+        return f"{number(x)} → {number(y)} {unit}"
+
+    prices = (
+        pair(a.price, b.price, "₽")
+        if (a.units or 0) > 0 and (b.units or 0) > 0
+        else "нет положительного объёма в обоих периодах"
+    )
+    stocks = (
+        pair(a.stock, b.stock, "шт.")
+        if min(a.stock or 0, b.stock or 0) >= 0
+        else "остаток требует сверки"
+    )
+    lines = [
+        f"Проверка падения · {CHANNELS[b.channel]} · {(b.article or b.label)[:100]}. Реализация нетто {pair(a.units, b.units, 'шт.')}, возвраты {pair(a.returned, b.returned, 'шт.')}. Выручка на штуку {prices}.",
+        f"Остатки на конец периодов · {stocks}. По двум точкам нельзя установить дефицит в дни продаж.",
+    ]
+    if a.units is None or b.units is None or b.units >= a.units:
+        return [
+            *lines,
+            "Снижение объёма в штуках не установлено. Проверка замещения по снижению выручки ненадёжна.",
+        ]
+    direct = b.channel not in MARKET_IDS
+    try:
+        direct = direct and bool(UUID(b.key).int)
+    except ValueError:
+        direct = False
+    shifts = []
+    peers = []
+    for left, right in paired:
+        if (
+            left.units is None
+            or right.units is None
+            or min(left.units, right.units) < 0
+        ):
+            continue
+        change = right.units - left.units
+        if change <= 0:
+            continue
+        if (
+            direct
+            and right.channel not in MARKET_IDS
+            and right.channel != b.channel
+            and right.key == b.key
+        ):
+            shifts.append(f"{CHANNELS[right.channel]} +{number(change)} шт.")
+        if (
+            right.channel == b.channel
+            and right.uid != b.uid
+            and b.group
+            and a.group == b.group == left.group == right.group
+        ):
+            peers.append((change, right.article or right.label))
+    lines.append(
+        "Рост той же номенклатуры 1С в других каналах · "
+        + (", ".join(shifts) or "нет подтверждённой пары с ростом")
+        + "."
+    )
+    if peers:
+        change, label = max(peers)
+        lines.append(
+            f"В той же группе вырос товар {label[:90]} на {number(change)} шт. Это кандидат для проверки замещения."
+        )
+    else:
+        lines.append("Сопоставимого роста другого товара той же группы не найдено.")
+    lines.append(
+        "Переход покупателей не доказан. Для проверки нужны дневные остатки, цены и обезличенная динамика покупок."
+    )
+    return lines
+
+
 def anomaly(history):
     if not continuous(history, 13):
         return "Для проверки нужна последняя неделя и минимум 12 предшествующих без пропусков."

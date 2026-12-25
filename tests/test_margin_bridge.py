@@ -37,3 +37,37 @@ def test_margin_unknown_and_zero():
     assert margin_bridge([a], [row("a", 0, 2, 1)])[1]["остаток"] == -1
     with pytest.raises(PeriodIssue):
         margin_bridge([a, a], [b])
+
+
+def test_alternate_explanations_require_matching_identity_and_decline():
+    from src.analytics.drivers import investigate_decline
+
+    code = "00000000-0000-0000-0000-000000000123"
+
+    def product(k, channel, q, price):
+        return row(k, q, price, 3).model_copy(
+            update={"channel": channel, "group": "Чай", "stock": D(0)}
+        )
+
+    before = [
+        product(code, "retail", 10, 8),
+        product(code, "online", 3, 6),
+        product("t", "retail", 4, 3),
+        product(code, "wb", 2, 4),
+    ]
+    after = [
+        product(code, "retail", 4, 9),
+        product(code, "online", 7, 6),
+        product("t", "retail", 7, 3),
+        product(code, "wb", 25, 4),
+    ]
+    lines = " ".join(investigate_decline(before, after, comparable=("retail",)))
+    assert "8 → 9 ₽" in lines and "10 → 4 шт." in lines and "0 → 0 шт." in lines
+    assert "+4 шт." in lines and "+23 шт." not in lines
+    assert "на 3 шт." in lines and "не доказан" in lines
+    with pytest.raises(PeriodIssue):
+        investigate_decline(before + [before[0]], after, comparable=("retail",))
+    assert (
+        "падения выручки не найдено"
+        in investigate_decline(before, after, comparable=("online",))[0]
+    )
