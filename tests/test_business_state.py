@@ -69,3 +69,24 @@ def test_stock_in_transit():
     state.verify()
     with pytest.raises(ValueError):
         state.advance(MON)
+
+
+def test_material_constrains_batches_and_output_dates():
+    from decimal import Decimal
+
+    from src.analytics.feasible_output import produce
+    from src.analytics.production_plan import Lot
+
+    snapshot = company(0, 37)
+    line = snapshot.lines[0]
+    state = BusinessState(snapshot)
+    inputs = snapshot.inputs.model_copy(
+        update={"lots": {line.sku: Lot(minimum=20, multiple=10, lead_days=3)}}
+    )
+    result = produce(state, inputs, line.sku, Decimal(50))
+    assert result.produced == 30 and list(result.shortages.values()) == [13]
+    assert state.free[line.sku, POOL] == 0
+    assert produce(state, inputs, line.sku, Decimal(10)).produced == 0
+    state.advance(MON + timedelta(days=3))
+    assert state.free[line.sku, POOL] == 30
+    state.verify()
