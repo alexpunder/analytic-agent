@@ -1,5 +1,6 @@
 """Выполнить проверяемое поручение теми же инструментами, что доступны агенту."""
 
+from pydantic import validate_call
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -9,71 +10,56 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from src.chat.dialogue import focus_for
 from src.chat.intents import current
+from src.chat.plan import LABELS, arguments, build
 from src.reports.owners.grounding import POLICY, owner_answer
-from src.tools.analysis import TITLES, tasks
+from src.tools.working_owners import working_chat_tools
 
 
 async def investigate(runtime, history, status):
     intent = current.get()
-    jobs = tasks(intent)
-    funcs = {d.name: d.function for d in runtime.tools.definitions}
-    if (
-        not jobs
-        and intent
-        and "plan" in intent.actions
-        and "forecast" in intent.actions
-        and not intent.period
-        and "plan_products" in funcs
-        and not intent.article
-        and not intent.plan_id
-    ):
-        from src.reports.owners.focus import forecast_focus, report_focus
-
-        focus = report_focus(history)
-        if focus and forecast_focus(history, focus[0]):
-            jobs = ["plan_products"]
-    if (
-        not jobs
-        and intent
-        and intent.uid
-        and intent.metrics
-        and intent.subject == "product"
-        and not intent.pdf
-        and not set(intent.actions).intersection({"compare", "recommend"})
-        and "analyze_products" in funcs
-        and "динамик" not in intent.prompt.lower()
-    ):
-        jobs = ["analyze_products"]
-    if not jobs:
+    _, forecast = focus_for(history)
+    plan = build(intent, runtime.tools.names, forecast)
+    if not plan:
         return None
+    jobs = plan.steps
+    registry = runtime.tools
     messages = [ModelRequest(parts=[UserPromptPart(intent.prompt)])]
     result = []
     ident = None
+    view = None
     count = 0
     from src.chat.events import progress
     from src.tools.calendar import PeriodIssue
 
-    if len(jobs) > 11:
-        raise PeriodIssue("Разделите задачу на два запроса.")
-    for step, name in enumerate(jobs, 1):
-        title = TITLES.get(
-            name, "Карточка товара" if name == "analyze_products" else "Выпуск и сырьё"
-        )
+    offset = plan.completed
+    for step, name in enumerate(jobs[offset:], offset + 1):
+        title = LABELS[name]
         progress.get()(f"Шаг {step} из {len(jobs)} · {title}")
-        args = (
-            {"action": "read", "channel": intent.channel, "query": intent.article}
-            if name == "analyze_products"
-            else {}
-        )
+        args = arguments(name, intent)
+        if name == "plan_products" and step > offset + 1:
+            if not ident or not view.forecast_ref:
+                result.append(
+                    "Выпуск не рассчитан. Нужен подтверждённый прогноз товара."
+                )
+                break
+            registry = working_chat_tools(runtime, (ident,), view.forecast_ref)
+        funcs = {d.name: d.function for d in registry.definitions}
         call = ToolCallPart(name, args)
         from src.core.timing import duration
 
         with duration("tools"):
-            view = await funcs[name](**args)
+            view = await validate_call(funcs[name])(**args)
         if view.run:
-            if ident and ident != view.run.id:
-                raise ValueError("Разные версии исследования")
+            if (ident and ident != view.run.id) or (
+                intent.period and not intent.period.matches(view.run.period)
+            ):
+                raise PeriodIssue("Разные версии исследования")
+            if any(not f.source_refs for f in view.facts):
+                raise PeriodIssue(
+                    "Нет оснований для части показателей. Проверьте версию отчёта."
+                )
             ident = view.run.id
         messages.extend(
             [
@@ -92,11 +78,25 @@ async def investigate(runtime, history, status):
         answer, _ = owner_answer(messages, '{"fact_ids":[]}', enabled=True)
         section = answer.text
         if len(jobs) > 1:
-            if step > 1 and view.run and "\n\n" in section:
+            if step > offset + 1 and view.run and "\n\n" in section:
                 section = section.split("\n\n", 1)[1]
-            section = f"**{TITLES[name]}**\n\n" + section
+            section = f"**{title}**\n\n" + section
         result.append(section)
         count += answer.fact_count
+        if (
+            view.clarification_required
+            or not view.run
+            or view.run.status != "ready"
+            or not view.facts
+        ):
+            if len(jobs) > 1:
+                result.append(
+                    "Выполнение приостановлено. Осталось шагов — "
+                    + str(len(jobs) - plan.completed)
+                    + "."
+                )
+            break
+        plan.completed = step
     text = "\n\n".join(result)
     messages.append(
         ModelResponse(
@@ -110,8 +110,15 @@ async def investigate(runtime, history, status):
     )
     history.extend(messages)
     if status is not None:
+        status.execution = plan.model_dump(mode="json")
         status.grounding_policy = POLICY
-        status.grounding_status = "grounded" if count else "abstained"
+        status.grounding_status = (
+            "partial"
+            if count and plan.completed < len(jobs)
+            else "grounded"
+            if count
+            else "abstained"
+        )
         status.fact_count = count
         status.owner_report_id = ident
         status.finish_reason = "stop"

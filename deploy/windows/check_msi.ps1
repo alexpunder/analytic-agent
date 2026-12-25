@@ -1,5 +1,6 @@
 # Статическая проверка и административная распаковка без регистрации продукта.
-param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat)
+param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat, [switch]$PaidDialogue)
+if ($PaidChat -and $PaidDialogue) { throw "Select one paid protocol" }
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
 $parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
@@ -38,8 +39,9 @@ try {
     $env:PYDANTIC_AI_NO_BANNER = "1"
     & "$folder\Svodka-cli.exe" self-test
     if ($LASTEXITCODE) { throw "Self-test failed" }
-    if ($CheckChat -or $PaidChat) {
+    if ($CheckChat -or $PaidChat -or $PaidDialogue) {
         $checks = @()
+        if ($PaidDialogue) { $checks = @("--paid-dialogue") }
         if ($PaidChat) { $checks = @("--paid","--cases","1","12","13","14","17","21","22","23") }
         & python -I -S "$PSScriptRoot/../../scripts/check_packaged_chat.py" $folder --release ([IO.Path]::GetFileNameWithoutExtension($package)) @checks
         if ($LASTEXITCODE) { throw "Packaged chat failed" }

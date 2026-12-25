@@ -10,9 +10,12 @@ from pydantic_ai.exceptions import ModelHTTPError
 from src.agent.runtime import AgentRuntime
 from src.agent.yandex import YandexConfigurationError
 from src.chat.charts import illustrate
+from src.chat.continuation import Missing, resolve
+from src.chat.decision import interpret
+from src.chat.dialogue import checkpoint, recalled, restore, return_to, topic
 from src.chat.documents import prepare_document
 from src.chat.events import progress
-from src.chat.intents import current, understand
+from src.chat.intents import current, period_question, understand
 from src.chat.mail import mail_request
 from src.chat.messages import Message, assistant_message
 from src.chat.selection import bind, capture, selection
@@ -47,6 +50,11 @@ class Chat:
             )
             await self.runtime.memory.save_conversation(self.dialog)
             return mail
+        previous = (
+            period_question(self.dialog.messages, prompt) if card is None else None
+        )
+        prior = restore(self.dialog.messages)
+        inherited = ()
         history = list(self.dialog.history)
         first = len(history)
         self.dialog.messages.extend(
@@ -64,10 +72,19 @@ class Chat:
         day_token = turn_day.set(moscow_today())
         row_token = selection.set({})
         intent_token = current.set(None)
+        recall_token = recalled.set(None)
         token = progress.set(notify)
         charts_token = builders.set([])
         try:
-            if card is not None:
+            if card is None and re.fullmatch(
+                r"(отмени(?:ть)?|стоп|отмена|забудь)(?: (?:эту |текущую )?(?:задачу|поручение|вопрос))?[.!]?",
+                prompt,
+                re.I,
+            ):
+                answer = Message(
+                    role="assistant", content="Поручение отменено.", cancelled=True
+                )
+            elif card is not None:
                 notify("Подбираю сводку за выбранный период…")
                 answer = await run_card(self.runtime, card, history)
             else:
@@ -75,12 +92,46 @@ class Chat:
                 from src.reports.owners.focus import report_focus
 
                 focus = report_focus(history)
+                target = topic(self.dialog.messages[:-2], prompt)
+                if target and target.report:
+                    focus = (target.report,)
                 active = (
                     await archive(self.runtime.settings).status(focus[0])
                     if focus
                     else None
                 )
-                intent = understand(prompt, active.period if active else None)
+                anchor = active.period if active else None
+                if (
+                    target
+                    and target.report
+                    and (
+                        not active
+                        or active.status != "ready"
+                        or (target.period and not target.period.matches(anchor))
+                    )
+                ):
+                    raise PeriodIssue(
+                        "Прежняя версия недоступна. Выберите сводку заново."
+                    )
+                intent = understand(prompt, anchor)
+                if previous and not prior:
+                    if not intent.period:
+                        raise PeriodIssue(
+                            "Уточните неделю, месяц, полугодие или год для исходного вопроса."
+                        )
+                    intent = understand(f"{previous['content']} {prompt}", anchor)
+                if target and not intent.period:
+                    recalled.set(target)
+                    prior = target
+                    decision_usage = None
+                    intent = return_to(intent, target)
+                    inherited = ("topic",)
+                    notify("Возвращаюсь к выбранной задаче…")
+                else:
+                    intent, decision_usage = await interpret(intent, prior)
+                    intent, inherited = resolve(
+                        intent, prior, prompt, anchored=bool(focus)
+                    )
                 if (
                     intent.period
                     and intent.period.kind != "week"
@@ -94,7 +145,36 @@ class Chat:
                         intent = available_period(
                             intent, cfg.report_through, moscow_today()
                         )
-                intent = bind(intent, self.dialog.messages, focus)
+                if target and recalled.get():
+                    if target.choice.plan and "plan" in intent.actions:
+                        from dataclasses import replace
+
+                        intent = replace(intent, plan_id=target.choice.plan)
+                else:
+                    intent = bind(intent, self.dialog.messages, focus)
+                if (
+                    prior
+                    and not target
+                    and prior.report
+                    and focus
+                    and prior.report == focus[0]
+                    and not prior.choice.forecast
+                    and not prior.pending
+                    and not intent.period
+                ):
+                    # При смене товара не подхватывать прежний прогноз из полной истории.
+                    if (
+                        "plan" in intent.actions
+                        and "forecast" in intent.actions
+                        and not intent.article
+                        and not intent.plan_id
+                    ):
+                        raise Missing(
+                            intent,
+                            "object",
+                            "Укажите товар и канал для прогноза перед расчётом выпуска.",
+                        )
+                    recalled.set(prior)
                 current.set(intent)
                 record("parse", start)
                 prompt = intent.prompt
@@ -124,6 +204,21 @@ class Chat:
                         chunk(part)
                 rendering = perf_counter()
                 view = last_view(history[first:])
+                issue = view
+                if (
+                    status.execution
+                    and status.execution["completed"]
+                    and view
+                    and not view.run
+                ):
+                    view = next(
+                        (
+                            v
+                            for msg in reversed(history[first:])
+                            if (v := last_view([msg])) and v.run
+                        ),
+                        view,
+                    )
                 if (
                     requested
                     and view
@@ -135,11 +230,48 @@ class Chat:
                         f"Нужен период {requested.label}. Полученная версия относится к другим датам, выводы не показаны."
                     )
                 answer = assistant_message("".join(text), status, view)
+                if status.execution:
+                    answer.execution = status.execution
+                    if (
+                        "analyze_products" in status.execution["steps"]
+                        and answer.owner_report_id
+                        and "forecast" in intent.actions
+                    ):
+                        from src.reports.owners.focus import forecast_focus
+
+                        answer.forecast_ref = forecast_focus(
+                            history[first:], answer.owner_report_id
+                        )
+                if decision_usage:
+                    usage = answer.model_usage or {}
+                    answer.model_usage = {
+                        k: usage.get(k, 0) + decision_usage.get(k, 0)
+                        for k in usage.keys() | decision_usage.keys()
+                    }
+                if issue and issue.period_required:
+                    answer.period_question_id = self.dialog.messages[-2]["id"]
                 capture(answer, view, intent, focus, history, self.dialog.messages)
                 parts = owner_parts(history[first:])
-                from src.chat.evidence import trace
+                from src.chat.dialogue import observed_steps
+                from src.chat.evidence import trace, verify_steps
 
                 await trace(self.runtime.settings, answer, parts)
+                verify_steps(answer, parts, intent)
+                checkpoint(
+                    self.dialog.messages[:-1],
+                    answer,
+                    observed_steps(answer, intent),
+                    view,
+                    inherited=inherited,
+                    previous=prior,
+                    pending="object"
+                    if issue
+                    and issue.clarification_required
+                    and not intent.drill
+                    and intent.subject in ("forecast", "product")
+                    and not issue.period_required
+                    else None,
+                )
                 if (
                     answer.owner_report_id
                     and not answer.product_action
@@ -173,11 +305,30 @@ class Chat:
                 with duration("pdf"):
                     await prepare_document(self.runtime.settings, answer, notify)
             self.dialog.history = history
-        except PeriodIssue as exc:
+        except Missing as exc:
             answer = Message(role="assistant", content=str(exc))
+            checkpoint(
+                self.dialog.messages[:-1],
+                answer,
+                exc.task,
+                None,
+                pending=exc.slot,
+                inherited=inherited,
+            )
+        except PeriodIssue as exc:
+            answer = Message(
+                role="assistant",
+                content=str(exc),
+                period_question_id=previous["id"] if previous else None,
+            )
+            if prior and prior.pending and previous:
+                answer.dialogue = prior.model_dump(mode="json")
         except asyncio.CancelledError:
             answer = Message(
-                role="assistant", failed=True, content="Выполнение отменено."
+                role="assistant",
+                failed=True,
+                interrupted=True,
+                content="Выполнение отменено.",
             )
         except YandexConfigurationError:
             answer = Message(
@@ -206,6 +357,7 @@ class Chat:
             elapsed.reset(timer)
             selection.reset(row_token)
             current.reset(intent_token)
+            recalled.reset(recall_token)
             turn_day.reset(day_token)
             builders.reset(charts_token)
             progress.reset(token)
@@ -221,6 +373,7 @@ def recover_interrupted(dialog):
             role="assistant",
             failed=True,
             content="Предыдущий запрос был прерван. Можно повторить.",
+            interrupted=True,
         ).saved()
         return True
     return False

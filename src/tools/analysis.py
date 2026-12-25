@@ -19,6 +19,7 @@ from src.tools import products
 from src.tools.calendar import PeriodIssue
 
 TITLES = {
+    "compare_revenue": "Вклад каналов в изменение выручки",
     "decompose_change": "Факторы изменения выручки",
     "detect_anomaly": "Отклонения от истории",
     "product_contributions": "Вклад товаров",
@@ -38,6 +39,18 @@ TITLES = {
 def tasks(intent):
     if not intent:
         return []
+    if getattr(intent, "drill", None):
+        return ["product_contributions"]
+    if getattr(intent, "proposed", ()):
+        return [
+            {
+                "measure": "measure_performance",
+                "compare": "measure_performance",
+                "coverage": "check_coverage",
+                "recommend": "recommend_next_step",
+            }[key]
+            for key in intent.proposed
+        ]
     s = intent.prompt.lower().replace("ё", "е")
 
     def has(pattern):
@@ -73,7 +86,7 @@ def tasks(intent):
         "forecast" in intent.actions
         and not has("сырь|план выпуск|запас|покрыти|аномал|выброс")
         and has(
-            r"гарант|смещен|откуда|обосн|почему|последн\w* прогноз|(?:перв|втор|трет|четверт|последн|следующ)\w* недел|\d+-(?:ю|ую|й|я|ой) недел|недел\w* №|(?:с |недел\w* )\d+\s*(?:-й )?(?:по|до|[-–—])\s*\d+|по неделям|все недели|весь горизонт"
+            r"гарант|смещен|откуда|обосн|почему|объясни метод|последн\w* прогноз|(?:перв|втор|трет|четверт|последн|следующ)\w* недел|\d+-(?:ю|ую|й|я|ой) недел|недел\w* №|(?:с |недел\w* )\d+\s*(?:-й )?(?:по|до|[-–—])\s*\d+|по неделям|все недели|весь горизонт"
         )
     ) or has(
         "готовност.*истор|пригодн.*истор|сравни метод|альтернатив.*прогноз|wape|mae|объясни прогноз|непрерывн.*истор|(?:довер|ошиб|точн|над[её]жн|качеств|достоверн).*прогноз|прогноз.*(?:довер|ошиб|точн|над[её]жн|качеств|достоверн)"
@@ -111,18 +124,24 @@ def tasks(intent):
         precise
         and intent.metrics
         and not intent.article
-        and not jobs
+        and (
+            not jobs or jobs == ["check_coverage"] and has("покаж|сколько|назови|вывед")
+        )
         and not has("по магазинам|какие магазины")
         and (intent.detail == "channels" or not has("топ|рейтинг"))
         and (
             not compare_revenue
+            or intent.channel
+            and not intent.reference
+            and not has("почему|причин|вклад|фактор")
             or (has("по каналам") or len(intent.channels) > 1)
+            and not intent.channel_contribution
             and intent.reference is None
             and not has("вклад|почему|причин|сопоставимость")
             and not intent.direction
         )
     ):
-        jobs.append("measure_performance")
+        jobs.insert(0, "measure_performance")
     if "recommend" in intent.actions:
         jobs.append("recommend_next_step")
     return jobs
@@ -362,6 +381,10 @@ class Analysis:
                     raise PeriodIssue("Прогноз относится к другой позиции.")
             lines = [f.label + " · " + anomaly(f.history)]
             refs = (f.id,)
+        elif name == "product_contributions" and i.drill:
+            from src.reports.product_drilldown import drilldown
+
+            lines, refs = await drilldown(self)
         elif name == "product_contributions":
             from src.reports.owners.comparison import _points
 
@@ -512,6 +535,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 if not ident or not (report := await store.get(ident)):
                     return OwnerReportView(
                         notice="Для анализа укажите период или откройте сводку.",
+                        period_required=not ident and not intent.period,
                         clarification_required=True,
                     )
                 cached = report
@@ -551,7 +575,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "classify_products": "Рассчитать концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
                 "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
                 "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений.",
-                "product_contributions": "Найти вклад товаров по двум сохранённым полным каталогам. Новые и отсутствующие позиции учитываются отдельно.",
+                "product_contributions": "Найти вклад товаров в рублях по двум полным каталогам отчётов. Для детализации лидера после compare_revenue выбрать один сопоставимый канал по абсолютной сумме роста или снижения. При равенстве запросить канал. Новые и отсутствующие позиции учитывать отдельно. Без покрытия сообщить ограничение, причина изменения не установлена. Для недостающего каталога возможны чтение источников и локальное сохранение.",
                 "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
             }
         )

@@ -5,7 +5,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from src.tools.calendar import PeriodIssue, ResolvedPeriod, parse_period, resolved
+from src.tools.calendar import (
+    MONTHS,
+    PeriodIssue,
+    ResolvedPeriod,
+    parse_period,
+    resolved,
+)
 
 ALIASES = {
     "wb": r"\b(?:wb|вб|wildberries|вайлдберри[зс])\b",
@@ -60,6 +66,12 @@ class Intent:
     direction: Literal["up", "down"] | None = None
     plan_id: str | None = None
     revisit_scenario: bool = False
+    channel_contribution: bool = False
+    horizon: Literal[1, 4, 8, 13, 26] | None = None
+    group: str = ""
+    proposed: tuple[str, ...] = ()
+    resume_after: tuple[str, ...] = ()
+    drill: Literal["up", "down"] | None = None
 
     @property
     def channel(self):
@@ -94,6 +106,38 @@ class Intent:
 
 
 current: ContextVar[Intent | None] = ContextVar("current_request", default=None)
+
+
+# Ответ на уточнение должен содержать только период. Новый вопрос, даже
+# с датой, не должен выполнять предыдущее поручение.
+_PERIOD_WORD = re.compile(
+    rf"(?:{'|'.join(MONTHS)})(?:ь|я|а|е|у|ом|ю|й)?|"
+    r"недел\w*|мес(?:яц\w*)?|полугод\w*|год\w*|г|"
+    r"перв\w*|втор\w*|трет\w*|четверт\w*|пят\w*|полн\w*|"
+    r"позапрошл\w*|прошл\w*|предыдущ\w*|минувш\w*|последн\w*|"
+    r"закрыт\w*|текущ\w*|эт(?:от|ого|ом|о|у)|вчера|начала|назад|"
+    r"на|за|в|во|с|со|по|до|и|период|пожалуйста|ю|ую|я|ой|ая|ей"
+)
+
+
+def period_question(messages, reply):
+    """Найти ожидающий даты запрос в том же диалоге, включая восстановленный."""
+    if not messages or messages[-1].get("role") != "assistant":
+        return None
+    question_id = messages[-1].get("period_question_id")
+    if not question_id or not all(
+        _PERIOD_WORD.fullmatch(word)
+        for word in re.findall(r"[^\W\d_]+", reply.casefold().replace("ё", "е"))
+    ):
+        return None
+    return next(
+        (
+            msg
+            for msg in reversed(messages)
+            if msg.get("id") == question_id and msg.get("role") == "user"
+        ),
+        None,
+    )
 
 
 def understand(prompt, anchor=None):
@@ -147,7 +191,7 @@ def understand(prompt, anchor=None):
     if relative and (not anchor or getattr(anchor, "kind", "week") != "week"):
         raise PeriodIssue("Откройте недельную сводку или укажите даты недели.")
     # Дата строки сырья может быть в будущем. Она не задаёт период отчёта.
-    calendar_text = text
+    calendar_text = re.sub(r"вернись к (прошл\w+ недел\w*)", r"за \1", text, flags=re.I)
     if has(r"сырь|материал|закуп") and not has("отчет|сводк|выручк"):
         calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
     from src.tools.calendar import YEAR_REFERENCE
@@ -227,6 +271,24 @@ def understand(prompt, anchor=None):
         if not has("не обнов"):
             raise PeriodIssue("Открыть готовую версию или собрать новую?")
         actions.remove("refresh")
+    if (
+        not metrics
+        and has(r"\bканал\w*\b")
+        and has(r"\bвклад\w*\b")
+        and not article
+        and not has("прибыл|рентабельн|расход|производ|затрат")
+    ):
+        metrics = ("revenue",)
+    contribution = bool(
+        metrics == ("revenue",)
+        and not channels
+        and not article
+        and has(r"\bканал\w*\b")
+        and has(r"вклад|повлия|влияни")
+        and not set(actions).difference({"compare", "open", "report"})
+    )
+    if contribution and "compare" not in actions:
+        actions.append("compare")
     delivery = (
         "text"
         if has(
@@ -259,14 +321,23 @@ def understand(prompt, anchor=None):
         "selected"
         if reference
         else "year_ago"
-        if year_reference or has("год к году|год назад|прошл\\w* год|г/г")
+        if year_reference or has("год к году|год назад|годом ранее|прошл\\w* год|г/г")
         else "previous",
         delivery == "pdf",
         reference,
         delivery=delivery,
         subject=subject,
         detail=detail,
+        channel_contribution=contribution and delivery != "pdf",
         relative=relative,
+        drill=("down" if has("просев|просел|паден|снижен|упал|худш") else "up")
+        if (
+            "revenue" in metrics
+            and has("канал")
+            and has(r"товар|артикул|sku")
+            and has("просев|просел|паден|снижен|упал|худш|вырос|рост|лучш")
+        )
+        else None,
         direction="down"
         if has("снижен|упал|паден|снизил")
         else "up"

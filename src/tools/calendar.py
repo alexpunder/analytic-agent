@@ -1,6 +1,7 @@
 """Календарные ограничения чата. Числа и границы не зависят от модели."""
 
 import re
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -9,6 +10,14 @@ from src.reports.owners.models import OwnerReportRequest, calendar_start
 from src.reports.owners.periods import Kind, Request, report_request
 
 MONTHS = "январ феврал март апрел ма июн июл август сентябр октябр ноябр декабр".split()
+MONTH_NAMES = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+WEEK_IN_MONTH = re.compile(
+    r"\b(?:(?P<ordinal>перв|втор|трет|четверт|пят|последн)\w* |"
+    r"(?P<number>\d{1,2})(?:-?(?:ю|я|ой|ую|ая|ей))? )?"
+    r"(?P<full>полн\w* )?недел\w* (?:в )?"
+    rf"(?P<month>{'|'.join(MONTH_NAMES)}|(?:{'|'.join(MONTHS)})е)"
+    r"\b(?: (?P<year>\d{4})\b)?"
+)
 LIMITATION = "Поддерживаются закрытые недели с понедельника по воскресенье, календарные месяцы, полугодия и годы. Показать последнюю завершённую неделю?"
 
 
@@ -52,6 +61,33 @@ def resolved(request: Request):
     return ResolvedPeriod(request.kind, request.month_start, request.through, request)
 
 
+def week_in_month(match: re.Match, now: date) -> date:
+    """Номер недели определяется по понедельникам месяца, включая переходы года."""
+    month = next(
+        i for i, stem in enumerate(MONTHS, 1) if match["month"].startswith(stem)
+    )
+    year = int(match["year"] or now.year - (month > now.month))
+    if not 1 <= year <= 9999:
+        raise PeriodIssue("Проверьте год недели.")
+    first = date(year, month, 1)
+    first_monday = 1 + (-first.weekday()) % 7
+    last_day = monthrange(year, month)[1] - (6 if match["full"] else 0)
+    mondays = range(first_monday, last_day + 1, 7)
+    if match["number"]:
+        number = int(match["number"])
+    elif match["ordinal"] == "последн":
+        number = len(mondays)
+    elif match["ordinal"]:
+        number = ("перв", "втор", "трет", "четверт", "пят").index(match["ordinal"]) + 1
+    else:
+        raise PeriodIssue(
+            "Уточните номер недели месяца или даты с понедельника по воскресенье."
+        )
+    if not 1 <= number <= len(mondays):
+        raise PeriodIssue("В указанном месяце нет такой недели. Уточните даты.")
+    return first.replace(day=mondays[number - 1])
+
+
 def parse_period(
     text: str, *, today: date | None = None, anchor=None
 ) -> ResolvedPeriod | None:
@@ -87,8 +123,27 @@ def parse_period(
         if not anchor:
             raise PeriodIssue("Уточните, перед каким отчётом нужна неделя.")
         return build("week", anchor.start - timedelta(days=anchor.start.weekday() + 7))
-    month_names = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+    if named := WEEK_IN_MONTH.search(s):
+        remaining = s[: named.start()] + " " + s[named.end() :]
+        if WEEK_IN_MONTH.search(remaining) or re.search(
+            r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4}|\d{1,2} (?:и|или))\b", remaining
+        ):
+            raise PeriodIssue("Уточните одну неделю или задайте её точные границы.")
+        return build("week", week_in_month(named, now))
+    month_names = MONTH_NAMES
     months = "|".join(month_names)
+    if start := re.search(
+        rf"\bнедел\w* с (\d{{1,2}}) ({months})(?: (\d{{4}}))?(?![\d ]*(?:по|[-–—]))\b",
+        s,
+    ):
+        month = month_names.index(start[2]) + 1
+        try:
+            day = date(
+                int(start[3] or now.year - (month > now.month)), month, int(start[1])
+            )
+        except ValueError as exc:
+            raise PeriodIssue("Проверьте дату начала недели.") from exc
+        return build("week", day)
     interval = re.search(
         rf"\b(\d{{1,2}}) ({months})(?: (\d{{4}})(?: года)?)?\s*(?:–|—|-|по)\s*(\d{{1,2}}) ({months})(?: (\d{{4}}))?\b",
         s,
@@ -141,7 +196,7 @@ def parse_period(
     for i, stem in enumerate(MONTHS, 1):
         for m in re.finditer(
             r"\b"
-            + (r"ма[йея]" if stem == "ма" else stem + r"(?:ь|я|е|а|у|ом|ю)?")
+            + (r"ма(?:[йея]|ем)" if stem == "ма" else stem + r"(?:ь|я|е|а|у|ом|ю|ем)?")
             + r"\b(?: (\d{4}))?",
             s,
         ):
@@ -204,7 +259,18 @@ def parse_period(
 
 def register_calendar(registry, archive):
     def resolve_period(query: str) -> str:
-        """Проверить границы одного периода по Москве без загрузки данных."""
+        """Проверить период по Москве без загрузки данных и сохранения сводки.
+
+        Недели закрыты с понедельника по воскресенье включительно. Номер недели
+        месяца определяется по понедельникам этого месяца. Если неделя не закрыта
+        или период не распознан, вернётся пояснение, без подстановки месяца.
+
+        Args:
+            query: Вопрос с одним периодом, например «за первую неделю июня 2026».
+
+        Returns:
+            Границы ДД.ММ.ГГГГ–ДД.ММ.ГГГГ либо сообщение для уточнения запроса.
+        """
         try:
             result = parse_period(query)
             return result.label if result else "Уточните отчётный период."

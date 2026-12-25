@@ -44,6 +44,11 @@ def bind(intent, messages, focus):
         return intent
     prior = prior_choice(messages, focus[0])
     text = intent.prompt.lower().replace("ё", "е")
+    if prior.get("rows") and re.fullmatch(
+        r"(?:(?:а|нет|теперь|тогда)[ ,]+)*(?:перв|втор|трет|четверт|пят|шест|седьм|восьм|девят|десят)\w*[.?!]?",
+        text,
+    ):
+        text = text.rstrip(".?!") + " товар"
     revisit = bool(
         prior.get("scenario")
         and not intent.article
@@ -88,6 +93,18 @@ def bind(intent, messages, focus):
     if intent.article:
         return intent
     rows = prior.get("rows", [])
+    if rank and len(rows) == 1:
+        # После открытия карточки номер относится к последнему рейтингу этой версии.
+        for msg in reversed(messages):
+            if msg.get("owner_report_id") and msg["owner_report_id"] != focus[0]:
+                break
+            table = msg.get("selection") or {}
+            if len(table.get("rows", ())) > 1:
+                if table.get("catalog") == prior.get("catalog") and any(
+                    row.get("uid") == rows[0].get("uid") for row in table["rows"]
+                ):
+                    rows = table["rows"]
+                break
     index = (
         int(rank[2])
         if rank and rank[2]
@@ -165,6 +182,19 @@ def capture(answer, view, intent, focus, history, messages=()):
         ]
     previous = prior_choice(messages, ident) if not intent.period else {}
     if (
+        ref
+        and not answer.forecast_ref
+        and (
+            (previous and previous.get("forecast") != ref.id)
+            or local.get("rows")
+            or intent.article
+            or intent.channels
+            and set(intent.channels) != {previous.get("channel")}
+        )
+    ):
+        ref = None
+        previous.pop("plan", None)
+    if (
         (intent.channels and set(intent.channels) != {previous.get("channel")})
         or local.get("rows")
         or intent.article
@@ -181,5 +211,10 @@ def capture(answer, view, intent, focus, history, messages=()):
         or (local.get("rows") or [{}])[0].get("channel")
         or previous.get("channel"),
         "forecast": ref.id if ref else None,
-        "plan": (view.plan_id if view else None) or previous.get("plan"),
+        "plan": (view.plan_id if view else None)
+        or (
+            previous.get("plan")
+            if not ref or ref.id == previous.get("forecast")
+            else None
+        ),
     }

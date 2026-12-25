@@ -185,7 +185,42 @@ def bubble(win, raw):
     if user:
         b.addWidget(text(body, "copy"))
     else:
+        plan = getattr(m, "execution", None) or {}
+        if len(plan.get("steps", ())) > 1:
+            b.addWidget(
+                text(
+                    f"Выполнено шагов · {plan['completed']} из {len(plan['steps'])}",
+                    "hint",
+                )
+            )
         response(b, re.sub(r"!\[[^\]]*\]\([^)]*\)", "", body), m)
+        messages = win.dialog.messages
+        if messages and messages[-1].get("id") == m.id:
+            pending = (getattr(m, "dialogue", None) or {}).get("pending")
+            if pending == "retry":
+                b.addWidget(
+                    button(
+                        "Продолжить с этого шага", lambda: win.ask("Продолжай"), "flat"
+                    ),
+                    0,
+                    Qt.AlignLeft,
+                )
+            if (
+                getattr(m, "interrupted", False)
+                and len(messages) > 1
+                and messages[-2].get("role") == "user"
+            ):
+
+                def restore_text():
+                    if not win.input.toPlainText().strip():
+                        win.input.setPlainText(messages[-2]["content"])
+                    win.input.setFocus()
+
+                b.addWidget(
+                    button("Вернуть вопрос в поле ввода", restore_text, "flat"),
+                    0,
+                    Qt.AlignLeft,
+                )
     if m.evidence and not user:
         labels = dict.fromkeys(
             entry["label"] for entry in m.evidence if "label" in entry
@@ -206,8 +241,10 @@ def bubble(win, raw):
         b.addWidget(evidence)
     for warning in m.warnings:
         b.addWidget(text(warning, "warn"))
-    if m.failed or any(
-        k in body for k in ("подключени", "настройк", "РАСК недоступен")
+    if (
+        m.failed
+        and not getattr(m, "interrupted", False)
+        or any(k in body for k in ("подключени", "настройк", "РАСК недоступен"))
     ):
         section = ONEC if "1С" in body else RASK if "РАСК" in body else AI
         b.addWidget(button("Проверить настройки", lambda: win.settings(section)))
