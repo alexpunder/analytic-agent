@@ -116,3 +116,44 @@ def test_shared_workshop_limits_even_if_materials_available():
     assert second.shortages["hours/site"] == 2
     assert hours["site"] == 0
     state.verify()
+
+
+@pytest.mark.parametrize(
+    "allocation,output,sold,stock,gross",
+    [
+        ("baseline", 0, 80, 20, 28000),
+        ("adapt", 0, 100, 0, 34000),
+        ("baseline", 20, 100, 20, 34000),
+    ],
+)
+def test_shift_between_channels(allocation, output, sold, stock, gross):
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, Shift, simulate
+
+    s = company()
+    assert simulate(s, ScenarioDefinition(), DecisionPolicy()).total("margin") == 38000
+    shift = Shift(source=s.lines[1].key, destination=s.lines[0].key, units=20)
+    r = simulate(
+        s,
+        ScenarioDefinition(shifts=(shift,)),
+        DecisionPolicy(allocation=allocation, output_pct=output),
+    )
+    assert r.total("demand") == 100
+    assert (r.total("fulfilled"), r.weeks[-1].end_stock, r.total("margin")) == (
+        sold,
+        stock,
+        gross,
+    )
+
+
+def test_return_and_late_shipment():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+
+    s = company()
+    x = s.lines[0].model_copy(
+        update={"shipping_days": 2, "returned": (3,), "restock": True}
+    )
+    r = simulate(
+        s.model_copy(update={"lines": (x,)}), ScenarioDefinition(), DecisionPolicy()
+    )
+    assert r.total("fulfilled") == 0 and r.total("margin") == -900
+    assert r.weeks[0].end_stock == 103
