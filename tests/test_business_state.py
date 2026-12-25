@@ -293,3 +293,24 @@ def test_actions_and_unknown_margin_are_not_free():
     result = simulate(s, req.scenario, DecisionPolicy())
     assert result.total("margin") is None
     assert reject_outcome(result, req)
+
+
+def test_full_grid_and_infeasible_request():
+    from src.analytics.linked import ScenarioDefinition, Shift
+    from src.analytics.optimization import optimize
+    from src.analytics.policies import OptimizationRequest
+
+    s = company()
+    req = OptimizationRequest(
+        scenario=ScenarioDefinition(
+            shifts=(Shift(source=s.lines[1].key, destination=s.lines[0].key, units=20),)
+        ),
+        limit=100,
+    )
+    solved = optimize(s, req)
+    assert solved.exhausted and len(solved.attempts) == 60
+    assert solved.attempts[0].margin == 28000
+    assert solved.selected[0].margin == 34000 and solved.selected[0].inventory == 0
+    assert len(solved.selected) == 1
+    assert not optimize(s, req.model_copy(update={"min_margin": 100000})).selected
+    assert optimize(s, req.model_copy(update={"limit": 4})).selected == solved.selected
