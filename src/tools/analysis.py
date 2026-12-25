@@ -79,12 +79,12 @@ def tasks(intent):
     ):
         jobs.append("metric_series")
     if has(
-        "разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер|почему.*марж|причин.*марж"
+        "разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер|почему.*марж|причин.*марж|цен.*структур.*продаж"
     ) and not (intent.article or intent.group):
         jobs.append("decompose_change")
     if has("аномал|выброс|нетипичн"):
         jobs.append("detect_anomaly")
-    if has("вклад.*(?:товар|артикул|sku)|товар.*вклад"):
+    if has("вклад.*(?:товар|артикул|sku)|товар.*(?:вклад|потянул.*выручк)"):
         jobs.append("product_contributions")
     if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
         jobs.append("evaluate_forecast")
@@ -107,9 +107,13 @@ def tasks(intent):
         and intent.metrics
     ):
         jobs.append("define_metric")
+    if "top5_share" in intent.metrics:
+        return ["measure_performance"]
     if has(r"\b(?:abc|авс|абс|xyz|hhi)\b|концентраци|дол[яию] топ"):
         jobs.append("classify_products")
-    if has(r"покрыти\w* (?:запас|спрос|прогноз)|хватит ли|дефицит|остат[ок]+.*прогноз"):
+    if has(
+        r"покрыти\w* (?:запас|спрос|прогноз)|хватит ли|дефицит|остат[ок]+.*прогноз|оборачиваемост|реализаци.*остатк|продаж.*остатк"
+    ):
         jobs.append("check_stock")
     # У вопроса о числе есть проверяемый адрес. Не поручать модели поиск
     # нужного показателя по первым строкам произвольного раздела.
@@ -488,6 +492,13 @@ class Analysis:
                     lines.extend(f.text for f in methodology_facts(r, key).facts[:1])
         elif name == "measure_performance":
             return measure(r, i)
+        elif name == "classify_products" and re.search(
+            r"по каналам|концентраци\w* канал|hhi канал", i.prompt, re.I
+        ):
+            from src.analytics.business import channel_shares
+
+            lines, refs = channel_shares(r, i.channels)
+            return evidence(r, name, lines, refs)
         elif name == "classify_products":
             await self.load(all_rows=True)
             count = re.search(r"топ[ -]?(\d+)", i.prompt, re.I)
@@ -505,6 +516,33 @@ class Analysis:
                 if self.projection and self.projection.level == "product"
                 else None,
             )
+            if re.search("оборачиваемост|связан|паден|причин|влия", i.prompt, re.I):
+                from src.analytics.business import stock_diagnosis
+                from src.reports.owners.comparison import _points
+
+                older = None
+                span = r.context.periods.previous
+                for previous in await self.store.recent_ready(all_versions=True):
+                    if previous.period != span:
+                        continue
+                    past = await self.store.get(previous.id)
+                    if not past:
+                        continue
+                    left = _points(past, "current").get(row.channel)
+                    right = _points(r, "current").get(row.channel)
+                    if not left or not right or left[0] != right[0]:
+                        continue
+                    catalog = await latest(self.store, past.id)
+                    if not catalog or row.channel in catalog.incomplete:
+                        continue
+                    match = [
+                        p for p in catalog.rows if p.uid == row.uid and not p.coverage
+                    ]
+                    if len(match) == 1:
+                        older = match[0]
+                        refs = (*self.refs, past.id, catalog.id)
+                        break
+                lines.extend(stock_diagnosis(older, row))
         else:
             raise PeriodIssue("Уточните задачу.")
         view = evidence(r, name, lines, refs or self.refs)
@@ -598,9 +636,9 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "recommend_next_step": "Выделить до трёх изменений сопоставимой выручки или обосновать следующий шаг. Причины остаются гипотезами. Заказы и цены не изменяются.",
                 "simulate_scenario": "Рассчитать условный вариант по конкретным изменениям либо прочитать закреплённый вариант этой версии без пересчёта плана. Не обещает прибыль и не меняет цены.",
                 "decompose_change": "Разложить изменение выручки или валовой маржи в рублях на сопоставимой базе и назвать неразложенный остаток. Для маржи нужны два сверенных каталога, непокрытые позиции исключаются из обоих. Это не установление причин.",
-                "classify_products": "Рассчитать концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
+                "classify_products": "Рассчитать доли и HHI по доступным каналам или концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
                 "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
-                "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений.",
+                "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений. По двум каталогам доступна оценка оборачиваемости. Конечный остаток не доказывает потерю продаж.",
                 "product_contributions": "Найти вклад товаров в рублях по двум полным каталогам отчётов. Для детализации лидера после compare_revenue выбрать один сопоставимый канал по абсолютной сумме роста или снижения. При равенстве запросить канал. Новые и отсутствующие позиции учитывать отдельно. Без покрытия сообщить ограничение, причина изменения не установлена. Для недостающего каталога возможны чтение источников и локальное сохранение.",
                 "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
             }

@@ -45,13 +45,15 @@ def operation(text, prior=False):
     def has(pattern):
         return re.search(pattern, s)
 
-    if has(r"чувствительност|критич\w* задерж|при какой задерж"):
+    if has(r"чувствительност|критич\w* задерж|задерж.*критич|при какой задерж"):
         return "analyze_sensitivity"
     if has(
         "вероятност.*дефицит|монте.?карло|имитационн|разброс результат|частот.*дефицит"
     ):
         return "simulate_uncertainty"
-    if has("стратег|поиск решени|лучши[ейх] вариант|как подготовиться к сезону"):
+    if has(
+        "стратег|поиск решени|лучши[ейх] вариант|как подготовиться к сезону|способ.*защит|как обеспечить рост|подбери вариант"
+    ):
         if (
             prior
             and has("сравни|покажи|объясни|верни")
@@ -59,6 +61,10 @@ def operation(text, prior=False):
         ):
             return "compare_strategies"
         return "search_strategies"
+    if has(
+        r"(?:потер|сокращени|снижен).*%.*час|\d+%.*(?:поставк|сырь).*задерж|перенес.*спрос|перенеси.*шт|общего материала|измен.*мощност"
+    ):
+        return "simulate_business"
     if has("загрузк[ауи] (?:цех|участ)|мощност.*цех|хватает ли часов"):
         return "assess_capacity"
     if has(
@@ -71,7 +77,7 @@ def operation(text, prior=False):
         return "simulate_business"
     if prior:
         if has(
-            "измени только|поменяй только|в варианте|для варианта|сохранив|из варианта|оставь только|возьми вариант|^а если"
+            "измени только|поменяй только|сними только задерж|сравни с исходным|в варианте|для варианта|сохранив|из варианта|оставь только|возьми вариант|^а если"
         ):
             return "simulate_business"
         if has(
@@ -95,7 +101,11 @@ def resolve_study(task, prior, anchored):
         "задерж|опозд", task.prompt, re.I
     ):
         raise PeriodIssue("Доступны 4 недели или сезон октябрь–январь.")
-    if task.article or task.group:
+    if re.search(r"покупател.*(?:перейд|перешл)|клиент.*перейд", task.prompt, re.I):
+        raise PeriodIssue(
+            "Число покупателей не равно объёму продаж. Уточните артикул и сколько штук спроса перенести между каналами в неделю."
+        )
+    if task.group:
         raise PeriodIssue(
             "Общая модель работает по всему связанному ассортименту. Для отдельной позиции запросите прогноз с артикулом и каналом."
         )
@@ -125,8 +135,13 @@ def parameters(task, old=None):
     s = task.prompt.casefold().replace("ё", "е").replace("−", "-")
     req = old.model_dump() if old else {}
     values = req.pop("scenario", {})
-    if len(task.channels) > 1:
+    transfer = bool(
+        re.search(r"перенес|перейд|перевести", s) and len(task.channels) == 2
+    )
+    if len(task.channels) > 1 and not transfer:
         raise PeriodIssue("Укажите один канал изменения или весь ассортимент.")
+    if transfer:
+        values.update(channel=None, shifts=())
     if task.channel:
         values["channel"] = task.channel
     elif re.search("по всем каналам|вся компания|всей компании", s):
@@ -145,6 +160,10 @@ def parameters(task, old=None):
         keys = re.findall(
             r"спрос|продаж|цен[ауые]|себестоим|мощност|поставк|закуп", lead
         )
+        if not keys and re.search(r"^\s*(?:рабочих )?час", s[match.end() :]):
+            keys = ["мощност"]
+        if not keys and re.search(r"рост|спад", lead):
+            keys = ["спрос"]
         if not keys:
             raise PeriodIssue("Уточните, что меняется в процентах и в какую сторону.")
         field = {
@@ -160,7 +179,7 @@ def parameters(task, old=None):
         raw = match[1].replace(" ", "").replace(",", ".")
         value = Decimal(raw)
         down = re.search(
-            r"сни[жз]|уменьш|сократ|пад|упал|минус|меньше|ниже|дешев", lead
+            r"сни[жз]|уменьш|сократ|пад|упал|потер|спад|минус|меньше|ниже|дешев", lead
         )
         up = re.search(
             r"выраст|раст|рост|увелич|подним|повыс|плюс|больше|выше|дорож", lead
@@ -194,7 +213,7 @@ def parameters(task, old=None):
             raise PeriodIssue("Уточните одну задержку для каждого этапа.")
         values[key] = days
         changed.add(key)
-    if "без задерж" in s:
+    if "без задерж" in s or "сними только задерж" in s:
         values.update(delivery_delay=0, shipping_delay=0)
         changed.add("delivery_delay")
     if (
@@ -230,6 +249,7 @@ def parameters(task, old=None):
     if (
         ("%" in s and not changed)
         or re.search(r"\d+\s*шт", s)
+        and not transfer
         and "max_shortage" not in req
         and "max_inventory" not in req
     ):
@@ -239,7 +259,10 @@ def parameters(task, old=None):
     if (
         task.study_action == "simulate_business"
         and not changed
-        and not re.search("плох|благоприят|стресс|вариант|базов", s)
+        and not transfer
+        and not re.search(
+            "общего материала|сравни с исходным|плох|благоприят|стресс|вариант|базов", s
+        )
     ):
         raise PeriodIssue(
             "Какие условия изменить? Например, спрос +20% и задержка сырья на неделю."
@@ -250,3 +273,59 @@ def parameters(task, old=None):
         raise PeriodIssue(
             "Изменения допустимы от −100 до +500%, задержка от 0 до 365 дней."
         ) from exc
+
+
+def scoped(task, request, bundle):
+    """Проверить артикул на выбранном составе. Переход допустим между строками одного изделия."""
+    from src.analytics.linked import Shift
+    from src.chat.intents import ALIASES
+
+    snapshot = bundle.snapshot
+    scenario = request.scenario
+    sku = scenario.sku
+    if task.article:
+        if len(bundle.articles) != len(snapshot.lines):
+            raise PeriodIssue(
+                "Версия не содержит привязки артикулов. Обновите исследование."
+            )
+        matches = {
+            r.sku
+            for r, code in zip(snapshot.lines, bundle.articles, strict=True)
+            if code.casefold() == task.article.casefold()
+            and (not task.channel or task.channel == r.channel)
+        }
+        if len(matches) != 1:
+            raise PeriodIssue(
+                "Нет однозначной связи артикула с изделием 1С в этом расчёте. Проверьте канал и сопоставление."
+            )
+        sku = matches.pop()
+    elif re.search("всем товарам|всему ассортименту", task.prompt, re.I):
+        sku = None
+    shifts = scenario.shifts
+    if len(task.channels) == 2:
+        text = task.prompt.casefold().replace("ё", "е")
+        units = re.search(r"(\d+)\s*шт", text)
+        if not units or not sku or int(units[1]) <= 0:
+            raise PeriodIssue(
+                "Для переноса нужны артикул, два канала и положительное количество в штуках за неделю."
+            )
+        source, dest = sorted(
+            task.channels, key=lambda ch: re.search(ALIASES[ch], text).start()
+        )
+        if not re.search(r"(?:из|с) (?:канала )?" + ALIASES[source], text):
+            raise PeriodIssue("Укажите направление переноса в форме «из WB в розницу».")
+        shifts = (
+            Shift(source=(sku, source), destination=(sku, dest), units=int(units[1])),
+        )
+        keys = {x.key for x in snapshot.lines}
+        if not {shifts[0].source, shifts[0].destination} <= keys:
+            raise PeriodIssue(
+                "Нет подтверждённого соответствия одного изделия в обоих каналах."
+            )
+    if shifts and any(a.source[0] != sku for a in shifts):
+        raise PeriodIssue(
+            "Для смены изделия после переноса начните новое исследование."
+        )
+    return request.model_copy(
+        update={"scenario": scenario.model_copy(update={"sku": sku, "shifts": shifts})}
+    )

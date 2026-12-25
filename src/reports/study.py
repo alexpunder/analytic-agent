@@ -114,6 +114,23 @@ def summarize(bundle, request, base, result, old):
         totals("Сценарий", result),
         f"Изменение нехватки {change(result.total('shortage'), base.total('shortage'))} шт., валовой маржи {change(result.total('margin'), base.total('margin'))} ₽.",
     ]
+    scenario = request.scenario
+    if scenario.sku:
+        lines.append(
+            f"Изделие для изменения условий · {snapshot.inputs.items[scenario.sku].label[:120]}. Итог охватывает все связанные изделия."
+        )
+    for shift in scenario.shifts:
+        lines.append(
+            f"Перенос из канала {CHANNELS[shift.source[1]]} в канал {CHANNELS[shift.destination[1]]} · {shift.units} шт. в неделю."
+        )
+    if (scenario.delivery_delay or scenario.purchase_pct) and not any(
+        m.kind == "purchase"
+        for item in snapshot.inputs.stock.values()
+        for m in item.receipts
+    ):
+        lines.append(
+            "Нет подтверждённых будущих закупок в снимке. Изменение срока или объёма поставки на расчёт не повлияло."
+        )
     volumes = bundle.volume()
     if sum(volumes.values()) != base.total("demand"):
         raise ValueError("Исходный спрос не совпадает с суммой товаров")

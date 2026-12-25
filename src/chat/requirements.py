@@ -59,7 +59,7 @@ class AnswerRequirements:
                     channels = MARKETS
                 elif metric in {"sale_checks", "average_check"}:
                     channels = ("retail",)
-                elif metric in {"average_shipment", "clients"}:
+                elif metric in {"average_shipment", "clients", "top5_share"}:
                     channels = ("wholesale", "golden_apple", "online")
                 else:
                     channels = (None,)

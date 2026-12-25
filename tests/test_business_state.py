@@ -571,3 +571,47 @@ async def test_portfolio_isolates_bad_card_but_never_transport(monkeypatch):
     error = "planning_transport"
     with pytest.raises(ODataIssue, match=error):
         await reader.capture_portfolio(None, fore, None, rejected={})
+
+
+def test_transfer_scoped_to_shared_article():
+    from src.analytics.linked import DecisionPolicy, simulate
+    from src.chat.intents import understand
+    from src.chat.strategy import parameters, resolve_study, scoped
+    from src.reports.business_snapshot import BusinessData
+    from src.tools.calendar import PeriodIssue
+
+    s = company()
+    bundle = BusinessData(
+        id=s.id, snapshot=s, projections=(), articles=("AA42", "AA42"), excluded={}
+    )
+    task = resolve_study(
+        understand("Перенеси спрос 20 шт. артикула AA42 из розницы в WB"), None, True
+    )
+    req = scoped(task, parameters(task), bundle)
+    assert req.scenario.shifts[0].destination == s.lines[0].key
+    assert simulate(s, req.scenario, DecisionPolicy()).total("margin") == 28000
+    with pytest.raises(PeriodIssue, match="связи"):
+        scoped(
+            task,
+            parameters(task),
+            bundle.model_copy(update={"articles": ("OTHER", "OTHER")}),
+        )
+    with pytest.raises(PeriodIssue, match="покупателей"):
+        resolve_study(
+            understand(
+                "Что если 20 покупателей перейдут из WB в опт и изменятся продажи?"
+            ),
+            None,
+            True,
+        )
+
+
+def test_stock_turnover_is_conditional():
+    from src.analytics.business import stock_diagnosis
+    from src.reports.assortment import Product
+
+    row = Product(label="Товар", channel="wb", key="a", stock=5, revenue=200, units=20)
+    old = row.model_copy(update={"stock": 15})
+    assert "2 оборота" in " ".join(stock_diagnosis(old, row))
+    assert "не доказывает" in " ".join(stock_diagnosis(old, row))
+    assert "нужны два" in " ".join(stock_diagnosis(None, row))

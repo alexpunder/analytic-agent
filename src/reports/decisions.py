@@ -15,7 +15,7 @@ from src.analytics.simulation import fingerprint
 from src.chat.events import progress
 from src.chat.messages import Chart
 from src.chat.selection import selection
-from src.chat.strategy import FACTORS, parameters
+from src.chat.strategy import FACTORS, parameters, scoped
 from src.chat.visuals import with_chart
 from src.core.config import MOSCOW
 from src.reports.assortment import latest, save_version
@@ -148,6 +148,7 @@ async def decide(a, name):
     policy = choose_policy(text, old)
     bundle = await data_for(a, old, season, notify)
     snapshot = bundle.snapshot
+    req = scoped(task, req, bundle)
     if not any(req.scenario.matches(row) for row in snapshot.lines):
         raise PeriodIssue(
             "Для выбранного канала нет сопоставленных товаров. Уточните канал."

@@ -91,3 +91,61 @@ def inventory(row, projection=None):
             "Для оценки покрытия нужен прогноз по этому товару и версии каталога."
         )
     return lines
+
+
+def stock_diagnosis(older, row):
+    """Сравнить две наблюдаемые точки. Промежуток между ними не заполнять."""
+    result = []
+    if older is not None and row.units is not None and older.units is not None:
+        result.append(
+            f"Реализация нетто · было {fmt(older.units)}, стало {fmt(row.units)} шт."
+        )
+    if (
+        older
+        and older.stock is not None
+        and row.stock is not None
+        and min(older.stock, row.stock) >= 0
+    ):
+        average = (older.stock + row.stock) / 2
+        if average and row.units is not None and row.units >= 0:
+            result.append(
+                f"Оценка оборачиваемости за период · {fmt(row.units / average)} оборота. Среднее двух граничных остатков {fmt(average)} шт."
+            )
+        else:
+            result.append(
+                "Оборачиваемость не определена при нулевом среднем остатке или неподтверждённой реализации."
+            )
+    else:
+        result.append(
+            "Для оценки оборачиваемости нужны два сопоставимых остатка на границах периода."
+        )
+    result.append(
+        "Остаток на конец периода не доказывает дефицит в дни продаж. Для проверки сопоставьте дневные остатки и реализацию, затем изменения цены и спроса в других каналах."
+    )
+    return result
+
+
+def channel_shares(report, channels):
+    """Рассчитать HHI только по доступным сопоставимым каналам с положительной выручкой."""
+    from src.reports.owners.comparison import _points
+    from src.reports.owners.presentation import CHANNELS
+
+    metrics = _points(report, "current")
+    selected = channels or report.sections[0].payload.total_channels
+    values = {
+        k: metrics[k][1].value
+        for k in selected
+        if k in metrics and metrics[k][1].value > 0
+    }
+    total = sum(values.values(), Decimal(0))
+    if not total:
+        raise ValueError("Нет подтверждённой положительной выручки")
+    hhi = sum((v / total) ** 2 for v in values.values()) * 10000
+    lines = [
+        f"Концентрация HHI {fmt(hhi)}. Положительная выручка доступных каналов {fmt(total)} ₽. Каналов в расчёте {len(values)} из {len(selected)}."
+    ]
+    lines.extend(
+        f"{CHANNELS[k]} · {fmt(v / total * 100)} %"
+        for k, v in sorted(values.items(), key=lambda p: -p[1])
+    )
+    return lines, (report.id,)
