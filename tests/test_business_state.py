@@ -272,3 +272,24 @@ def test_rolling_risk_rejects_gaps_and_missing_price():
     assert not rolling_errors(s, histories)
     with pytest.raises(ValueError):
         summarize_risk(s, req.model_copy(update={"residuals": matrix[:5]}))
+
+
+def test_actions_and_unknown_margin_are_not_free():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.policies import (
+        OptimizationRequest,
+        candidates,
+        reject_action,
+        reject_outcome,
+    )
+
+    s = company()
+    req = OptimizationRequest(
+        scenario=ScenarioDefinition(delivery_delay=7), min_margin=0
+    )
+    assert next(candidates(req)) == DecisionPolicy()
+    assert reject_action(DecisionPolicy(advance_days=3), req)
+    s = s.model_copy(update={"lines": (s.lines[0].model_copy(update={"cost": None}),)})
+    result = simulate(s, req.scenario, DecisionPolicy())
+    assert result.total("margin") is None
+    assert reject_outcome(result, req)
