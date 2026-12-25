@@ -76,6 +76,23 @@ def bind(intent, messages, focus):
             catalog_id=prior["catalog"],
             actions=("scenario",),
         )
+    if (
+        prior.get("scenario")
+        and prior.get("catalog")
+        and not intent.article
+        and not intent.channels
+        and re.search(
+            r"сохранив|оставь|поменяй только|измени только|добавь к сценарию", text
+        )
+        and re.search(r"\d+\s*(?:%|руб|₽|шт)", text)
+    ):
+        return replace(
+            intent,
+            actions=("scenario",),
+            subject="scenario",
+            catalog_id=prior["catalog"],
+            revisit_scenario=False,
+        )
     rank = re.search(
         r"\b(перв|втор|трет|четверт|пят(?!ь)|шест|седьм|восьм|девят|десят)\w* (?:позици|товар|строк|мест)|(?:позиц\w+|строк\w+|номер|место)\s*№?\s*(\d+)",
         text,

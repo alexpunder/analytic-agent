@@ -13,11 +13,27 @@ from src.reports.owners.summary import ForecastRef
 from src.tools.calendar import ResolvedPeriod
 
 
+class ResearchSession(BaseModel):
+    """Цепочка подтверждённых шагов одного диалога. Содержимое хранится в самих версиях."""
+
+    model_config = ConfigDict(extra="forbid")
+    root: str
+    parent: str | None = None
+    revision: int = 1
+    objective: str
+    report: str
+    catalog: str | None = None
+    scenario: str | None = None
+    steps: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+
+
 class DialogueState(BaseModel):
     """Проверяемая точка продолжения. Идентификаторы принадлежат этой переписке."""
 
     model_config = ConfigDict(extra="forbid")
     version: Literal[1] = 1
+    research: ResearchSession | None = None
     goal_id: str
     task: Intent
     report: str | None = None
@@ -74,7 +90,7 @@ def topic(messages, prompt):
                 ("plan", "сырь|план.*выпуск"),
                 ("product", "товар|ассортимент|рейтинг"),
                 ("channels", "канал"),
-                ("scenario", "сценари"),
+                ("scenario", "сценари|исследован|вариант|стратег"),
                 ("report", "сводк|отчет"),
                 ("pending", "предыдущ.*(?:вопрос|задач|поручен)"),
             ]
@@ -107,6 +123,21 @@ def topic(messages, prompt):
 def return_to(task, item):
     """Возобновить чтение. Возврат не разрешает сбор новой версии или отправку."""
     old = item.task
+    if item.choice.scenario and item.choice.catalog and old.subject == "scenario":
+        return replace(
+            old,
+            period=None,
+            actions=("scenario",),
+            subject="scenario",
+            prompt=task.prompt,
+            catalog_id=item.choice.catalog,
+            scenario_id=item.choice.scenario,
+            revisit_scenario=True,
+            delivery="text",
+            pdf=False,
+            resume_after=(),
+            proposed=(),
+        )
     if item.forecast and "прогноз" in task.prompt.lower():
         return replace(
             old,
@@ -207,7 +238,37 @@ def checkpoint(
     paused = prior.suspended if prior else ()
     if recent and not inherited:
         paused = tuple(dict.fromkeys((recent["id"], *paused)))[:8]
+    research = None
+    if report and not pending and plan.get("completed"):
+        continuation = (
+            same
+            and prior.research
+            and (inherited or task.scenario_id or task.plan_id or task.uid)
+        )
+        parent = prior.research if continuation else None
+        research = ResearchSession(
+            root=parent.root if parent else answer.id,
+            parent=next(
+                (
+                    msg["id"]
+                    for msg in reversed(messages)
+                    if msg.get("dialogue", {}).get("research")
+                    == parent.model_dump(mode="json")
+                ),
+                None,
+            )
+            if parent
+            else None,
+            revision=parent.revision + 1 if parent else 1,
+            objective=parent.objective if parent else task.prompt,
+            report=report,
+            catalog=choice.catalog,
+            scenario=choice.scenario,
+            steps=tuple(plan["steps"][: plan["completed"]]),
+            limitations=tuple(answer.warnings),
+        )
     answer.dialogue = DialogueState(
+        research=research,
         goal_id=prior.goal_id if prior and inherited else messages[-1]["id"],
         task=task,
         period=period,

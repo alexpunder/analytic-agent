@@ -305,3 +305,20 @@ async def test_filter_changes_only_on_explicit_reset(local):
     await local.ask("А теперь по всем каналам")
     state = restore(local.dialog.messages)
     assert state.task.channels == () and state.task.baseline == "year_ago"
+
+
+@pytest.mark.anyio
+async def test_scenario_research_parent_and_revisit(local):
+    await local.ask("Выручка WB за прошлую неделю")
+    await local.ask("Сценарий TEA5 WB цена +5%, объём -3%")
+    initial = restore(local.dialog.messages)
+    assert initial.choice.scenario
+    second = await local.ask("Измени только цену +10%")
+    assert "Всего условий — 2" in second.content
+    current = restore(local.dialog.messages)
+    assert current.research.parent and current.research.root == initial.research.root
+    assert current.choice.scenario != initial.choice.scenario
+    await local.ask("Выручка Ozon")
+    answer = await local.ask("Вернись к сценарию")
+    assert "сохранённому варианту" in answer.content
+    assert restore(local.dialog.messages).choice.scenario == current.choice.scenario

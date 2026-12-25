@@ -80,6 +80,8 @@ async def explain_saved(a):
         raise PeriodIssue("Вариант нельзя проверить по этой версии каталога.")
     rows = [selected[k] for k in saved.request.keys]
     before, result = simulate(saved.request, rows, saved.id)
+    if (state := selection.get()) is not None:
+        state.update(catalog=cat.id, scenario=saved.id)
     if result != saved:
         raise PeriodIssue("Расчёт расходится с сохранённой версией. Нужна сверка.")
     lines = [
@@ -106,6 +108,18 @@ async def scenario(a):
     intent = a.intent
     if intent.revisit_scenario:
         return await explain_saved(a)
+    if (
+        intent.scenario_id
+        and intent.catalog_id
+        and not intent.article
+        and not intent.channels
+        and re.search(
+            "сохранив|оставь|поменяй только|измени только|добавь к сценарию",
+            intent.prompt,
+            re.I,
+        )
+    ):
+        return await revise_saved(a)
     all_rows = not intent.article and bool(
         re.search("все[мх]? товар|весь ассортимент|всему каналу", intent.prompt, re.I)
     )
@@ -188,3 +202,36 @@ async def scenario(a):
     if (state := selection.get()) is not None:
         state["scenario"] = result.id
     return lines, (*refs, result.id)
+
+
+async def revise_saved(a):
+    """Изменить только названные условия. Исходная версия остаётся в архиве."""
+    await explain_saved(a)
+    i = a.intent
+    saved = await latest(
+        a.store, a.report.id, "scenario", i.catalog_id, Result, version=i.scenario_id
+    )
+    cat = await latest(a.store, a.report.id, version=i.catalog_id)
+    index = {r.uid: r for r in cat.rows}
+    rows = [index[k] for k in saved.request.keys]
+    edits = parse(i.prompt, a.report, cat, rows)
+    if edits.goal != "what_if":
+        raise PeriodIssue("Уточните условие варианта.")
+    fields = {c.field: c for c in saved.request.changes}
+    fields.update({c.field: c for c in edits.changes})
+    req = edits.model_copy(update={"changes": tuple(fields.values())})
+    if req == saved.request:
+        return await explain_saved(a)
+    _, result = simulate(req, rows, str(uuid4()))
+    await save_version(a.store, a.report.id, "scenario", cat.id, result)
+    if (state := selection.get()) is not None:
+        state.update(catalog=cat.id, scenario=result.id)
+    lines = [
+        f"Изменено условий — {len(edits.changes)}. Всего условий — {len(fields)}. Исходный отчёт сохранён.",
+        f"Выручка {number(result.revenue)} ₽, к прошлому варианту {number(result.revenue - saved.revenue)} ₽.",
+    ]
+    if result.gross is not None and saved.gross is not None:
+        lines.append(
+            f"Валовая маржа {number(result.gross)} ₽, изменение {number(result.gross - saved.gross)} ₽."
+        )
+    return lines, (cat.id, saved.id, result.id)
