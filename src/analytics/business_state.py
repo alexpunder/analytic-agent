@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
+from src.analytics.capacity import ResourceCapacity
 from src.analytics.production_plan import PlanningInputs, _order
 from src.reports.owners.base import ID, Contract, Date, Exact, require_unique
 from src.reports.owners.constants import ChannelId
@@ -55,6 +56,7 @@ class BusinessSnapshot(Contract):
     target_offset: int = Field(default=0, ge=0, le=51)
     assumptions: tuple[str, ...] = ()
     synthetic: bool = False
+    capacity: tuple[ResourceCapacity, ...] = ()
 
     @property
     def horizon(self):
@@ -67,6 +69,13 @@ class BusinessSnapshot(Contract):
             raise ValueError(
                 "Начало должно совпадать с понедельником, цель внутри интервала"
             )
+        require_unique([x.site for x in self.capacity], "график участка")
+        for area in self.capacity:
+            if (
+                len(area.hours) != self.horizon
+                or not area.rates.keys() <= self.inputs.items.keys()
+            ):
+                raise ValueError("График не соответствует ассортименту или периоду")
         keys = set()
         for line in self.lines:
             if len(line.units) != self.horizon or (

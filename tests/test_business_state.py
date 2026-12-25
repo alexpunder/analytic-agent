@@ -90,3 +90,29 @@ def test_material_constrains_batches_and_output_dates():
     state.advance(MON + timedelta(days=3))
     assert state.free[line.sku, POOL] == 30
     state.verify()
+
+
+def test_shared_workshop_limits_even_if_materials_available():
+    from decimal import Decimal as D
+
+    from src.analytics.capacity import ResourceCapacity, budgets
+    from src.analytics.feasible_output import produce
+
+    s = company(0)
+    key = s.lines[0].sku
+    area = ResourceCapacity(
+        site="site",
+        hours=(10,),
+        rates={key: "0.5"},
+        source="schedule",
+        evidence=("order",),
+    )
+    s = s.model_copy(update={"capacity": (area,)})
+    hours, rates = budgets(s, 0, -20)
+    state = BusinessState(s)
+    first = produce(state, s.inputs, key, D(10), available=hours, rates=rates)
+    second = produce(state, s.inputs, key, D(10), available=hours, rates=rates)
+    assert first.produced + second.produced == 16
+    assert second.shortages["hours/site"] == 2
+    assert hours["site"] == 0
+    state.verify()
