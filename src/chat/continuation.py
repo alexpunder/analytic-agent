@@ -39,6 +39,36 @@ def duration(text):
     return None
 
 
+async def catalog_channel(store, task, focus):
+    """Подставить канал только для однозначного артикула из каталога выбранного периода."""
+    from src.reports.assortment import latest
+    from src.reports.owners.periods import report_request
+    from src.tools.calendar import resolved
+
+    if focus and not task.period:
+        ident = focus[0]
+    else:
+        period = task.period or resolved(report_request("week", period="last_closed"))
+        ident = next(
+            (v.id for v in await store.recent_ready() if period.matches(v.period)), None
+        )
+    if (
+        not ident
+        or not (cat := await latest(store, ident))
+        or cat.report_id != ident
+        or cat.incomplete
+    ):
+        return task
+    rows = [
+        r
+        for r in cat.rows
+        if r.article and r.article.casefold() == task.article.casefold()
+    ]
+    if len(rows) != 1 or rows[0].coverage:
+        return task
+    return replace(task, channels=(rows[0].channel,))
+
+
 def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=False):
     """Вернуть уточнённую задачу и перечень унаследованных параметров."""
     s = text.casefold().replace("ё", "е").strip()
@@ -46,6 +76,48 @@ def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=Fa
     from src.chat.strategy import resolve_study
     from src.tools.analysis import tasks
 
+    if (
+        task.article
+        and re.search(r"^хватит ли\b", s)
+        and not re.search(
+            "материал|сырь|мощност|час|остат|запас|товар|недел|дн[яей]", s
+        )
+    ):
+        raise Missing(
+            replace(task, subject="forecast", actions=("forecast",)),
+            "horizon",
+            "На сколько недель проверить запас товара по прогнозу продаж?"
+            if task.channel
+            else "Нужно проверить запас товара по прогнозу продаж? Уточните канал и горизонт в неделях.",
+        )
+    if re.search(r"гарантир\w* (?:постав|отгруз|выпуск|продаж)", s):
+        raise PeriodIssue(
+            "Гарантировать поставку или продажи нельзя. Для оценки выполнимости нужны подтверждённые остатки, доступная мощность и сроки. Модель планирует по неделям."
+        )
+    if (
+        not (prior and (prior.choice.plan or prior.choice.forecast))
+        and re.search(r"когда (?:нужно )?заказать|срок заказа", s)
+        and re.search("сырь|материал", s)
+    ):
+        raise PeriodIssue(
+            "Дату заказа нельзя подтвердить по одному сроку поставки. Сначала рассчитайте выпуск и сырьё по прогнозу товара. Дата заказа указывается при известном сроке и неделе потребности."
+        )
+    if (
+        old
+        and re.fullmatch(
+            r"(?:а )?(?:причин\w* (?:этого )?изменения|почему так)[?!. ]*", s
+        )
+        and set(old.metrics).intersection({"gross_margin", "margin_percent"})
+        and old.subject == "report"
+    ):
+        return replace(
+            task,
+            prompt="Разложи изменение валовой маржи",
+            metrics=("gross_margin",),
+            channels=old.channels,
+            baseline=old.baseline,
+            reference=old.reference,
+        ), ("metrics", "channels", "baseline")
     if study := resolve_study(task, prior, anchored):
         return study, ("study",) if study.study_id else ()
     slots = []
@@ -204,6 +276,25 @@ def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=Fa
                 channel_contribution=old.channel_contribution and not task.channels,
             )
             slots.append("goal")
+    if (
+        old
+        and prior.pending in ("horizon", "channel")
+        and "goal" in slots
+        and re.search("хватит ли", old.prompt, re.I)
+        and (horizon or task.horizon)
+    ):
+        horizon = horizon or task.horizon
+        if horizon not in VALID:
+            raise Missing(old, "horizon", "Доступны горизонты 1, 4, 8, 13 и 26 недель.")
+        if not task.channel:
+            raise Missing(
+                replace(task, horizon=horizon),
+                "channel",
+                "Для какого канала сравнить запасы с прогнозом?",
+            )
+        return replace(
+            task, horizon=horizon, actions=("forecast",), subject="forecast"
+        ), tuple(slots)
     if old and not slots:
         if (
             old.subject == "forecast"

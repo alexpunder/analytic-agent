@@ -53,6 +53,8 @@ def test_forecast_does_not_depend_on_wall_clock():
                 if d.name == "plan_products"
             )
             v = await f()
-            assert v.plan_id and len(v.facts) == 8
+            assert v.plan_id and len(v.facts) == 9
+            assert "за весь план" in v.facts[0].text
+            assert sum(f.id.startswith("plan-") for f in v.facts) == 8
 
     asyncio.run(verify())

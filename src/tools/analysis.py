@@ -79,14 +79,16 @@ def tasks(intent):
     ):
         jobs.append("metric_series")
     if has(
-        "разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер|почему.*марж|причин.*марж|цен.*структур.*продаж"
+        "разлож.*(?:марж|цен|структур|фактор|выручк)|факторн|цен.+объ[её]м|влияни.*чек|драйвер|почему.*марж|причин.*марж|цен.*структур.*продаж"
     ) and not (intent.article or intent.group):
         jobs.append("decompose_change")
     if has("аномал|выброс|нетипичн"):
         jobs.append("detect_anomaly")
     if has("вклад.*(?:товар|артикул|sku)|товар.*(?:вклад|потянул.*выручк)"):
         jobs.append("product_contributions")
-    if has("прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"):
+    if has(
+        r"ошибк.*(?:закрыт|завершивш)\w* прогноз|прогноз.*(?:факт|сбыл|сбыва|оправдал)|факт.*прогноз|план.факт прогноз"
+    ):
         jobs.append("evaluate_forecast")
     elif (
         "forecast" in intent.actions
@@ -122,7 +124,11 @@ def tasks(intent):
             {"forecast", "plan", "refresh", "open", "product"}
         )
         and ("recommend" not in intent.actions or "compare" in intent.actions)
-        and not getattr(intent, "pdf", False)
+        and (
+            not getattr(intent, "pdf", False)
+            or "report" in intent.actions
+            and bool(intent.channels)
+        )
     )
     compare_revenue = intent.metrics == ("revenue",) and (
         "compare" in intent.actions
@@ -383,7 +389,9 @@ class Analysis:
                     view, lambda: forecast_chart(self.projection, self.actuals)
                 )
             return view
-        elif name == "decompose_change" and "марж" not in i.prompt.lower():
+        elif name == "decompose_change" and not re.search(
+            "марж|цен.*структур|структур.*цен", i.prompt.lower()
+        ):
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":
             if (
@@ -447,7 +455,12 @@ class Analysis:
             if name == "decompose_change":
                 from src.analytics.margin import explain_margin
 
-                lines = explain_margin(before, self.rows)
+                if "марж" in i.prompt.lower():
+                    lines = explain_margin(before, self.rows)
+                else:
+                    from src.analytics.margin import revenue_mix
+
+                    lines = revenue_mix(before, self.rows)
             else:
                 lines = product_changes(before, self.rows)
                 if i.direction == "down" or re.search(
@@ -558,6 +571,12 @@ class Analysis:
             refs or self.refs,
             limit=22 if name == "product_contributions" else 15,
         )
+        if (
+            name == "check_stock"
+            and self.projection
+            and self.projection.level == "product"
+        ):
+            view = view.model_copy(update={"forecast_ref": self.forecast})
         if name == "classify_products":
             from src.chat.visuals import product_ranking, with_chart
 

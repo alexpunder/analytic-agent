@@ -71,7 +71,7 @@ KEYS = {
     "расход": "expenses",
 }
 PATTERN = re.compile(
-    r"(?:(сниз\w*|уменьш\w*|повыс\w*|увелич\w*|подня\w*|повыси\w*)\s+)?\b(цен|объем|продаж|количеств|себестоим|расход)\w*(?: за (?:единицу|штуку))?\s*(пад\w*|упад\w*|сниз\w*|выраст\w*|увелич\w*|уменьш\w*|раст\w*)?\s*(на|до|=)?\s*([+-]?)\s*(\d+(?:[.,]\d+)?)\s*(%|процент\w*|₽|руб\w*|шт\w*)?"
+    r"(?:(сниз\w*|уменьш\w*|повыс\w*|увелич\w*|подня\w*|подним\w*|повыси\w*)\s+)?\b(цен|объем|продаж|количеств|себестоим|расход)\w*(?: за (?:единицу|штуку))?\s*(пад\w*|упад\w*|сниз\w*|выраст\w*|увелич\w*|уменьш\w*|раст\w*)?\s*(на|до|=)?\s*([+-]?)\s*(\d+(?:[.,]\d+)?)\s*(%|процент\w*|₽|руб\w*|шт\w*)?"
 )
 
 
@@ -94,6 +94,14 @@ def parse(text, report, catalog, rows):
     )
     if fixed:
         s = s[: fixed.start()] + " " + s[fixed.end() :]
+    s = re.sub(r"\bв расчете\b", "", s)
+    for row in rows:
+        if row.article and any(ch.isalpha() for ch in row.article):
+            s = re.sub(
+                r"(?<=\s)" + re.escape(row.article.casefold()) + r"(?=\s+на\s+\d)",
+                "",
+                s,
+            )
     changes = []
     for match in PATTERN.finditer(s):
         verb, key, post, mode, sign, n, unit = match.groups()

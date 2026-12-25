@@ -2,8 +2,9 @@
 
 import hashlib
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html import escape
+from itertools import islice
 
 from pydantic import AwareDatetime
 
@@ -384,6 +385,37 @@ def material_balance(plan, row):
     return text
 
 
+def material_totals(plan, question=""):
+    """Итоги строк закупки за горизонт. Единицы и варианты сырья не объединяются."""
+    duration = re.findall(
+        r"срок\w* поставк\w*\s*(\d{1,3})\s*(нед|дн|день)", question.casefold()
+    )
+    rows = {}
+    for row in plan.rows:
+        if row.role == "purchase":
+            rows.setdefault(row.key, []).append(row)
+    for key, batch in rows.items():
+        item = plan.items[key]
+
+        def amount(field, batch=batch, item=item):
+            values = [getattr(r, field) for r in batch]
+            if None in values:
+                return "нет данных"
+            value = format(sum(values), "f")
+            if "." in value:
+                value = value.rstrip("0").rstrip(".")
+            return f"{value} {escape(item.unit)}"
+
+        timing = ""
+        if len(duration) == 1 and all(r.quantity is not None for r in batch):
+            count, unit = duration[0]
+            days = int(count) * (7 if unit == "нед" else 1)
+            first = min((r.week for r in batch if r.quantity > 0), default=None)
+            if first and 0 < days <= 365:
+                timing = f" При условном сроке поставки {days} дн. первая закупка нужна к {first:%d.%m.%Y}, расчётная дата заказа не позднее {first - timedelta(days=days):%d.%m.%Y}. Проверьте, не истёк ли срок."
+        yield f"Материал · {escape(item.label[:120])} · за весь план по рассчитанным строкам потребность {amount('demand')}, к закупке {amount('quantity')}.{timing}"
+
+
 def summarize_materials(saved, sku=None, week=None, position=None):
     """Баланс конкретной версии, с устойчивой нумерацией материалов и уточнением недели."""
     plan = saved.plan
@@ -410,6 +442,8 @@ def summarize_materials(saved, sku=None, week=None, position=None):
         "**Сырьё по плану**. Потребность указана до зачёта запасов. Объём закупки — расчёт, требуется проверка сроков.",
         *review_flags(plan),
     ]
+    if not sku and not week:
+        lines.extend(islice(material_totals(plan), 5))
     numbers = {k: n for n, k in enumerate(keys, 1)}
     for r in matches[:30]:
         lines.append(f"- Материал №{numbers[r.key]} · " + material_balance(plan, r))

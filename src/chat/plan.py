@@ -43,6 +43,14 @@ def build(task, available, forecast):
     if not task:
         return None
     jobs = tasks(task)
+    if (
+        jobs == ["check_stock"]
+        and task.article
+        and task.channel
+        and task.horizon
+        and "forecast" in task.actions
+    ):
+        jobs.insert(0, "analyze_products")
     if task.drill:
         jobs.insert(0, "compare_revenue")
     s = task.prompt.casefold().replace("ё", "е")
@@ -67,7 +75,6 @@ def build(task, available, forecast):
         and "plan" in task.actions
         and not task.plan_id
         and forecast
-        and not task.article
         and not task.period
     ):
         jobs = ["plan_products"]

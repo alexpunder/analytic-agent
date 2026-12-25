@@ -128,6 +128,21 @@ class Chat:
                     inherited = ("topic",)
                     notify("Возвращаюсь к выбранной задаче…")
                 else:
+                    if (
+                        intent.article
+                        and not intent.channels
+                        and not target
+                        and (
+                            "forecast" in intent.actions
+                            or re.search("хватит ли", prompt, re.I)
+                        )
+                        and "refresh" not in intent.actions
+                    ):
+                        from src.chat.continuation import catalog_channel
+
+                        intent = await catalog_channel(
+                            archive(self.runtime.settings), intent, focus
+                        )
                     intent, decision_usage = await interpret(intent, prior)
                     intent, inherited = resolve(
                         intent, prior, prompt, anchored=bool(focus)

@@ -223,9 +223,12 @@ async def test_planning_requires_confirmed_unique_products(tmp_path, monkeypatch
     )
     create.return_value = SimpleNamespace(plan=plan)
     answer = await tool(items=[item])
-    assert len(answer.facts) == 2 and "Проверить срок" in answer.notice
-    assert "Выпуск" in answer.facts[0].text and "закупке" in answer.facts[1].text
-    assert "потребность 5 шт." in answer.facts[1].text
+    assert len(answer.facts) == 3 and "Проверить срок" in answer.notice
+    assert "Выпуск" in answer.facts[1].text and "закупке" in answer.facts[2].text
+    assert "потребность 5 шт." in answer.facts[2].text
+    assert "за весь план" in answer.facts[0].text and answer.facts[0].source_refs == (
+        "plan",
+    )
     create.assert_awaited_once()
 
 

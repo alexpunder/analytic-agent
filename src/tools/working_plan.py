@@ -12,7 +12,7 @@ from src.reports.owners.summary import OwnerReportView, ReportFactView
 from src.reports.product_forecast import selection
 from src.reports.product_links import link_for
 from src.reports.product_planning import create_product_plan
-from src.reports.production_plan import review_flags
+from src.reports.production_plan import material_totals, review_flags
 from src.tools.products import Channel, Horizon, archived_projection, matching_products
 
 
@@ -34,7 +34,7 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
         локально по истории 1С и РАСК. Сбор большой истории может занять время.
         Сырьё учитывается совместно во всех пакетах, при конфликте остатков расчёт прекращается.
         Читает 1С через GET. Не изменяет остатки, заказы и спецификации.
-        При пробелах требует уточнения. Проект проверяет ответственный сотрудник.
+        Срок поставки из вопроса в днях или неделях даёт только условную дату первой закупки. При пробелах требует уточнения. Проект проверяет ответственный сотрудник.
 
         Args:
             items: Для обсуждаемого прогноза опусти. Для набора до 5000 строк передай канал и точный артикул или название каждой позиции.
@@ -42,7 +42,7 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
             report_id: Версия сводки. По умолчанию используется обсуждаемая.
 
         Returns:
-            Выпуск и потребность по неделям, единицы, риски или причина отказа.
+            Выпуск и потребность по неделям, итог по первым пяти материалам, единицы, риски или причина отказа. Итоги включают только рассчитанные строки данной версии.
         """
         from src.chat.events import progress
 
@@ -156,8 +156,20 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
         )
         if len(ordered) > 15:
             notes.append(f"Показано 15 из {len(ordered)} строк плана.")
-        facts = []
-        for row in ordered[:15]:
+        from itertools import islice
+
+        facts = [
+            ReportFactView(
+                id=f"material-{n}",
+                text=line[:500],
+                section="Проект выпуска и сырья",
+                source_refs=(plan.id,),
+            )
+            for n, line in enumerate(
+                islice(material_totals(plan, intent.prompt if intent else ""), 5)
+            )
+        ]
+        for index, row in enumerate(ordered[:15]):
             item = plan.items[row.key]
             action = "Выпуск" if row.role == "manufacture" else "Потребность в закупке"
             value = (
@@ -172,7 +184,7 @@ def register_working_plan(registry, app, store, active_report, active_forecast):
                 text = material_balance(plan, row)
             facts.append(
                 ReportFactView(
-                    id=f"plan-{len(facts)}",
+                    id=f"plan-{index}",
                     text=text[:500],
                     section="Проект выпуска и сырья",
                     source_refs=(plan.id,),

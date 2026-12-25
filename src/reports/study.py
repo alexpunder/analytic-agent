@@ -188,10 +188,29 @@ def summarize(bundle, request, base, result, old):
                 label, unit = "Часы участка " + k.split("/", 1)[1], "ч"
             else:
                 item = snapshot.inputs.items[k]
-                label, unit = item.label[:120], item.unit[:24]
+                label, unit = "Сырьё или материал · " + item.label[:120], item.unit[:24]
             lines.append(
                 f"{label} · недостаёт {fmt(amount) if amount >= 1 or not amount else str(amount)} {unit}."
             )
+    material_gap = next(
+        (
+            (week, key)
+            for week in weeks
+            for key in sorted(week.gaps)
+            if not key.startswith("hours/") and week.gaps[key] > 0
+        ),
+        None,
+    )
+    if material_gap:
+        week, key = material_gap
+        item = snapshot.inputs.items[key]
+        lines.append(
+            f"Первый дефицит сырья или материалов на {week.day:%d.%m.%Y} · {item.label[:120]}, недостаёт {fmt(week.gaps[key])} {item.unit[:24]}."
+        )
+    elif snapshot.inputs.recipes:
+        lines.append(
+            "Для партий при заданной мощности нехватка материалов не выявлена. Это не гарантирует покрытие всего спроса."
+        )
     for channel in sorted({r.channel for r in snapshot.lines}):
         rows = [w.channels[channel] for w in weeks[result.target_offset :]]
         lines.append(

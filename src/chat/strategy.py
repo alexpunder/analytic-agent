@@ -45,6 +45,10 @@ def operation(text, prior=False):
     def has(pattern):
         return re.search(pattern, s)
 
+    if has(r"когда .*заказать|срок заказа") and has(r"сырь|материал"):
+        return None
+    if prior and has(r"без (?:новых|дополнительных) закуп|бюджет.*закуп"):
+        return "search_strategies"
     if has(r"чувствительност|критич\w* задерж|задерж.*критич|при какой задерж"):
         return "analyze_sensitivity"
     if has(
@@ -62,7 +66,7 @@ def operation(text, prior=False):
             return "compare_strategies"
         return "search_strategies"
     if has(
-        r"(?:потер|сокращени|снижен).*%.*час|\d+%.*(?:поставк|сырь).*задерж|перенес.*спрос|перенеси.*шт|общего материала|измен.*мощност"
+        r"(?:спрос|продаж)\w* (?:выше|ниже|растут|упали).*%|(?:потер|сокращени|снижен).*%.*час|\d+%.*(?:поставк|сырь).*задерж|перенес.*спрос|перенеси.*шт|общего материала|измен.*мощност"
     ):
         return "simulate_business"
     if has("загрузк[ауи] (?:цех|участ)|мощност.*цех|хватает ли часов"):
@@ -107,6 +111,28 @@ def resolve_study(task, prior, anchored):
         raise PeriodIssue(
             "Число покупателей не равно объёму продаж. Уточните артикул и сколько штук спроса перенести между каналами в неделю."
         )
+    if (
+        action == "simulate_business"
+        and prior
+        and anchored
+        and not prior.pending
+        and prior.forecast
+        and prior.task.subject == "forecast"
+        and prior.task.article
+        and prior.task.channel
+        and not task.article
+        and not task.channels
+        and not task.period
+        and re.match(r"^(?:а )?(?:если )?(?:спрос|продажи)\b", task.prompt, re.I)
+        and not re.search(
+            "компани|ассортимент|по всем|в целом|другой|другому", task.prompt, re.I
+        )
+    ):
+        if prior.task.season or prior.task.horizon not in (4, None):
+            raise PeriodIssue(
+                "Для такого продолжения нужен прогноз на четыре недели. Уточните горизонт сценария."
+            )
+        task = replace(task, article=prior.task.article, channels=prior.task.channels)
     if task.group:
         raise PeriodIssue(
             "Общая модель работает по всему связанному ассортименту. Для отдельной позиции запросите прогноз с артикулом и каналом."
@@ -139,6 +165,10 @@ def resolve_study(task, prior, anchored):
 def parameters(task, old=None):
     """Менять только однозначные поля. Не использовать модель для выбора числа или знака."""
     s = task.prompt.casefold().replace("ё", "е").replace("−", "-")
+    if re.search(r"(?:при наличии|начальн\w* остат\w*)\s*\d+\s*шт", s):
+        raise PeriodIssue(
+            "Начальный остаток нельзя заменить вручную в этом сценарии. Используйте подтверждённый запас из снимка."
+        )
     req = old.model_dump() if old else {}
     values = req.pop("scenario", {})
     transfer = bool(
@@ -163,6 +193,15 @@ def parameters(task, old=None):
     changed = set()
     for match in re.finditer(r"([+-]?\s*\d+(?:[.,]\d+)?)\s*%", s):
         lead = s[cursor : match.start()]
+        # Не переносить объект из законченного условия про задержку поставки.
+        lead = (
+            re.split(r"[,;]|\bесли\b", lead)[-1]
+            if re.search(
+                r"[,;].*(?:спад|рост|спрос|продаж|цен|мощност|себестоим|поставк|закуп)",
+                lead,
+            )
+            else lead
+        )
         keys = re.findall(
             r"спрос|продаж|цен[ауые]|себестоим|мощност|поставк|закуп", lead
         )
@@ -277,7 +316,7 @@ def parameters(task, old=None):
                 "Уточните задержку сырья. Ускорение может компенсировать до семи дней задержки."
             )
         req["allow_expedite"] = True
-    if "без увеличения закуп" in s:
+    if re.search("без (?:увеличения|дополнительных|новых) закуп", s):
         req["purchase_budget"] = 0
     if (
         ("%" in s and not changed)

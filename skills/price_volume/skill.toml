@@ -1,4 +1,4 @@
 name = "price_volume"
 description = "Цена и количество"
-version = "2.0"
+version = "2.1"
 required_tools = ["decompose_change"]

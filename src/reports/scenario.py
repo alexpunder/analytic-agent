@@ -151,6 +151,17 @@ async def scenario(a):
             )
         return lines, a.refs
     before, result = simulate(req, a.rows, str(uuid4()))
+    labels = {
+        "price": "цена",
+        "units": "количество",
+        "cost": "себестоимость",
+        "expenses": "расходы",
+    }
+    percentages = [
+        f"{labels[x.field]} {x.value:+f}%" for x in req.changes if x.mode == "percent"
+    ]
+    if percentages:
+        lines.append("Изменения в расчёте · " + ", ".join(percentages) + ".")
     for key, title, unit in (
         ("units", "Количество", "шт."),
         ("revenue", "Выручка", "₽"),

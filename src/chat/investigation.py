@@ -38,10 +38,16 @@ async def investigate(runtime, history, status):
         title = LABELS[name]
         progress.get()(f"Шаг {step} из {len(jobs)} · {title}")
         args = arguments(name, intent)
-        if name == "plan_products" and step > offset + 1:
+        if (name == "plan_products" and step > offset + 1) or (
+            name == "check_stock"
+            and step > offset + 1
+            and jobs[step - 2] == "analyze_products"
+        ):
             if not ident or not view.forecast_ref:
                 result.append(
                     "Выпуск не рассчитан. Нужен подтверждённый прогноз товара."
+                    if name == "plan_products"
+                    else "Для проверки запасов нужен подтверждённый прогноз товара."
                 )
                 break
             registry = working_chat_tools(runtime, (ident,), view.forecast_ref)

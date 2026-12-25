@@ -89,6 +89,7 @@ def topic(messages, prompt):
                 ("forecast", "прогноз"),
                 ("plan", "сырь|план.*выпуск"),
                 ("product", "товар|ассортимент|рейтинг"),
+                ("revenue_comparison", "сравн.*(?:выручк|оборот)"),
                 ("channels", "канал"),
                 ("scenario", "сценари|исследован|вариант|стратег"),
                 ("report", "сводк|отчет"),
@@ -110,6 +111,13 @@ def topic(messages, prompt):
         if item.pending or not item.report or msg.get("owner_report_id") != item.report:
             continue
         if key == "forecast" and item.forecast and "analyze_products" in item.steps:
+            return item
+        if (
+            key == "revenue_comparison"
+            and item.task.metrics == ("revenue",)
+            and ("compare" in item.task.actions or item.task.baseline != "previous")
+            and set(item.steps).intersection({"measure_performance", "compare_revenue"})
+        ):
             return item
         if key == "channels" and "compare_revenue" in item.steps:
             return item
@@ -157,6 +165,16 @@ def return_to(task, item):
             subject="forecast",
             plan_id=None,
             reference=None,
+            resume_after=(),
+            proposed=(),
+        )
+    if "сравн" in task.prompt.casefold() and old.metrics == ("revenue",):
+        return replace(
+            old,
+            period=None,
+            actions=("compare",),
+            delivery="text",
+            pdf=False,
             resume_after=(),
             proposed=(),
         )

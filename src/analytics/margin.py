@@ -109,3 +109,35 @@ def explain_margin(before, after):
         "Вклады описывают изменение суммы. Для проверки причин сопоставьте динамику цены, наличие и замещение покупок за те же недели."
     )
     return lines
+
+
+def revenue_mix(before, after):
+    """Разложить изменение выручки по парным SKU с положительной реализацией нетто."""
+    a, b = ({r.uid: r for r in rows} for rows in (before, after))
+    if len(a) != len(before) or len(b) != len(after) or not a or not b:
+        raise PeriodIssue("Нужны два непустых каталога без дублей.")
+    keys = [
+        key
+        for key in sorted(a.keys() & b.keys())
+        if (a[key].units or 0) > 0 and (b[key].units or 0) > 0
+    ]
+    if not keys:
+        raise PeriodIssue("Нет пар с положительной реализацией в обоих периодах.")
+    q0 = sum(a[k].units for k in keys)
+    q1 = sum(b[k].units for k in keys)
+    price = volume = mix = D(0)
+    for k in keys:
+        x, y = a[k], b[k]
+        p0, p1 = x.revenue / x.units, y.revenue / y.units
+        price += (p1 - p0) * (x.units + y.units) / 2
+        share = (y.units / q1 - x.units / q0) * (q1 + q0) / 2
+        mix += share * (p0 + p1) / 2
+        volume += (y.units - x.units - share) * (p0 + p1) / 2
+    total = rounded(sum(r.revenue for r in after) - sum(r.revenue for r in before))
+    price, volume, mix = map(rounded, (price, volume, mix))
+    rest = total - price - volume - mix
+    return [
+        f"Изменение выручки по строкам двух каталогов {number(total)} ₽. Сопоставимых позиций с продажами нетто {len(keys)} из {len(a.keys() | b.keys())}.",
+        f"Цена {number(price)} ₽, объём {number(volume)} ₽, структура продаж {number(mix)} ₽, прочие позиции и округление {number(rest)} ₽.",
+        "Возвраты уже учтены в реализации нетто. Вклады рассчитаны по средним двух периодов и не устанавливают причины.",
+    ]
