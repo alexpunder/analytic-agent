@@ -18,8 +18,19 @@ def main():
     parser.add_argument("--migration", choices=("create", "reopen"))
     parser.add_argument("--paid", action="store_true")
     parser.add_argument("--paid-dialogue", action="store_true")
+    parser.add_argument("--pilot-series")
     parser.add_argument("--cases", type=int, nargs="+")
     args = parser.parse_args()
+    if args.pilot_series is not None:
+        import re
+
+        if not (
+            args.paid_dialogue
+            and not args.paid
+            and not args.migration
+            and re.fullmatch("pilot09-msi-[a-z0-9-]{1,40}", args.pilot_series)
+        ):
+            parser.error("Нужна новая серия pilot09-msi-* и --paid-dialogue.")
     base = args.folder.resolve()
     lib = base / "lib"
     if (
@@ -46,12 +57,12 @@ def main():
 
     if not Path(src.agent.runtime.__file__).is_relative_to(lib):
         parser.error("Не удалось загрузить код из пакета.")
+    from unittest.mock import patch
+
     from scripts.check_agent_matrix import seed
     from src.chat.turn import Chat
 
     if args.migration:
-        from unittest.mock import patch
-
         from src.chat.documents import document_path
         from src.chat.history import open_dialog
         from src.chat.messages import Message, new_dialog
@@ -104,7 +115,8 @@ def main():
             patch("httpx.AsyncClient.send", side_effect=AssertionError),
             patch("httpx.Client.send", side_effect=AssertionError),
         ):
-            asyncio.run(migrate())
+            with patch("httpx2.AsyncClient.send", side_effect=AssertionError):
+                asyncio.run(migrate())
         for handle in dll:
             handle.close()
         return
@@ -197,7 +209,10 @@ def main():
             "24 procedures, summary PDF, ABC, forecast, scenario, dates and metrics verified"
         )
 
-    with synthetic(fixed=True):
+    with (
+        synthetic(fixed=True),
+        patch("httpx2.AsyncClient.send", side_effect=AssertionError),
+    ):
         asyncio.run(offline())
         tools = working_chat_tools(src.agent.runtime.create_runtime()).agent_tools(
             reuse_results=True
@@ -232,9 +247,20 @@ def main():
 
         with (
             synthetic(fixed=True),
-            evaluation(root / "data/ag-budget.sqlite3", "mt-package-" + args.release),
+            evaluation(
+                root / "data/ag-budget.sqlite3",
+                args.pilot_series or "mt-package-" + args.release,
+            ) as budget,
         ):
+            if args.pilot_series and any(
+                x[0] == args.pilot_series for x in budget.totals()
+            ):
+                parser.error("Серия уже запускалась")
             asyncio.run(paid_dialogue())
+            if args.pilot_series and [
+                x[1] for x in budget.totals() if x[0] == args.pilot_series
+            ] != ["counted"]:
+                raise RuntimeError("Нет подтверждённого учёта запросов из пакета")
         print("Packaged Qwen dialogue verified")
     if args.paid:
         values = dotenv_values(root / ".env")

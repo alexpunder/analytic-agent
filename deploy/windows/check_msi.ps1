@@ -1,5 +1,6 @@
 # Статическая проверка и административная распаковка без регистрации продукта.
-param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat, [switch]$PaidDialogue, [string]$PreviousMsi)
+param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat, [switch]$PaidDialogue, [string]$PreviousMsi, [string]$PilotSeries)
+if ($PilotSeries -and (-not $PaidDialogue -or $PilotSeries -cnotmatch "^pilot09-msi-[a-z0-9-]{1,40}$")) { throw "Invalid pilot series" }
 if ($PaidChat -and $PaidDialogue) { throw "Select one paid protocol" }
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
@@ -53,6 +54,7 @@ try {
     if ($CheckChat -or $PaidChat -or $PaidDialogue) {
         $checks = @()
         if ($PaidDialogue) { $checks = @("--paid-dialogue") }
+        if ($PilotSeries) { $checks += @("--pilot-series",$PilotSeries) }
         if ($PaidChat) { $checks = @("--paid","--cases","1","12","13","14","17","21","22","23") }
         & python -I -S "$PSScriptRoot/../../scripts/check_packaged_chat.py" $folder --release ([IO.Path]::GetFileNameWithoutExtension($package)) @checks
         if ($LASTEXITCODE) { throw "Packaged chat failed" }
