@@ -38,6 +38,11 @@ async def document_path(app, message, *, directory: Path | None = None):
         report.revision,
         action.model_dump() if action else None,
     ]
+    choice = getattr(message, "selection", {}) or {}
+    study_id = choice.get("study_id") if not action else None
+    if study_id:
+        title = "Исследование"
+        recipe.extend([title, choice.get("catalog"), study_id])
     key = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
     folder = (directory or PROJECT_ROOT / "data" / "reports") / key
     target = folder / f"{title}_{period.start}_{period.end}_v{report.revision}.pdf"
@@ -45,7 +50,12 @@ async def document_path(app, message, *, directory: Path | None = None):
         with target.open("rb") as file:
             if file.read(5) == b"%PDF-":
                 return target
-    if action:
+    if study_id:
+        from src.reports.study import read_study, render_study
+
+        record = await read_study(store, report.id, choice.get("catalog"), study_id)
+        content = await asyncio.to_thread(render_study, record)
+    elif action:
         triple = await selected_products(store, report.id, action)
         content = await asyncio.to_thread(product_pdf, *triple)
     else:

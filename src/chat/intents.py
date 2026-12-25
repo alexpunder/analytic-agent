@@ -58,6 +58,8 @@ class Intent:
     reference: ResolvedPeriod | None = None
     catalog_id: str | None = None
     uid: str | None = None
+    study_id: str | None = None
+    study_action: str | None = None
     scenario_id: str | None = None
     delivery: Literal["auto", "pdf", "text"] = "auto"
     subject: Literal["report", "product", "plan", "forecast", "scenario"] = "report"
@@ -197,7 +199,7 @@ def understand(prompt, anchor=None):
         calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
     from src.tools.calendar import YEAR_REFERENCE
 
-    season = has(r"прогноз|спрогноз|планиру\w* закуп") and has(
+    season = has(r"прогноз|спрогноз|планиру\w* закуп|стратег|сценари|сезон") and has(
         r"октябр\w*\s*(?:[-–—]|по|до)\s*январ"
     )
     if season:

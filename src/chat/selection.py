@@ -18,6 +18,7 @@ class Choice(BaseModel):
     forecast: str | None = None
     plan: str | None = None
     scenario: str | None = None
+    study_id: str | None = None
 
 
 def prior_choice(messages, ident):
@@ -40,7 +41,7 @@ selection: ContextVar[dict | None] = ContextVar("selection", default=None)
 
 
 def bind(intent, messages, focus):
-    if not focus or intent.period:
+    if not focus or intent.period or intent.study_action:
         return intent
     prior = prior_choice(messages, focus[0])
     text = intent.prompt.lower().replace("ё", "е")
@@ -191,6 +192,11 @@ def capture(answer, view, intent, focus, history, messages=()):
     ident = answer.owner_report_id
     ref = forecast_focus(history, ident)
     local = selection.get() or {}
+    if usage := local.pop("study_usage", None):
+        before = answer.model_usage or {}
+        answer.model_usage = {
+            k: before.get(k, 0) + usage.get(k, 0) for k in before.keys() | usage.keys()
+        }
     if view and view.facts and not view.show_all and len(local.get("rows", ())) > 1:
         local["rows"] = [
             r
@@ -218,6 +224,11 @@ def capture(answer, view, intent, focus, history, messages=()):
         and not intent.uid
     ):
         previous = {}
+    if local.get("study_id"):
+        previous = {}
+        ref = None
+    else:
+        previous.pop("study_id", None)
     answer.selection = {
         **previous,
         **local,

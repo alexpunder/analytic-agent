@@ -12,6 +12,8 @@
 | Получить конкретные показатели по каналам и определения | `measure_performance`, `define_metric`, `metric_series` |
 | Проверить динамику и вклад товаров | `decompose_change`, `detect_anomaly`, `product_contributions` |
 | Проверить ассортимент и запас | `classify_products`, `check_stock` |
+| Проверить совместный сценарий, мощность и влияние факторов | `simulate_business`, `assess_capacity`, `analyze_sensitivity` |
+| Проверить исторический разброс, найти или открыть варианты | `simulate_uncertainty`, `search_strategies`, `compare_strategies`, `explain_decision` |
 | Построить условный вариант и объяснить следующий шаг | `simulate_scenario`, `recommend_next_step` |
 | Детализировать продажи и прогноз | `analyze_products` |
 | Проверить источники и расхождения каталога | `check_coverage` |

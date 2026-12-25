@@ -229,10 +229,12 @@ async def illustrate(app, message, prompt, view):
     if re.search(r"без (?:график|диаграмм|визуализац)|только таблиц", prompt, re.I):
         return
     try:
-        for selected, build in reversed(builders.get() or []):
-            if selected == view:
-                message.plots.append(build())
-                return
+        matched = [
+            build for selected, build in builders.get() or [] if selected == view
+        ]
+        if matched:
+            message.plots.extend(build() for build in matched)
+            return
         if (
             view
             and not message.forecast_ref

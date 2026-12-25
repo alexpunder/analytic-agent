@@ -123,6 +123,16 @@ def topic(messages, prompt):
 def return_to(task, item):
     """Возобновить чтение. Возврат не разрешает сбор новой версии или отправку."""
     old = item.task
+    if item.choice.study_id and item.choice.catalog and old.study_action:
+        return replace(
+            task,
+            actions=("scenario",),
+            subject="scenario",
+            catalog_id=item.choice.catalog,
+            study_id=item.choice.study_id,
+            study_action="explain_decision",
+            drill=None,
+        )
     if item.choice.scenario and item.choice.catalog and old.subject == "scenario":
         return replace(
             old,
@@ -243,7 +253,13 @@ def checkpoint(
         continuation = (
             same
             and prior.research
-            and (inherited or task.scenario_id or task.plan_id or task.uid)
+            and (
+                inherited
+                or task.study_id
+                or task.scenario_id
+                or task.plan_id
+                or task.uid
+            )
         )
         parent = prior.research if continuation else None
         research = ResearchSession(

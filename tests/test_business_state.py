@@ -342,3 +342,155 @@ async def test_strategy_feedback_limited_and_isolated():
         return '{"shell":"run"}', {"requests": 1}
 
     assert len((await investigate(company(), req, ask=reject)).attempts) == 1
+
+
+@pytest.mark.anyio
+async def test_study_roundtrip_and_selection(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from scripts.desktop_cases import synthetic
+    from src.agent.runtime import create_runtime
+    from src.chat.actions import archive
+    from src.chat.dialogue import restore
+    from src.chat.documents import document_path
+    from src.chat.history import open_dialog
+    from src.chat.messages import new_dialog
+    from src.chat.turn import Chat
+    from src.reports.assortment import Catalog, save_version
+    from src.reports.business_snapshot import BusinessData
+    from src.reports.study import read_study
+
+    with (
+        synthetic(fixed=True),
+        patch("src.llm.yandex_provider") as model,
+        patch("src.agent.strategy_search.yandex_provider") as proposals,
+    ):
+        chat = Chat(create_runtime(), new_dialog())
+        anchor = await chat.ask("Выручка WB за прошлую неделю")
+        report = anchor.owner_report_id
+        store = archive(chat.runtime.settings)
+        cat = Catalog(id="c", report_id=report, captured=datetime.now(UTC), rows=())
+        await save_version(store, report, "catalog", "", cat)
+        snap = company().model_copy(update={"report_id": report})
+        data = BusinessData(id=snap.id, snapshot=snap, projections=(), excluded={})
+        await save_version(store, report, "business", "c/four", data)
+        first = await chat.ask(
+            "Что если спрос WB вырастет на 30%, а поставка сырья задержится на неделю?"
+        )
+        assert "Условный расчёт" in first.content, first.content
+        assert first.plots and first.evidence
+        state = restore(chat.dialog.messages)
+        study = await read_study(store, report, cat.id, state.choice.study_id)
+        assert (
+            study.request.scenario.demand_pct == 30
+            and study.request.scenario.delivery_delay == 7
+        )
+        assert study.request.scenario.channel == "wb"
+        chat.dialog = await open_dialog(chat.runtime.memory, chat.dialog.id)
+        second = await chat.ask("Измени только задержку на 2 дня")
+        assert "К предыдущему варианту" in second.content, second.content
+        state = restore(chat.dialog.messages)
+        revised = await read_study(store, report, cat.id, state.choice.study_id)
+        assert revised.parent == study.id
+        assert revised.request.scenario == study.request.scenario.model_copy(
+            update={"delivery_delay": 2}
+        )
+        notified = []
+        third = await chat.ask("Предложи лучшую стратегию", notify=notified.append)
+        assert "Вариант 1" in third.content, third.content
+        assert any("Сравниваю варианты" in t for t in notified)
+        variant = await chat.ask("Возьми вариант 1 и измени только спрос +10%")
+        assert "спрос 10%" in variant.content, variant.content
+        await chat.ask("Выручка Ozon")
+        back = await chat.ask("Вернись к исследованию")
+        assert "спрос 10%" in back.content, back.content
+        with patch("src.chat.turn.prepare_document"):
+            pdf = await chat.ask("Пришли PDF")
+        assert (
+            pdf.attachment
+            and pdf.selection["study_id"] == variant.selection["study_id"]
+        )
+        with (
+            patch(
+                "src.reports.owners.weasy_pdf.render_html_pdf",
+                return_value=b"%PDF-local",
+            ) as render,
+            patch("src.reports.owners.pdf_exports.weasyprint_executable"),
+        ):
+            path = await document_path(chat.runtime.settings, pdf, directory=tmp_path)
+            assert (
+                "Исследование" in path.name and "спрос 10%" in render.call_args.args[0]
+            )
+            assert (
+                await document_path(chat.runtime.settings, pdf, directory=tmp_path)
+                == path
+            )
+            render.assert_called_once()
+        model.assert_not_called()
+        proposals.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "demand", "days"),
+    [
+        (
+            "Что если спрос WB упадёт на 12,5%, а сырьё задержится на 14 дней?",
+            "-12.5",
+            14,
+        ),
+        ("Смоделируй плохой сценарий", "-20", 7),
+        ("Смоделируй благоприятный сценарий", "20", 0),
+        ("Что если поставка задержится на 2 нед.?", "0", 14),
+    ],
+)
+def test_assumptions_in_first_message(text, demand, days):
+    from decimal import Decimal
+
+    from src.chat.intents import understand
+    from src.chat.strategy import parameters, resolve_study
+
+    task = resolve_study(understand(text), None, False)
+    assert task.period.kind == "week"
+    params = parameters(task)
+    assert params.scenario.demand_pct == Decimal(demand)
+    assert params.scenario.delivery_delay == days
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Что если спрос на 20%?",
+        "Что если спрос +20%, спрос -10%?",
+        "Что если поставка задержится на 500 дней?",
+        "Что если спрос WB и Ozon +40%?",
+    ],
+)
+def test_study_does_not_guess_parameters(text):
+    from src.chat.intents import understand
+    from src.chat.strategy import parameters, resolve_study
+    from src.tools.calendar import PeriodIssue
+
+    with pytest.raises(PeriodIssue):
+        parameters(resolve_study(understand(text), None, False))
+
+
+@pytest.mark.anyio
+async def test_cancel_search_joins_child():
+    import asyncio
+    import multiprocessing
+    import time
+
+    from src.analytics.decision_worker import compute
+    from src.analytics.linked import ScenarioDefinition
+    from src.analytics.policies import OptimizationRequest
+
+    running = set(multiprocessing.active_children())
+    request = OptimizationRequest(scenario=ScenarioDefinition())
+    job = asyncio.create_task(
+        compute(company(), request, (), None, time.monotonic() + 600, lambda _: None)
+    )
+    await asyncio.sleep(0.01)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert not set(multiprocessing.active_children()) - running

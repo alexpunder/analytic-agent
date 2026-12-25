@@ -1,0 +1,336 @@
+"""Сохраняемый результат условного исследования и его представление для руководителя."""
+
+from datetime import datetime, timedelta
+from html import escape
+from typing import Literal
+
+from src.agent.strategy_search import Feedback
+from src.analytics.decision_worker import Computation
+from src.analytics.linked import SimulationResult
+from src.analytics.policies import OptimizationRequest
+from src.chat.messages import Chart
+from src.chat.strategy import FACTORS
+from src.reports.assortment import latest
+from src.reports.owners.base import ID, Contract
+from src.reports.owners.presentation import CHANNELS
+from src.reports.product_pdf import number as fmt
+from src.tools.calendar import PeriodIssue
+
+
+class Study(Contract):
+    version: Literal["study-v1"] = "study-v1"
+    id: ID
+    parent: ID | None = None
+    report_id: ID
+    catalog_id: ID
+    snapshot: ID
+    digest: ID
+    season: bool
+    created: datetime
+    request: OptimizationRequest
+    base: SimulationResult
+    result: SimulationResult
+    computation: Computation
+    feedback: Feedback | None = None
+    lines: tuple[str, ...]
+    charts: tuple[Chart, ...]
+
+
+async def read_study(store, report_id, catalog_id, ident):
+    """Прочитать конкретный расчёт по версии и области владельца, без пересчёта."""
+    record = (
+        await latest(store, report_id, "study", catalog_id, Study, version=ident)
+        if catalog_id and ident
+        else None
+    )
+    if not record or (record.id, record.report_id, record.catalog_id) != (
+        ident,
+        report_id,
+        catalog_id,
+    ):
+        raise PeriodIssue("Откройте сохранённое исследование этой сводки.")
+    return record
+
+
+def change(value, old):
+    if old is None or value is None:
+        return "нет оценки"
+    return ("+" if value > old else "") + fmt(value - old)
+
+
+def totals(label, result):
+    return (
+        f"{label} · спрос {fmt(result.total('demand'))} шт., исполнено {fmt(result.total('fulfilled'))}, "
+        f"нехватка {fmt(result.total('shortage'))}, выпуск {fmt(result.total('production'))}, остаток на конец {fmt(result.weeks[-1].end_stock)} шт. "
+        f"Выручка {fmt(result.total('revenue'))} ₽, валовая маржа {fmt(result.total('margin'))} ₽."
+    )
+
+
+def policy_name(policy):
+    label = {
+        "baseline": "исходные доли",
+        "adapt": "по изменённому спросу",
+        "margin": "приоритет маржи",
+        "proportional": "пропорционально спросу",
+    }[policy.allocation]
+    return f"{label}, поправка выпуска {policy.output_pct:+d}%, запас на {policy.reserve_weeks} нед."
+
+
+def describe(request):
+    s = request.scenario
+    parts = []
+    for field, label in FACTORS.items():
+        value = getattr(s, field)
+        if value:
+            parts.append(
+                f"{label} {fmt(value)}" + ("%" if field.endswith("_pct") else " дн.")
+            )
+    scope = CHANNELS.get(s.channel, "все каналы")
+    return (
+        "Условия · "
+        + scope
+        + " · "
+        + (", ".join(parts) or "исходный прогноз")
+        + ". Изменение мощности и поставок действует на общие ресурсы."
+    )
+
+
+def summarize(bundle, request, base, result, old):
+    """Показать охват, условия, разницу с опорным планом и с предыдущим ходом."""
+    snapshot = bundle.snapshot
+    weeks = result.weeks
+    start = weeks[result.target_offset].day
+    end = weeks[-1].day + timedelta(days=6)
+    lines = [
+        ("Тестовые данные. " if snapshot.synthetic else "")
+        + f"Условный расчёт за {start:%d.%m.%Y}–{end:%d.%m.%Y}. Решение на {weeks[0].day:%d.%m.%Y}. "
+        f"Изделий {len({x.sku for x in snapshot.lines})}, строк по каналам {len(snapshot.lines)}.",
+        describe(request),
+        totals("Без изменений", base),
+        totals("Сценарий", result),
+        f"Изменение нехватки {change(result.total('shortage'), base.total('shortage'))} шт., валовой маржи {change(result.total('margin'), base.total('margin'))} ₽.",
+    ]
+    if result.policy != base.policy:
+        lines.append("Выбранное правило · " + policy_name(result.policy) + ".")
+    if result.target_offset:
+        lines.append(
+            f"До сезона {result.target_offset} нед. На подготовке выпуск {fmt(result.total('production', whole=True) - result.total('production'))} шт. Нехватка {fmt(result.total('shortage', whole=True) - result.total('shortage'))} шт."
+        )
+    if old and old.snapshot == snapshot.id:
+        lines.append(
+            f"К предыдущему варианту · нехватка {change(result.total('shortage'), old.result.total('shortage'))} шт., маржа {change(result.total('margin'), old.result.total('margin'))} ₽."
+        )
+    if first := next((w for w in weeks if w.shortage), None):
+        lines.append(
+            f"Первая нехватка на неделе с {first.day:%d.%m.%Y} · {fmt(first.shortage)} шт. До этой даты проверьте остатки и сроки поступлений."
+        )
+    if result.opening_deficit:
+        lines.append(
+            f"На старте есть непокрытые обязательства по {len(result.opening_deficit)} позициям."
+        )
+    if result.total("margin") is None:
+        lines.append(
+            "Без полного покрытия цен и себестоимости общая маржа и её изменение неизвестны."
+        )
+    for channel in sorted({r.channel for r in snapshot.lines}):
+        rows = [w.channels[channel] for w in weeks[result.target_offset :]]
+        lines.append(
+            f"{CHANNELS[channel]} · исполнено {fmt(sum(x[0] for x in rows))} шт., дефицит {fmt(sum(x[1] for x in rows))} шт."
+        )
+    if not snapshot.capacity:
+        lines.append(
+            "Нет графика или четырёх полных недель с выпуском и часами. Ограничение часов не проверено."
+        )
+    for item in snapshot.capacity:
+        source = "оценка по истории" if item.source == "historical" else "график"
+        hours = sum(h * (100 + request.scenario.capacity_pct) / 100 for h in item.hours)
+        used = sum(w.used_hours[item.site] for w in weeks)
+        lines.append(
+            f"Участок {item.site} · занято {fmt(used)} из {fmt(hours)} ч за весь расчёт, {source}."
+        )
+    if any(bundle.excluded.values()):
+        lines.append(
+            "Ограничения охвата · "
+            + ", ".join(f"{key} — {n}" for key, n in bundle.excluded.items() if n)
+            + "."
+        )
+    charts = [
+        Chart(
+            title="Изделия по неделям",
+            unit="шт.",
+            kind="line",
+            series={
+                name: {w.day.isoformat(): str(getattr(w, key)) for w in weeks}
+                for name, key in (
+                    ("Свободный остаток", "end_stock"),
+                    ("Нехватка", "shortage"),
+                    ("Выпуск", "production"),
+                )
+            },
+        )
+    ]
+    if snapshot.capacity:
+        charts.append(
+            Chart(
+                title="Занятые часы по участкам",
+                unit="ч",
+                kind="line",
+                series={
+                    a.site: {
+                        w.day.isoformat(): str(w.used_hours[a.site]) for w in weeks
+                    }
+                    for a in snapshot.capacity
+                },
+            )
+        )
+    return lines, charts
+
+
+def findings(data, req, result, lines, charts):
+    """Пояснить пределы поиска, эффект и проверку устойчивости на дополнительных условиях."""
+    if data.note:
+        lines.append(data.note)
+    if risk := data.risk:
+        lines.append(
+            f"Дефицит возник в {risk.shortages} из {risk.completed} испытаний. Условная частота на истории, без оценки вероятности в будущем."
+        )
+        for key, label in (
+            ("fulfilled", "Продажи, шт."),
+            ("margin", "Валовая маржа, ₽"),
+            ("shortage", "Дефицит, шт."),
+            ("stock", "Остаток, шт."),
+            ("hours", "Часы"),
+        ):
+            if key in risk.ranges:
+                a, b, c = risk.ranges[key]
+                lines.append(
+                    f"{label} · минимум {fmt(a)}, среднее {fmt(b)}, максимум {fmt(c)}."
+                )
+        charts.append(
+            Chart(
+                title="Разброс в испытаниях",
+                unit="шт.",
+                series={
+                    label: dict(
+                        zip(
+                            ("Минимум", "Среднее", "Максимум"),
+                            map(str, risk.ranges[key]),
+                            strict=True,
+                        )
+                    )
+                    for key, label in (
+                        ("fulfilled", "Продажи"),
+                        ("stock", "Остаток"),
+                        ("shortage", "Дефицит"),
+                    )
+                },
+            )
+        )
+    if not (search := data.search):
+        return
+    priority = {
+        "tradeoffs": "маржа, дефицит и запас",
+        "margin": "маржа",
+        "stock": "средний запас",
+        "shortage": "дефицит",
+    }[req.goal]
+    lines.append(
+        f"Цель · {priority}. Проверено {len(search.attempts)} вариантов. "
+        + ("Время вышло. " if search.timed_out else "")
+        + "Сравнение ограничено проверенными правилами."
+    )
+    limits = [
+        f"{label} {fmt(getattr(req, k))}"
+        for k, label in (
+            ("min_margin", "маржа от, ₽"),
+            ("max_shortage", "дефицит до, шт."),
+            ("max_inventory", "средний запас до, шт."),
+            ("purchase_budget", "бюджет до, ₽"),
+        )
+        if getattr(req, k) is not None
+    ]
+    if limits:
+        lines.append("Ограничения · " + ", ".join(limits) + ".")
+    if not search.selected:
+        reasons = sorted({x.reason for x in search.attempts if x.reason})
+        lines.append(
+            "Нет подтверждённого решения. "
+            + (
+                "; ".join(reasons)
+                or "Для приоритета маржи нужно полное покрытие затрат."
+            )
+        )
+        return
+    for i, x in enumerate(search.selected, 1):
+        lines.append(
+            f"Вариант {i} с {result.weeks[0].day:%d.%m} · {policy_name(x.policy)}. Маржа {fmt(x.margin)} ₽ ({change(x.margin, result.total('margin'))}), нехватка {fmt(x.shortage)} шт. ({change(x.shortage, result.total('shortage'))}), средний запас {fmt(x.inventory)} шт. ({change(x.inventory, result.average_inventory)})."
+        )
+        for pct in (-10, 10):
+            if (v := data.validation.get(f"{i}/{pct}")) and (
+                b := data.validation.get(f"0/{pct}")
+            ):
+                review = v[0] > b[0] or (None not in (v[1], b[1]) and v[1] < b[1])
+                lines.append(
+                    f"Спрос {pct:+d} п. п. к условию · дефицит {fmt(v[0])} шт., маржа {fmt(v[1])} ₽. "
+                    + (
+                        "Пересмотрите вариант, есть ухудшение относительно исходного правила."
+                        if review
+                        else "Сверьте издержки смены плана."
+                    )
+                )
+    charts.append(
+        Chart(
+            title="Сравнение решений",
+            unit="шт.",
+            series={
+                label: {
+                    f"Вариант {i}": str(getattr(x, k))
+                    for i, x in enumerate(search.selected, 1)
+                }
+                for label, k in (
+                    ("Средний запас", "inventory"),
+                    ("Нехватка", "shortage"),
+                )
+            },
+        )
+    )
+    lines.append(
+        "Перед изменениями подтвердите сроки, перемещения и затраты на хранение. Закупки и цены не изменены."
+    )
+
+
+def render_study(study):
+    """Сформировать PDF только из закреплённого расчёта без подключения к источникам."""
+    from src.reports.owners.pdf_exports import weasyprint_executable
+    from src.reports.owners.weasy_pdf import render_html_pdf
+
+    body = "".join(f"<p>{escape(line)}</p>" for line in study.lines)
+    rows = "".join(
+        f"<tr><td>{w.day:%d.%m.%Y}</td>"
+        + "".join(
+            f"<td>{fmt(x)}</td>"
+            for x in (
+                w.demand,
+                w.fulfilled,
+                w.shortage,
+                w.production,
+                w.end_stock,
+                w.margin,
+            )
+        )
+        + "</tr>"
+        for w in study.result.weeks
+    )
+    return render_html_pdf(
+        """<!doctype html><html lang="ru"><meta charset="utf-8"><style>
+    @page {size:A4; margin:17mm; @bottom-right{content:counter(page)}}
+    body{font:11pt 'Segoe UI',sans-serif;color:#193142}h1,h2{color:#135d62}
+    p,tr{break-inside:avoid}p{line-height:1.35}p:nth-child(-n+6){padding:8px;background:#edf5f5;border-radius:6px}
+    table{width:100%;border-collapse:collapse;font-size:9pt;text-align:right}td,th{padding:5px;border-bottom:1px solid #bfced4}
+    </style><h1>Сводка · Исследование</h1>"""
+        + body
+        + "<h2>План по неделям</h2><table><thead><tr><th>С даты</th><th>Спрос</th><th>Продано</th><th>Дефицит</th><th>Выпуск</th><th>Запас</th><th>Маржа, ₽</th></tr></thead><tbody>"
+        + rows
+        + "</tbody></table><p>Объёмы в штуках. Прочерк означает отсутствие оценки.</p></html>",
+        weasyprint_executable(),
+    )

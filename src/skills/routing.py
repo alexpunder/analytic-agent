@@ -2,9 +2,11 @@
 
 import re
 
+from src.chat.strategy import TITLES as STUDIES
 from src.tools.analysis import tasks
 
 ROUTES = {
+    **dict.fromkeys(STUDIES, "business_decisions"),
     "recommend_next_step": "recommendations",
     "check_coverage": "report_quality",
     "define_metric": "metric_dictionary",

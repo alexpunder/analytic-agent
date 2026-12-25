@@ -1,0 +1,4 @@
+name = "business_decisions"
+description = "Исследование общих ресурсов и выбор стратегии по ассортименту"
+version = "1.0"
+required_tools = []

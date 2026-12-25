@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from src.analytics.business import concentration, inventory
+from src.chat import strategy
 from src.chat.events import progress
 from src.chat.intents import current
 from src.chat.selection import remember
@@ -19,6 +20,7 @@ from src.tools import products
 from src.tools.calendar import PeriodIssue
 
 TITLES = {
+    **strategy.TITLES,
     "compare_revenue": "Вклад каналов в изменение выручки",
     "decompose_change": "Факторы изменения выручки и маржи",
     "detect_anomaly": "Отклонения от истории",
@@ -39,6 +41,8 @@ TITLES = {
 def tasks(intent):
     if not intent:
         return []
+    if getattr(intent, "study_action", None) in strategy.TITLES:
+        return [intent.study_action]
     if getattr(intent, "drill", None):
         return ["product_contributions"]
     if getattr(intent, "proposed", ()):
@@ -347,6 +351,10 @@ class Analysis:
         refs = ()
         from src.analytics.drivers import anomaly, breakdown, product_changes
 
+        if name in strategy.TITLES:
+            from src.reports.decisions import decide
+
+            return await decide(self, name)
         if name == "recommend_next_step":
             from src.reports.recommendations import advise
 
@@ -588,6 +596,11 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "detect_anomaly": "Проверить возможный выброс в истории выбранного прогноза. Аномалия не объясняет причину.",
             }
         )
+        if name in strategy.DESCRIPTIONS:
+            descriptions[name] = (
+                strategy.DESCRIPTIONS[name]
+                + " Условные показатели в штуках, часах и рублях, тестовые данные обозначены явно. Источники и версия в source_refs. Используй только подтверждённые результаты. Сохраняет локальную версию при новом расчёте."
+            )
         if name in descriptions:
             analyze.__doc__ = (
                 descriptions[name]

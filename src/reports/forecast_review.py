@@ -95,14 +95,15 @@ def forecast_detail(f, text):
 
 
 def explain(f):
-    if any(d >= f.cutoff or d.weekday() for d in f.history):
+    origin = getattr(f, "history_cutoff", None) or f.cutoff
+    boundary = "прогнозом" if origin == f.cutoff else "отсечением"
+    if origin > f.cutoff or any(d >= origin or d.weekday() for d in f.history):
         raise PeriodIssue("Обнаружена дата вне периода обучения. Прогноз исключён.")
     n = 0
-    origin = getattr(f, "history_cutoff", None) or f.cutoff
     while origin - (n + 1) * WEEK in f.history:
         n += 1
     lines = [
-        f"{f.label} · прогноз продаж нетто в штуках с {f.cutoff:%d.%m.%Y}, горизонт {f.horizon} нед. История до {origin:%d.%m.%Y} (исключая дату), {len(f.history)} недель, непрерывно перед отсечением {n}. Скрытый спрос при отсутствии товара неизвестен."
+        f"{f.label} · прогноз продаж нетто в штуках с {f.cutoff:%d.%m.%Y}, горизонт {f.horizon} нед. История до {origin:%d.%m.%Y} (исключая дату), {len(f.history)} недель, непрерывно перед {boundary} {n}. Скрытый спрос при отсутствии товара неизвестен."
     ]
     if not f.method:
         lines.append("Истории недостаточно. Пропущенные продажи не заменены нулями.")

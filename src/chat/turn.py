@@ -293,6 +293,10 @@ class Chat:
                     and not re.search("без (?:pdf|пдф)", prompt, re.I)
                 ):
                     answer.attachment = True
+                if intent.study_action:
+                    answer.attachment = intent.delivery == "pdf" and bool(
+                        getattr(answer, "selection", {}).get("study_id")
+                    )
                 if intent.delivery == "text":
                     answer.attachment = False
                 if answer.owner_report_id:

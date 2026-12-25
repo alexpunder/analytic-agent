@@ -43,8 +43,11 @@ def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=Fa
     """Вернуть уточнённую задачу и перечень унаследованных параметров."""
     s = text.casefold().replace("ё", "е").strip()
     old = prior.task if prior else None
+    from src.chat.strategy import resolve_study
     from src.tools.analysis import tasks
 
+    if study := resolve_study(task, prior, anchored):
+        return study, ("study",) if study.study_id else ()
     slots = []
     # Явный возврат ко всем каналам снимает узкий фильтр, в том числе
     # в фразе «не только WB, а по всей компании».
