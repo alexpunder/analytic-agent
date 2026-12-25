@@ -23,10 +23,15 @@ def forecast_chart(projection):
         for i in range(projection.horizon - 30, projection.horizon)
     ]
     values = {}
-    for label, series in (
-        ("Факт", projection.history),
-        ("Прогноз", projection.predictions),
-    ):
+    parts = [("Факт", projection.history), ("Прогноз", projection.predictions)]
+    if getattr(projection, "preparation", None):
+        labels = (
+            sorted(projection.history)[-6:]
+            + sorted(projection.preparation)
+            + sorted(projection.predictions)
+        )
+        parts.append(("Подготовка", projection.preparation))
+    for label, series in parts:
         values[label] = {
             d.isoformat(): str(series[d]) if d in series else None for d in labels
         }

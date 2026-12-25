@@ -69,6 +69,7 @@ class Intent:
     channel_contribution: bool = False
     horizon: Literal[1, 4, 8, 13, 26] | None = None
     group: str = ""
+    season: bool = False
     proposed: tuple[str, ...] = ()
     resume_after: tuple[str, ...] = ()
     drill: Literal["up", "down"] | None = None
@@ -196,6 +197,16 @@ def understand(prompt, anchor=None):
         calendar_text = re.sub(r"\b(?:\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})\b", "", text)
     from src.tools.calendar import YEAR_REFERENCE
 
+    season = has(r"прогноз|спрогноз|планиру\w* закуп") and has(
+        r"октябр\w*\s*(?:[-–—]|по|до)\s*январ"
+    )
+    if season:
+        calendar_text = re.sub(
+            r"(?:с\s+)?октябр\w*\s*(?:[-–—]|по|до)\s*январ\w*",
+            "",
+            calendar_text,
+            flags=re.I,
+        )
     period = parse_period(calendar_text, anchor=anchor)
     year_reference = bool(YEAR_REFERENCE.search(s))
     if year_reference and not period and not anchor:
@@ -267,6 +278,15 @@ def understand(prompt, anchor=None):
     ]:
         if has(pattern):
             actions.append(action)
+    if (
+        season
+        and "plan" in actions
+        and has(r"планиру\w* закуп")
+        and not has("рассчита|выпуск|сырь")
+    ):
+        actions.remove("plan")
+    if season and "forecast" not in actions:
+        actions.append("forecast")
     if "refresh" in actions and (has("не обнов") or "open" in actions):
         if not has("не обнов"):
             raise PeriodIssue("Открыть готовую версию или собрать новую?")
@@ -325,6 +345,7 @@ def understand(prompt, anchor=None):
         else "previous",
         delivery == "pdf",
         reference,
+        season=season,
         delivery=delivery,
         subject=subject,
         detail=detail,

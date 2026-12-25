@@ -118,6 +118,7 @@ async def product_facts(
     horizon,
     action,
     *,
+    season: bool = False,
     sort_by: Sort = "revenue",
     direction: Direction = "desc",
     limit: int = 10,
@@ -218,11 +219,23 @@ async def product_facts(
             )
         row = rows[0]
         progress.get()("Ищу готовый прогноз…")
+        if season:
+            from src.analytics.season import ForecastWindow
+            from src.reports.product_forecast import next_week
+
+            horizon = ForecastWindow.season(next_week(report)).horizon
         projection = await get_projection(store, catalog, row, level, horizon)
         if not projection and action == "predict":
             progress.get()("Загружаю историю продаж и рассчитываю прогноз…")
             projection = await create_projection(
-                store, report, catalog, row, level, horizon, progress=progress.get()
+                store,
+                report,
+                catalog,
+                row,
+                level,
+                horizon,
+                progress=progress.get(),
+                season=season,
             )
         if not projection:
             return OwnerReportView(
@@ -348,7 +361,7 @@ def register_products(
             query: Артикул, название товара или группа. Для всего канала оставь пустым.
             channel: Код одного канала, например wb, ozon, yandex или retail.
             level: product, group или channel для прогноза.
-            horizon: 1, 4 (по умолчанию), 8, 13 или 26 недель с понедельника после последней полной недели отчёта по Москве.
+            horizon: 1, 4 (по умолчанию), 8, 13 или 26 недель с понедельника после последней полной недели отчёта по Москве. Явная цель октябрь–январь задаётся вопросом и охватывает полные недели сезона, подготовка не входит в итог.
             action: read, collect, history, forecast, predict, rank для рейтинга, trend для динамики, pdf для вложения или match для локального выбора связи с 1С. При отсутствии каталога возможен сбор из API.
             sort_by: Для rank выбери units (штуки), revenue (рубли), margin_percent, returned или stock.
             direction: asc для наименьших, desc для наибольших значений.
@@ -479,6 +492,7 @@ def register_products(
                 level,
                 horizon,
                 action,
+                season=bool(intent and intent.season and action == "predict"),
                 sort_by=sort_by,
                 direction=direction,
                 limit=limit,

@@ -129,7 +129,16 @@ async def onec_history(store, report, row, level, start, cutoff, progress, refre
 
 
 async def create_projection(
-    store, report, catalog, row, level, horizon, *, progress=None, refresh=False
+    store,
+    report,
+    catalog,
+    row,
+    level,
+    horizon,
+    *,
+    progress=None,
+    refresh=False,
+    season=False,
 ):
     if (
         catalog.report_id != report.id
@@ -146,18 +155,32 @@ async def create_projection(
             store, report, row, level, start, cutoff, progress, refresh
         )
     return await save_projection(
-        store, report, catalog, row, level, horizon, history, issues
+        store, report, catalog, row, level, horizon, history, issues, season=season
     )
 
 
-async def save_projection(store, report, catalog, row, level, horizon, history, issues):
+async def save_projection(
+    store, report, catalog, row, level, horizon, history, issues, *, season=False
+):
     """Выбрать метод на закреплённой истории и записать новую версию прогноза."""
     cutoff = next_week(report)
-    method, predictions, scores = select_forecast(history, cutoff, horizon)
+    preparation = {}
+    origin = cutoff
+    if season:
+        from src.analytics.season import ForecastWindow
+
+        window = ForecastWindow.season(cutoff)
+        method, predictions, scores, preparation = window.project(history)
+        cutoff, horizon = window.start, window.horizon
+        issues.append(
+            f"Сезон с октября по январь приближён полными неделями {cutoff:%d.%m.%Y}–{window.end:%d.%m.%Y}. История до {origin - timedelta(days=1):%d.%m.%Y} включительно."
+        )
+    else:
+        method, predictions, scores = select_forecast(history, cutoff, horizon)
     from src.reports.historical_evidence import apply_verified, lookup
 
     verified = None
-    if method and not issues and row.channel not in catalog.incomplete:
+    if not season and method and not issues and row.channel not in catalog.incomplete:
         evidence = lookup(
             report, row.channel, selection(row, level, horizon), cutoff, horizon
         )
@@ -189,6 +212,8 @@ async def save_projection(store, report, catalog, row, level, horizon, history, 
         predictions=predictions,
         scores=scores,
         validation=verified,
+        history_cutoff=origin if season else None,
+        preparation=preparation,
         issues=tuple(issues),
     )
     await save_version(

@@ -45,3 +45,33 @@ def alternatives(history, start, horizon, methods):
                         last = i
                 result["sba"] = (rounded(D(".95") * size / interval),) * horizon
     return result
+
+
+def intermittent_candidates(history, cutoff, horizon):
+    """TSB и эмпирическая частота по доступной непрерывной части истории нетто."""
+    seq = []
+    for i in range(1, 105):
+        v = history.get(cutoff - i * WEEK)
+        if v is None:
+            break
+        if v < 0:
+            return {}
+        seq.append(D(v))
+    seq.reverse()
+    if len(seq) < 8 or seq.count(0) * 3 < len(seq) or not any(seq):
+        return {}
+    positive = [x for x in seq if x]
+    first = seq.index(positive[0])
+    probability = D(1) / (first + 1)
+    size = positive[0]
+    for x in seq[first + 1 :]:
+        probability += D(".1") * (int(x > 0) - probability)
+        if x:
+            size += D(".1") * (x - size)
+    return {
+        "tsb": (rounded(probability * size),) * horizon,
+        "occurrence": (
+            rounded(D(len(positive)) / len(seq) * (sum(positive) / len(positive))),
+        )
+        * horizon,
+    }

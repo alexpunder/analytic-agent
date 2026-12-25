@@ -79,6 +79,8 @@ class Projection(Contract):
     scores: tuple[Score, ...]
     issues: tuple[str, ...] = ()
     validation: HistoricalScore | None = None
+    history_cutoff: date | None = None
+    preparation: dict[date, Exact] = Field(default_factory=dict)
 
     def description(self):
         if not self.method:
@@ -158,19 +160,40 @@ def select_forecast(history, start, horizon):
     """Сравнить методы на одних и тех же последних полных контрольных окнах."""
     if start.weekday() or horizon not in HORIZONS or any(d.weekday() for d in history):
         raise ValueError("Проверьте начало недели и горизонт")
+    return window_forecast(history, start, start, horizon)
+
+
+def window_forecast(history, cutoff, start, horizon):
+    """Выбрать метод по целевым неделям с одинаковым упреждением во всех окнах."""
+    if (
+        cutoff.weekday()
+        or start.weekday()
+        or start < cutoff
+        or any(d.weekday() for d in history)
+    ):
+        raise ValueError("Нужны понедельники без пересечения с историей")
+    lead = (start - cutoff) // WEEK
+    if not 1 <= horizon <= 52 - lead:
+        raise ValueError("Подготовка и цель должны укладываться в 52 недели")
+    history = {d: v for d, v in history.items() if d < cutoff}
+
+    def values(origin, method):
+        path = _predict(history, origin, lead + horizon, method)
+        return path[lead:] if path else None
+
     with localcontext() as ctx:
         ctx.prec = 48
-        available = {m: v for m in NAMES if (v := _predict(history, start, horizon, m))}
+        available = {m: v for m in NAMES if (v := values(cutoff, m))}
         if not available:
             return None, {}, ()
         folds = []
         for n in range(1, 5):
-            origin = start - WEEK * (n * horizon)
+            origin = cutoff - WEEK * (n * horizon)
             actual = [history.get(origin + i * WEEK) for i in range(horizon)]
             if None in actual:
                 continue
             methods = {
-                m: v for m in available if (v := _predict(history, origin, horizon, m))
+                m: v for m in available if (v := values(origin - lead * WEEK, m))
             }
             if len(methods) >= 2:
                 folds.append((actual, methods))
