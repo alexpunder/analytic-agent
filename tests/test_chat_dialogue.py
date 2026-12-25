@@ -292,3 +292,16 @@ async def test_adaptive_turns_only_answer_expected_questions(local):
     assert consumed == ["period"] and "100 ₽" in answer.content
     assert "Wildberries" in (await local.ask("А теперь только WB")).content
     assert "15.12.2025" in (await local.ask("За 14–20 декабря 2026 год к году")).content
+
+
+@pytest.mark.anyio
+async def test_filter_changes_only_on_explicit_reset(local):
+    await local.ask("Сколько выручки у Ozon за ноябрь 2026?")
+    await local.ask("А теперь за прошлую неделю")
+    assert restore(local.dialog.messages).task.channels == ("ozon",)
+    await local.ask("А если сравнить с годом ранее?")
+    state = restore(local.dialog.messages)
+    assert state.task.channels == ("ozon",) and state.task.baseline == "year_ago"
+    await local.ask("А теперь по всем каналам")
+    state = restore(local.dialog.messages)
+    assert state.task.channels == () and state.task.baseline == "year_ago"

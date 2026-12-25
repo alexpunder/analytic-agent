@@ -46,6 +46,47 @@ def resolve(task: Intent, prior: DialogueState | None, text: str, *, anchored=Fa
     from src.tools.analysis import tasks
 
     slots = []
+    # Явный возврат ко всем каналам снимает узкий фильтр, в том числе
+    # в фразе «не только WB, а по всей компании».
+    company = bool(
+        re.search(
+            r"по всем каналам|по всей компании|в целом по компании|сними фильтр канал",
+            s,
+        )
+    )
+    if (
+        company
+        and old
+        and old.subject == "report"
+        and old.metrics
+        and not prior.pending
+        and not task.article
+        and not task.group
+        and not (set(task.actions) - {"compare"})
+        and (not task.channels or "не только" in s)
+    ):
+        compare = (
+            "compare" in task.actions
+            or "compare" in old.actions
+            or task.baseline == "year_ago"
+        )
+        metrics = task.metrics or old.metrics
+        baseline = task.baseline if re.search(r"год|предыдущ|г/г", s) else old.baseline
+        if baseline == "selected" and task.period and not task.reference:
+            raise Missing(task, "baseline", "С каким периодом сравнить новый срез?")
+        return replace(
+            task,
+            channels=(),
+            metrics=metrics,
+            actions=("compare",) if compare else (),
+            baseline=baseline,
+            detail="channels" if "канал" in s or compare else "summary",
+            reference=(task.reference or old.reference)
+            if baseline == "selected"
+            else None,
+            channel_contribution=compare and metrics == ("revenue",),
+        ), ("metrics",)
+
     if (
         prior
         and prior.pending == "metric"
