@@ -314,3 +314,31 @@ def test_full_grid_and_infeasible_request():
     assert len(solved.selected) == 1
     assert not optimize(s, req.model_copy(update={"min_margin": 100000})).selected
     assert optimize(s, req.model_copy(update={"limit": 4})).selected == solved.selected
+
+
+@pytest.mark.anyio
+async def test_strategy_feedback_limited_and_isolated():
+    import json
+
+    from src.agent.strategy_search import investigate
+    from src.analytics.linked import ScenarioDefinition
+    from src.analytics.policies import OptimizationRequest
+
+    calls = []
+
+    async def propose(data):
+        assert len(data["attempts"]) == 1 + len(calls)
+        assert "sku" not in json.dumps(data, default=str)
+        calls.append(data)
+        return json.dumps(
+            {"allocation": "adapt", "output_pct": len(calls), "reserve_weeks": 0}
+        ), {"requests": 1}
+
+    req = OptimizationRequest(scenario=ScenarioDefinition())
+    feedback = await investigate(company(), req, ask=propose)
+    assert feedback.usage == {"requests": 2} and len(feedback.attempts) == 3
+
+    async def reject(data):
+        return '{"shell":"run"}', {"requests": 1}
+
+    assert len((await investigate(company(), req, ask=reject)).attempts) == 1
