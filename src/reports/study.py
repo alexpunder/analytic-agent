@@ -81,7 +81,11 @@ def describe(request):
     parts = []
     for field, label in FACTORS.items():
         value = getattr(s, field)
-        if value:
+        if field == "shifts" and value:
+            parts.append(
+                f"{label} между каналами {sum(x.units for x in value)} шт. в неделю"
+            )
+        elif value:
             parts.append(
                 f"{label} {fmt(value)}" + ("%" if field.endswith("_pct") else " дн.")
             )
@@ -110,6 +114,22 @@ def summarize(bundle, request, base, result, old):
         totals("Сценарий", result),
         f"Изменение нехватки {change(result.total('shortage'), base.total('shortage'))} шт., валовой маржи {change(result.total('margin'), base.total('margin'))} ₽.",
     ]
+    volumes = bundle.volume()
+    if sum(volumes.values()) != base.total("demand"):
+        raise ValueError("Исходный спрос не совпадает с суммой товаров")
+    grouped = {}
+    for (_, group), volume in volumes.items():
+        grouped[group] = grouped.get(group, 0) + volume
+    top = sorted(grouped, key=lambda k: -grouped[k])[:3]
+    lines.append(
+        "Исходный прогноз по сопоставленным группам · "
+        + ", ".join(f"{key[:60]} — {fmt(grouped[key])} шт." for key in top)
+        + (
+            f". Прочие — {fmt(sum(grouped[k] for k in grouped if k not in top))} шт."
+            if len(grouped) > 3
+            else "."
+        )
+    )
     if result.policy != base.policy:
         lines.append("Выбранное правило · " + policy_name(result.policy) + ".")
     if result.target_offset:
@@ -135,7 +155,7 @@ def summarize(bundle, request, base, result, old):
     for channel in sorted({r.channel for r in snapshot.lines}):
         rows = [w.channels[channel] for w in weeks[result.target_offset :]]
         lines.append(
-            f"{CHANNELS[channel]} · исполнено {fmt(sum(x[0] for x in rows))} шт., дефицит {fmt(sum(x[1] for x in rows))} шт."
+            f"{CHANNELS[channel]} · исходный прогноз {fmt(sum(v for (c, _), v in volumes.items() if c == channel))} шт., исполнено {fmt(sum(x[0] for x in rows))} шт., дефицит {fmt(sum(x[1] for x in rows))} шт."
         )
     if not snapshot.capacity:
         lines.append(
@@ -194,6 +214,18 @@ def findings(data, req, result, lines, charts):
         lines.append(
             f"Дефицит возник в {risk.shortages} из {risk.completed} испытаний. Условная частота на истории, без оценки вероятности в будущем."
         )
+        if risk.shortage_distribution:
+            charts.append(
+                Chart(
+                    title="Распределение дефицита по интервалам, шт.",
+                    unit="испытаний",
+                    series={
+                        "Частота": {
+                            k: str(v) for k, v in risk.shortage_distribution.items()
+                        }
+                    },
+                )
+            )
         for key, label in (
             ("fulfilled", "Продажи, шт."),
             ("margin", "Валовая маржа, ₽"),

@@ -281,6 +281,7 @@ class Analysis:
     previous: str | None
     catalog: object = None
     projection: object = None
+    actuals: dict | None = None
     rows: tuple = ()
     refs: tuple = ()
 
@@ -367,9 +368,17 @@ class Analysis:
             from src.reports.forecast_review import review
 
             lines, refs = await review(self, name == "evaluate_forecast")
-            return evidence(r, name, lines, refs, limit=56).model_copy(
+            from src.chat.charts import forecast_chart
+            from src.chat.visuals import with_chart
+
+            view = evidence(r, name, lines, refs, limit=56).model_copy(
                 update={"forecast_ref": self.forecast}
             )
+            if self.projection and self.projection.predictions:
+                return with_chart(
+                    view, lambda: forecast_chart(self.projection, self.actuals)
+                )
+            return view
         elif name == "decompose_change" and "марж" not in i.prompt.lower():
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":

@@ -222,6 +222,14 @@ def simulate(
     if set(policy.priority) - groups.keys():
         raise ValueError("Приоритет содержит неизвестный товар")
     forecasts = [demand(snapshot, scenario, n) for n in range(snapshot.horizon)]
+    plans = (
+        forecasts
+        if policy.allocation != "baseline"
+        else [
+            {r.key: adjusted(r.units[j], 0) for r in snapshot.lines}
+            for j in range(snapshot.horizon)
+        ]
+    )
     weeks = []
     for i, expected in enumerate(forecasts):
         day = snapshot.inputs.stock_at + timedelta(weeks=i)
@@ -251,41 +259,54 @@ def simulate(
                 sku,
             )
 
+        arriving = defaultdict(list)
+        for due, movements in state.pending.items():
+            index = i + ((due - day).days + 6) // 7
+            for movement in movements:
+                arriving[movement.sku, index].append(movement)
         for sku in sorted(groups, key=order):
             lines = groups[sku]
-            planned = {
-                r.key: (
-                    expected[r.key]
-                    if policy.allocation != "baseline"
-                    else adjusted(r.units[i], 0)
-                )
-                for r in lines
-            }
-            core = sum(planned.values(), ZERO)
-            need = sum(
-                (max(ZERO, planned[r.key] - state.free[r.key]) for r in lines), ZERO
-            )
-            reserve = sum(
-                (
-                    sum(f[r.key] for r in lines)
-                    for f in forecasts[i + 1 : i + 1 + policy.reserve_weeks]
-                ),
-                ZERO,
-            )
-            desired = max(
-                ZERO,
-                need
-                + reserve
-                + adjusted(core, policy.output_pct)
-                - core
-                - state.free[sku, POOL],
-            )
+            planned = {r.key: plans[i][r.key] for r in lines}
+            lot = snapshot.inputs.lots.get(sku)
+            delay = (lot.lead_days or 0) if lot else 0
+            ready = i + (delay + 6) // 7
+            desired = ZERO
+            if ready < snapshot.horizon and sku in snapshot.inputs.recipes:
+                # На дату готовности партии учитываем уже запущенные партии,
+                # подтверждённые приходы и товар в пути только с даты приёмки.
+                pool = state.free[sku, POOL] - state.debt[sku, POOL]
+                stock = {r.key: state.free[r.key] for r in lines}
+                for j in range(
+                    i, min(ready + policy.reserve_weeks + 1, snapshot.horizon)
+                ):
+                    if j > i:
+                        for move in arriving[sku, j]:
+                            if move.site == POOL:
+                                pool += move.quantity
+                            elif (sku, move.site) in stock:
+                                stock[sku, move.site] += move.quantity
+                    needed = ZERO
+                    core = ZERO
+                    for r in lines:
+                        want = plans[j][r.key]
+                        core += want
+                        needed += max(ZERO, want - stock[r.key])
+                        stock[r.key] = max(ZERO, stock[r.key] - want)
+                    if j == ready:
+                        needed = max(
+                            ZERO, needed + adjusted(core, policy.output_pct) - core
+                        )
+                    # Упущенные продажи до готовности партии не становятся долгом.
+                    if j < ready:
+                        pool -= min(needed, max(ZERO, pool))
+                    else:
+                        desired += max(ZERO, needed - pool)
+                        pool = max(ZERO, pool - needed)
             if desired and sku in snapshot.inputs.recipes:
                 if sku not in rates:
                     notes.append(
                         "Для части выпуска не определена мощность. Оценка условная."
                     )
-                lot = snapshot.inputs.lots.get(sku)
                 if not lot or lot.lead_days is None:
                     notes.append("Неизвестный срок выпуска условно принят равным нулю.")
                 outcome = produce(
@@ -353,7 +374,9 @@ def simulate(
         for r in snapshot.lines:
             requested = expected[r.key]
             if errors is not None:
-                requested = max(ZERO, requested + errors[i].get(r.key, ZERO))
+                requested = adjusted(
+                    max(ZERO, requested + errors[i].get(r.key, ZERO)), 0
+                )
             sold = state.take(r.key, requested)
             returns = r.returned[i] if r.returned else ZERO
             if returns and r.restock:

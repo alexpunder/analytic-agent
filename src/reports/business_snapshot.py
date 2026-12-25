@@ -1,12 +1,13 @@
 """Сбор единой базы исследования из отчёта, истории продаж и остатков на одну дату."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from uuid import UUID, uuid4
 
 from src.analytics.business_state import BusinessSnapshot, SalesLine
 from src.analytics.capacity import capacity_from_reports
 from src.analytics.demand_history import WEEK
+from src.analytics.linked import adjusted
 from src.analytics.sales_projection import Projection, select_forecast
 from src.analytics.season import ForecastWindow
 from src.core.config import MOSCOW
@@ -35,6 +36,19 @@ class BusinessData(Contract):
     snapshot: BusinessSnapshot
     projections: tuple[Projection, ...]
     excluded: dict[str, int]
+    groups: tuple[str, ...] = ()
+    articles: tuple[str, ...] = ()
+
+    def volume(self):
+        """Суммировать тот же целочисленный план по группам и каналам, только целевые недели."""
+        s = self.snapshot
+        groups = self.groups or ("Без группы",) * len(s.lines)
+        totals = defaultdict(int)
+        for row, group in zip(s.lines, groups, strict=True):
+            totals[row.channel, group or "Без группы"] += sum(
+                int(adjusted(x, 0)) for x in row.units[s.target_offset :]
+            )
+        return dict(totals)
 
     def histories(self):
         if len(self.projections) != len(self.snapshot.lines):
@@ -103,7 +117,18 @@ def projections(report, catalog, pairs, history, origin, window, excluded):
         if not method:
             excluded["нет окончания ряда"] += 1
             continue
+        verified = None
+        if not window and row.channel not in catalog.incomplete:
+            from src.reports.historical_evidence import apply_verified, lookup
+
+            score = lookup(
+                report, row.channel, selection(row, "product", horizon), origin, horizon
+            )
+            method, values, verified = apply_verified(
+                points, origin, horizon, method, values, score
+            )
         projection = Projection(
+            validation=verified,
             id=str(uuid4()),
             report_id=report.id,
             catalog_id=catalog.id,
@@ -161,6 +186,10 @@ def assemble(report, catalog, entries, inputs, previous, excluded, offset=0):
         )
     if not lines:
         raise PeriodIssue("Нет подтверждённых товаров с актуальной историей.")
+    if any(s.issues or s.excluded_receipts for s in inputs.stock.values()):
+        notes.append(
+            "Часть сроков или ожидаемых поступлений не подтверждена. Проверяйте доступность по складу."
+        )
     if any(r.sku not in inputs.recipes for r in lines):
         notes.append("Для позиций без состава учтён только доступный запас.")
     if any(r.channel in MARKET_IDS for r in lines):
@@ -188,7 +217,12 @@ def assemble(report, catalog, entries, inputs, previous, excluded, offset=0):
         capacity=capacity,
     )
     return BusinessData(
-        id=ident, snapshot=snapshot, projections=series, excluded=dict(excluded)
+        id=ident,
+        snapshot=snapshot,
+        projections=series,
+        excluded=dict(excluded),
+        groups=tuple(r.group for r, _, _ in entries),
+        articles=tuple(r.article for r, _, _ in entries),
     )
 
 
@@ -225,7 +259,12 @@ async def prepare(app, store, report, catalog, season, notify, *, refresh=False)
         or scope(report) != odata_report_scope_key(settings)
     ):
         raise PeriodIssue("Для расчёта нужен тот же профиль 1С, что и у сводки.")
-    window = ForecastWindow.season(origin) if season else None
+    try:
+        window = ForecastWindow.season(origin) if season else None
+    except ValueError as exc:
+        raise PeriodIssue(
+            "До конца следующего сезона больше 52 недель. Для сравнения откройте сохранённое июньское исследование или выберите четыре недели."
+        ) from exc
     notify("Сверяю состав ассортимента и характеристики 1С…")
     excluded = Counter()
     pairs = [
@@ -255,9 +294,22 @@ async def prepare(app, store, report, catalog, season, notify, *, refresh=False)
         excluded["неполные недели РАСК"] = len(issues)
     forecast = merge_demand(entries, datetime.now(MOSCOW))
     notify(f"Сверяю остатки и состав для {len(forecast.series)} изделий…")
-    inputs = await capture_portfolio(settings, forecast, profile)
+    rejected = {}
+    inputs = await capture_portfolio(
+        settings, forecast, profile, rejected=rejected, notify=notify
+    )
+    if rejected:
+        accepted = [
+            (row, link, p)
+            for row, link, p in entries
+            if f"{link.item}:{link.characteristic}" not in rejected
+        ]
+        excluded["не подтверждены единицы, состав или карточка 1С"] = len(
+            entries
+        ) - len(accepted)
+        entries = accepted
     previous = []
-    for ref in await store.recent_ready():
+    for ref in await store.recent_ready(all_versions=True):
         if ref.period.end >= origin or (origin - ref.period.end).days > 91:
             continue
         r = await store.get(ref.id)

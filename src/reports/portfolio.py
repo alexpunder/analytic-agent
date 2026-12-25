@@ -15,7 +15,7 @@ from src.integrations.marketplaces.rask_live import (
     combine,
     slices,
 )
-from src.integrations.onec.odata import ODataSettings
+from src.integrations.onec.odata import ODataIssue, ODataSettings
 from src.integrations.onec.odata_planning import capture_planning_inputs
 from src.integrations.onec.odata_products import WeeklyProducts, read_weekly_products
 from src.integrations.onec.odata_shipments import load_shipment_profile
@@ -210,15 +210,42 @@ def combine_resources(parts):
     )
 
 
-async def capture_portfolio(settings, forecast, profile):
+async def capture_portfolio(settings, forecast, profile, *, rejected=None, notify=None):
     """Читать пакетами по 30 корневых изделий, считать единый план после объединения."""
     keys = [s.sku for s in forecast.series]
     if not keys or len(set(keys)) != len(keys):
         raise ValueError("Для каждого SKU нужен один сводный прогноз")
     parts = []
-    for group in batched(forecast.series, 30):
+    isolatable = {
+        "planning_forecast_units_not_pieces",
+        "planning_base_unit_or_variant_unknown",
+        "planning_nested_recipe_conflict",
+        "planning_nested_recipe_unconfirmed",
+        "planning_unit_conversion",
+        "planning_recipe_depth",
+        "planning_catalog_incomplete",
+    }
+
+    async def accept(group):
         piece = forecast.model_copy(update={"series": group})
-        parts.append(
-            await capture_planning_inputs(settings, piece, "selected", profile)
-        )
+        try:
+            part = await capture_planning_inputs(settings, piece, "selected", profile)
+        except ODataIssue as exc:
+            if rejected is None or exc.code not in isolatable:
+                raise
+            if len(group) == 1:
+                rejected[group[0].sku] = exc.code
+                return
+            middle = len(group) // 2
+            await accept(group[:middle])
+            await accept(group[middle:])
+        else:
+            parts.append(part)
+
+    for i, group in enumerate(batched(forecast.series, 30)):
+        if notify:
+            notify(
+                f"Сверяю запасы и спецификации · {30 * i + 1}–{30 * i + len(group)} из {len(keys)}"
+            )
+        await accept(group)
     return combine_resources(parts)

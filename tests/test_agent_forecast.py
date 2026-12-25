@@ -31,3 +31,25 @@ def test_closed_weeks_only():
     f.history[d] = D(999)
     with pytest.raises(PeriodIssue):
         compare(f, {d: 8}, d + w)
+
+
+def test_chart_of_closed_weeks_preserves_gaps():
+    from datetime import date
+    from types import SimpleNamespace
+
+    from src.chat.charts import forecast_chart
+
+    day = date(2026, 1, 5)
+    plan = SimpleNamespace(
+        label="Товар",
+        history={},
+        cutoff=day,
+        horizon=2,
+        predictions={day: 10, date(2026, 1, 12): 11},
+    )
+    graph = forecast_chart(plan, {day: 0, date(2026, 1, 19): 98})
+    actual = graph.series["Закрытый факт"]
+    assert actual["2026-01-05"] == "0"
+    assert actual["2026-01-12"] is None
+    assert "2026-01-19" not in actual
+    assert graph.series["Прогноз"]["2026-01-05"] == "10"

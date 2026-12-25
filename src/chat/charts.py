@@ -15,7 +15,7 @@ from src.reports.owners.models import (
 from src.reports.owners.presentation import CHANNELS
 
 
-def forecast_chart(projection):
+def forecast_chart(projection, actual=None):
     """Максимум 30 недель. Пропущенные значения сохраняются как null."""
     cutoff = projection.cutoff
     labels = [
@@ -31,6 +31,13 @@ def forecast_chart(projection):
             + sorted(projection.predictions)
         )
         parts.append(("Подготовка", projection.preparation))
+    if actual is not None:
+        parts.append(
+            (
+                "Закрытый факт",
+                {d: q for d, q in actual.items() if d in projection.predictions},
+            )
+        )
     for label, series in parts:
         values[label] = {
             d.isoformat(): str(series[d]) if d in series else None for d in labels
@@ -38,7 +45,15 @@ def forecast_chart(projection):
     return Chart(
         title=projection.label,
         kind="line",
-        caption="По неделям. Прогноз показан пунктиром.",
+        caption=(
+            "По неделям. Прогноз показан пунктиром. "
+            + (projection.description() if getattr(projection, "method", None) else "")
+            + (
+                " Пробелы факта означают отсутствие подтверждённых данных."
+                if actual is not None
+                else ""
+            )
+        ).strip(),
         unit="шт.",
         series=values,
         forecast_label="Прогноз",

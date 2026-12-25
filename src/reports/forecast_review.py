@@ -211,6 +211,7 @@ async def review(analysis, check):
     ):
         raise PeriodIssue("Выбранный прогноз относится к другому товару или уровню.")
     refs = (f.catalog_id, f.id)
+    analysis.projection = f
     if not check:
         return forecast_detail(f, i.prompt), refs
     today = moscow_today()
@@ -249,4 +250,5 @@ async def review(analysis, check):
         )
         compare(f, actual, today)
         await save_version(store, r.id, "actuals", f.id, saved)
+    analysis.actuals = {d: q for d, q in saved.actual.items() if d < stop}
     return compare(f, saved.actual, today) + list(saved.issues), (*refs, saved.id)

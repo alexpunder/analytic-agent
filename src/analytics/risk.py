@@ -17,6 +17,7 @@ class RiskSummary(Contract):
     ranges: dict[str, tuple[Exact, Exact, Exact]]
     checkpoints: dict[int, Exact]
     limited: bool
+    shortage_distribution: dict[str, int] = {}
 
 
 def rolling_errors(snapshot, histories):
@@ -79,7 +80,17 @@ def summarize_risk(snapshot, trial, *, deadline=None):
         seq = [r[key] for r in rows]
         if None not in seq and (key != "hours" or snapshot.capacity):
             ranges[key] = (min(seq), rounded(sum(seq) / len(seq)), max(seq))
+    # Десять равных по ширине интервалов, общий край входит в правый.
+    peak = max(row["shortage"] for row in rows)
+    width = max(1, int(peak // 10) + 1)
+    frequencies = {
+        f"{i * width}–{(i + 1) * width - 1}": 0 for i in range(int(peak // width) + 1)
+    }
+    bins = list(frequencies)
+    for row in rows:
+        frequencies[bins[int(row["shortage"] // width)]] += 1
     return RiskSummary(
+        shortage_distribution=frequencies,
         completed=len(rows),
         requested=trial.count,
         shortages=hits,

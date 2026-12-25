@@ -268,6 +268,7 @@ def test_rolling_risk_rejects_gaps_and_missing_price():
     result = summarize_risk(s, req)
     assert result.completed == 100 and "hours" not in result.ranges
     assert 100 in result.checkpoints
+    assert sum(result.shortage_distribution.values()) == 100
     histories[s.lines[0].key].pop(MON - WEEK)
     assert not rolling_errors(s, histories)
     with pytest.raises(ValueError):
@@ -494,3 +495,79 @@ async def test_cancel_search_joins_child():
     with pytest.raises(asyncio.CancelledError):
         await job
     assert not set(multiprocessing.active_children()) - running
+
+
+def test_confirmed_arrival_replaces_new_batch_and_does_not_cover_earlier_sales():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.production_plan import Lot, Receipt
+
+    s = delayed_company()
+    sku = s.lines[0].sku
+    stock = {
+        **s.inputs.stock,
+        sku: Stock(
+            physical=0,
+            receipts=(
+                Receipt(
+                    id="already",
+                    quantity=40,
+                    due=MON + timedelta(days=7),
+                    kind="production",
+                ),
+            ),
+        ),
+    }
+    inputs = s.inputs.model_copy(
+        update={"lots": {sku: Lot(lead_days=7)}, "stock": stock}
+    )
+    result = simulate(
+        s.model_copy(update={"inputs": inputs}), ScenarioDefinition(), DecisionPolicy()
+    )
+    assert [w.production for w in result.weeks] == [0, 40, 40, 0]
+    assert [w.fulfilled for w in result.weeks] == [0, 40, 40, 40]
+    assert result.weeks[-1].end_stock == 0
+    assert result.total("shortage") == 40
+
+
+def test_minimum_lot_cannot_overdraw_materials():
+    from decimal import Decimal
+
+    from src.analytics.feasible_output import produce
+    from src.analytics.production_plan import Lot
+
+    s = company(0, 8)
+    key = s.lines[0].sku
+    inputs = s.inputs.model_copy(update={"lots": {key: Lot(minimum=10)}})
+    state = BusinessState(s)
+    outcome = produce(state, inputs, key, Decimal(50))
+    assert outcome.produced == 0 and outcome.shortages
+    state.verify()
+
+
+@pytest.mark.anyio
+async def test_portfolio_isolates_bad_card_but_never_transport(monkeypatch):
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    from src.integrations.onec.odata import ODataIssue
+    from src.reports import portfolio as reader
+
+    class Batch(namedtuple("Batch", ["series"])):
+        def model_copy(self, *, update):
+            return self._replace(**update)
+
+    fore = Batch([SimpleNamespace(sku="bad"), SimpleNamespace(sku="known")])
+    error = "planning_forecast_units_not_pieces"
+
+    async def read(settings, piece, *args):
+        if any(s.sku == "bad" for s in piece.series):
+            raise ODataIssue(error)
+        return company().inputs
+
+    monkeypatch.setattr(reader, "capture_planning_inputs", read)
+    rejected = {}
+    inputs = await reader.capture_portfolio(None, fore, None, rejected=rejected)
+    assert inputs == company().inputs and rejected == {"bad": error}
+    error = "planning_transport"
+    with pytest.raises(ODataIssue, match=error):
+        await reader.capture_portfolio(None, fore, None, rejected={})
