@@ -20,7 +20,7 @@ from src.tools.calendar import PeriodIssue
 
 TITLES = {
     "compare_revenue": "Вклад каналов в изменение выручки",
-    "decompose_change": "Факторы изменения выручки",
+    "decompose_change": "Факторы изменения выручки и маржи",
     "detect_anomaly": "Отклонения от истории",
     "product_contributions": "Вклад товаров",
     "review_forecast": "Проверка прогноза",
@@ -74,7 +74,9 @@ def tasks(intent):
         and "product" not in intent.actions
     ):
         jobs.append("metric_series")
-    if has("разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер"):
+    if has(
+        "разлож|факторн|цен.+объ[её]м|влияни.*чек|драйвер|почему.*марж|причин.*марж"
+    ) and not (intent.article or intent.group):
         jobs.append("decompose_change")
     if has("аномал|выброс|нетипичн"):
         jobs.append("detect_anomaly")
@@ -360,7 +362,7 @@ class Analysis:
             return evidence(r, name, lines, refs, limit=56).model_copy(
                 update={"forecast_ref": self.forecast}
             )
-        elif name == "decompose_change":
+        elif name == "decompose_change" and "марж" not in i.prompt.lower():
             lines, refs = breakdown(r, i)
         elif name == "detect_anomaly":
             if (
@@ -385,7 +387,7 @@ class Analysis:
             from src.reports.product_drilldown import drilldown
 
             lines, refs = await drilldown(self)
-        elif name == "product_contributions":
+        elif name in ("product_contributions", "decompose_change"):
             from src.reports.owners.comparison import _points
 
             span = getattr(r.context.periods, i.baseline, None)
@@ -421,7 +423,12 @@ class Analysis:
             before = [row for row in old.rows if row.channel in channels]
             if any(row.coverage for row in before):
                 raise PeriodIssue("Базовый каталог неполон.")
-            lines = product_changes(before, self.rows)
+            if name == "decompose_change":
+                from src.analytics.margin import explain_margin
+
+                lines = explain_margin(before, self.rows)
+            else:
+                lines = product_changes(before, self.rows)
             refs = (self.catalog.id, other.id, old.id)
         elif name == "metric_series":
             if i.metrics and i.metrics != ("revenue",):
@@ -573,7 +580,7 @@ def register_analysis(registry, app, store, focus, forecast, resolve):
                 "define_metric": "Дать определение и единицы запрошенного показателя. Не подменять отсутствие числа определением.",
                 "recommend_next_step": "Выделить до трёх изменений сопоставимой выручки или обосновать следующий шаг. Причины остаются гипотезами. Заказы и цены не изменяются.",
                 "simulate_scenario": "Рассчитать условный вариант по конкретным изменениям либо прочитать закреплённый вариант этой версии без пересчёта плана. Не обещает прибыль и не меняет цены.",
-                "decompose_change": "Разложить изменение на сопоставимой базе и назвать неразложенный остаток. Это не установление причин.",
+                "decompose_change": "Разложить изменение выручки или валовой маржи в рублях на сопоставимой базе и назвать неразложенный остаток. Для маржи нужны два сверенных каталога, непокрытые позиции исключаются из обоих. Это не установление причин.",
                 "classify_products": "Рассчитать концентрацию и классы для подтверждённого каталога. Неполные строки требуют сверки.",
                 "metric_series": "Показать подтверждённые точки выручки. Пропущенная дата не означает нулевую выручку.",
                 "check_stock": "Сопоставить остаток и подтверждённый прогноз товара в штуках без предполагаемых поступлений.",
