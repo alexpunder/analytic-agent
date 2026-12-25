@@ -245,3 +245,30 @@ def test_repeatable_trials_and_no_foresight():
     assert all(r.weeks[0].shortage == 20 for r in replay)
     with pytest.raises(ValueError):
         list(trajectories(company(25), req))
+
+
+def test_rolling_risk_rejects_gaps_and_missing_price():
+    from src.analytics.demand_history import WEEK
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition
+    from src.analytics.risk import rolling_errors, summarize_risk
+    from src.analytics.simulation import Trial, fingerprint
+
+    s = company()
+    histories = {
+        line.key: {MON - i * WEEK: 40 + i % 5 for i in range(1, 60)} for line in s.lines
+    }
+    matrix = rolling_errors(s, histories)
+    req = Trial(
+        digest=fingerprint(s),
+        seed=47,
+        policy=DecisionPolicy(),
+        scenario=ScenarioDefinition(),
+        residuals=matrix,
+    )
+    result = summarize_risk(s, req)
+    assert result.completed == 100 and "hours" not in result.ranges
+    assert 100 in result.checkpoints
+    histories[s.lines[0].key].pop(MON - WEEK)
+    assert not rolling_errors(s, histories)
+    with pytest.raises(ValueError):
+        summarize_risk(s, req.model_copy(update={"residuals": matrix[:5]}))
