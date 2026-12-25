@@ -145,6 +145,14 @@ async def create_projection(
         history, issues = await onec_history(
             store, report, row, level, start, cutoff, progress, refresh
         )
+    return await save_projection(
+        store, report, catalog, row, level, horizon, history, issues
+    )
+
+
+async def save_projection(store, report, catalog, row, level, horizon, history, issues):
+    """Выбрать метод на закреплённой истории и записать новую версию прогноза."""
+    cutoff = next_week(report)
     method, predictions, scores = select_forecast(history, cutoff, horizon)
     from src.reports.historical_evidence import apply_verified, lookup
 

@@ -9,12 +9,15 @@ from src.analytics.demand_forecast import DemandForecast, ForecastPoint, Forecas
 from src.analytics.demand_history import WEEK, DemandCutoff
 from src.core.config import MOSCOW
 from src.integrations.onec.odata import ODataSettings
-from src.integrations.onec.odata_planning import (
-    PlanningProfile,
-    capture_planning_inputs,
-)
+from src.integrations.onec.odata_planning import PlanningProfile
 from src.reports.onec_odata import odata_report_scope_key
-from src.reports.product_forecast import get_projection, selection
+from src.reports.portfolio import capture_portfolio, portfolio_history
+from src.reports.product_forecast import (
+    get_projection,
+    next_week,
+    save_projection,
+    selection,
+)
 from src.reports.product_links import link_for, scope
 from src.reports.production_plan import ProductionPlanStore
 from src.storage.sqlite import SQLiteDatabase
@@ -101,7 +104,12 @@ async def create_product_plan(
         or profile.publication_scope != scope(report)
     ):
         raise ValueError("Несовместимые источники 1С")
+    rows = {r.uid: r for r in catalog.rows}
+    missing = []
     entries = []
+    now = datetime.now(MOSCOW)
+    if next_week(report) != now.date() - timedelta(days=now.weekday()):
+        raise ValueError("Для выпуска нужен отчёт на текущую дату отсечения")
     for row in selected:
         link = await link_for(store, report, row)
         pr = (
@@ -111,17 +119,66 @@ async def create_product_plan(
         )
         if (
             not link
-            or not pr
-            or pr.catalog_id != catalog.id
-            or pr.report_id != report.id
-            or pr.horizon != horizon
-            or row not in catalog.rows
+            or (
+                pr
+                and (
+                    pr.catalog_id != catalog.id
+                    or pr.report_id != report.id
+                    or pr.horizon != horizon
+                )
+            )
+            or rows.get(row.uid) != row
             or row.channel in catalog.incomplete
         ):
             raise ValueError("Нужно проверить сопоставление и покрытие товара")
-        entries.append((row, link, pr))
+        if pr is None:
+            missing.append((row, link))
+        else:
+            entries.append((row, link, pr))
+    if len(missing) == 1:
+        from src.reports.product_forecast import create_projection
+
+        row, link = missing.pop()
+        entries.append(
+            (
+                row,
+                link,
+                await create_projection(
+                    store, report, catalog, row, "product", horizon
+                ),
+            )
+        )
+    if missing:
+        from src.chat.events import progress
+
+        end = next_week(report)
+        history, failures = await portfolio_history(
+            store,
+            report,
+            [r for r, _ in missing],
+            end - 104 * WEEK,
+            end,
+            progress=progress.get(),
+        )
+        for row, link in missing:
+            issues = [
+                f"Не сверена неделя {d:%d.%m.%Y}"
+                for c, d in failures
+                if c == row.channel
+            ]
+            pr = await save_projection(
+                store,
+                report,
+                catalog,
+                row,
+                "product",
+                horizon,
+                history[row.channel, row.key],
+                issues,
+            )
+            entries.append((row, link, pr))
     forecast = merge_demand(entries, datetime.now(MOSCOW))
-    inputs = await capture_planning_inputs(odata, forecast, "selected", profile)
+    inputs = await capture_portfolio(odata, forecast, profile)
     if any(s.sku not in inputs.recipes for s in forecast.series):
         raise ValueError("Нет однозначной спецификации 1С по выбранной номенклатуре")
     plans = ProductionPlanStore(

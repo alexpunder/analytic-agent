@@ -1,6 +1,7 @@
 """Явное подтверждение соответствия артикулов склада и площадок."""
 
 from collections import defaultdict
+from datetime import date
 from uuid import UUID, uuid4
 
 from src.integrations.marketplaces.rask_api import MARKET_IDS
@@ -14,6 +15,9 @@ class ProductLink(Contract):
     characteristic: UUID = UUID(int=0)
     label: str
     evidence: str
+    effective_from: date | None = None
+    effective_to: date | None = None
+    units_per_pack: int = 1
 
 
 def scope(report):
@@ -43,10 +47,31 @@ def suggestions(catalog, row, barcodes=()):
 
 
 async def link_for(store, report, row):
-    return await latest(store, "bindings", "link", address(report, row), ProductLink)
+    link = await latest(store, "bindings", "link", address(report, row), ProductLink)
+    if not link or link.units_per_pack != 1:
+        return None
+    period = report.context.periods.current
+    if (link.effective_from and period.start < link.effective_from) or (
+        link.effective_to and period.end > link.effective_to
+    ):
+        return None
+    return link
 
 
-async def confirm(store, report, row, product, variant, evidence):
+async def confirm(
+    store,
+    report,
+    row,
+    product,
+    variant,
+    evidence,
+    *,
+    effective_from=None,
+    effective_to=None,
+):
+    """Записать явное соответствие 1 к 1 и его границы действия включительно."""
+    if effective_from and effective_to and effective_from > effective_to:
+        raise ValueError("Перепутаны границы действия соответствия")
     if product.channel in MARKET_IDS or (
         row.channel not in MARKET_IDS and row.key != product.key
     ):
@@ -57,6 +82,8 @@ async def confirm(store, report, row, product, variant, evidence):
         characteristic=variant,
         label=product.label,
         evidence=evidence,
+        effective_from=effective_from,
+        effective_to=effective_to,
     )
     await save_version(store, "bindings", "link", address(report, row), link)
     return link

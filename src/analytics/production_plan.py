@@ -104,7 +104,7 @@ class PlanningInputs(Contract):
     stock_at: Date
     scope_id: ID
     revision: ID
-    items: dict[ID, Item] = Field(min_length=1, max_length=300)
+    items: dict[ID, Item] = Field(min_length=1, max_length=50000)
     recipes: dict[ID, Recipe]
     stock: dict[ID, Stock]
     lots: dict[ID, Lot] = Field(default_factory=dict)
