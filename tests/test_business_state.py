@@ -559,7 +559,7 @@ async def test_portfolio_isolates_bad_card_but_never_transport(monkeypatch):
     fore = Batch([SimpleNamespace(sku="bad"), SimpleNamespace(sku="known")])
     error = "planning_forecast_units_not_pieces"
 
-    async def read(settings, piece, *args):
+    async def read(settings, piece, *args, **kwargs):
         if any(s.sku == "bad" for s in piece.series):
             raise ODataIssue(error)
         return company().inputs
@@ -615,3 +615,20 @@ def test_stock_turnover_is_conditional():
     assert "2 оборота" in " ".join(stock_diagnosis(old, row))
     assert "не доказывает" in " ".join(stock_diagnosis(old, row))
     assert "нужны два" in " ".join(stock_diagnosis(None, row))
+
+
+def test_partial_margin_not_used_for_ranking():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.optimization import optimize
+    from src.analytics.policies import OptimizationRequest
+
+    s = company()
+    s = s.model_copy(
+        update={"lines": (s.lines[0].model_copy(update={"cost": None}), s.lines[1])}
+    )
+    res = simulate(s, ScenarioDefinition(), DecisionPolicy())
+    assert res.total("margin") is None
+    assert res.total("covered_margin") == 20000 and res.total("covered_sales") == 40
+    assert not optimize(
+        s, OptimizationRequest(goal="margin", scenario=ScenarioDefinition())
+    ).selected

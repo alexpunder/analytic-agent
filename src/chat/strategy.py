@@ -95,6 +95,8 @@ def resolve_study(task, prior, anchored):
         else None
     )
     action = operation(task.prompt, previous and previous.study_id)
+    if re.search("обнови исследование", task.prompt, re.I):
+        action = "simulate_business"
     if not action:
         return None
     if re.search(r"\bна (?!4 |четыре )\d+ недел", task.prompt, re.I) and not re.search(
@@ -109,7 +111,11 @@ def resolve_study(task, prior, anchored):
         raise PeriodIssue(
             "Общая модель работает по всему связанному ассортименту. Для отдельной позиции запросите прогноз с артикулом и каналом."
         )
-    if re.search(r"с нуля|новое исследование|без прошлых|заново", task.prompt, re.I):
+    if re.search(
+        r"с нуля|новое исследование|без прошлых|заново|обнови исследование",
+        task.prompt,
+        re.I,
+    ):
         previous = None
     period = task.period
     if not anchored and not period:
@@ -261,7 +267,8 @@ def parameters(task, old=None):
         and not changed
         and not transfer
         and not re.search(
-            "общего материала|сравни с исходным|плох|благоприят|стресс|вариант|базов", s
+            "общего материала|обнови исследование|сравни с исходным|плох|благоприят|стресс|вариант|базов",
+            s,
         )
     ):
         raise PeriodIssue(

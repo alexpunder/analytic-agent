@@ -421,21 +421,35 @@ class _Reader:
             for key, reads in sorted(self.traces.items())
         )
 
+    async def _read_groups(self, batches, read):
+        """Получить до двух согласованных пакетов GET одновременно и сохранить порядок."""
+        result = []
+        for pair in batched(batches, 2):
+            values = await asyncio.gather(
+                *(read(batch) for batch in pair), return_exceptions=True
+            )
+            for value in values:
+                if isinstance(value, BaseException):
+                    raise value
+                result.extend(value)
+        return result
+
     async def rows(self, collection, column, keys):
         fields = COLLECTIONS[collection]
-        result = []
-        for batch in batched(sorted(set(keys)), 12):
+
+        async def read(batch):
             group = await self._get(collection, fields, _matches(column, batch))
             if any(UUID(row[column]) not in batch for row in group):
                 raise ODataIssue("planning_outside_scope")
-            result.extend(group)
-        return result
+            return group
+
+        return await self._read_groups(batched(sorted(set(keys)), 12), read)
 
     async def balances(self, register, keys, day):
         fields = BALANCES[register]
         warehouse = "СтруктурнаяЕдиница_Key" if register == STOCK else "Склад_Key"
-        rows = []
-        for batch in batched(sorted(set(keys)), 6):
+
+        async def read(batch):
             condition = f"{_matches('Номенклатура_Key', batch)} and {_matches('Организация_Key', self.profile.organizations)}"
             if self.profile.warehouses:
                 condition += " and " + _matches(warehouse, self.profile.warehouses)
@@ -451,7 +465,9 @@ class _Reader:
                 for r in group
             ):
                 raise ODataIssue("planning_outside_scope")
-            rows.extend(group)
+            return group
+
+        rows = await self._read_groups(batched(sorted(set(keys)), 6), read)
         identifiers = [tuple(row[k] for k in fields if k != AMOUNT) for row in rows]
         if len(set(identifiers)) != len(identifiers):
             raise ODataIssue("planning_duplicate_balance")
@@ -473,7 +489,14 @@ def _valid_spec(row, key):
 async def _select(reader, roots, before):
     ids = {_key(key)[0] for key in roots}
     records = await reader.rows(SPEC, "Owner_Key", ids)
-    outputs = await reader.rows(ASSEMBLY + "_Продукция", "Номенклатура_Key", ids)
+    # Документы нужны лишь для выбора между несколькими действующими составами.
+    ambiguous = {
+        _key(key)[0]
+        for key in roots
+        if key not in reader.profile.recipe_ids
+        and sum(_valid_spec(row, key) for row in records) > 1
+    }
+    outputs = await reader.rows(ASSEMBLY + "_Продукция", "Номенклатура_Key", ambiguous)
     docs = await reader.rows(ASSEMBLY, "Ref_Key", {UUID(r["Ref_Key"]) for r in outputs})
     valid_docs = {
         row["Ref_Key"]: row["Date"]
@@ -601,6 +624,24 @@ def _factor(row, base_unit, packs):
         ):
             return Decimal(str(pack["Коэффициент"]))
     raise ODataIssue("planning_unit_conversion")
+
+
+def verified_units(compositions, catalog, packs):
+    """Исключить из расчёта состав целиком, если хотя бы один коэффициент не подтверждён."""
+    valid = {}
+    invalid = []
+    for sku, rows in compositions.items():
+        try:
+            for row in rows:
+                item = catalog[_key(_sku(row))[0]]
+                _factor(row, UUID(item["ЕдиницаИзмерения_Key"]), packs)
+        except ODataIssue as exc:
+            if exc.code != "planning_unit_conversion":
+                raise
+            invalid.append(sku)
+        else:
+            valid[sku] = rows
+    return valid, invalid
 
 
 def _dated(value):
@@ -836,8 +877,14 @@ async def capture_planning_inputs(
     profile: PlanningProfile,
     *,
     transport=None,
+    portfolio_mode=False,
 ) -> PlanningInputs:
-    """Зафиксировать текущие спецификации и остатки на начало прогнозной недели."""
+    """Зафиксировать составы и остатки на начало прогнозной недели.
+
+    В общей модели при недоступном пересчёте единицы исключается вся рецептура.
+    Зачесть можно только готовый остаток. Сверка документов отдельной выборки
+    не подтверждает выпуск всего портфеля, эта проверка остаётся отдельной.
+    """
     if (
         not settings.enabled
         or not settings.username.get_secret_value()
@@ -897,6 +944,15 @@ async def capture_planning_inputs(
             if any(not items[key].piece for key in roots):
                 raise ODataIssue("planning_forecast_units_not_pieces")
             recipes = {}
+            if portfolio_mode:
+                compositions, invalid = verified_units(compositions, catalog, packs)
+                recipe_issues = (
+                    *recipe_issues,
+                    *(
+                        f"Не подтверждён пересчёт единиц состава {sku}"
+                        for sku in invalid
+                    ),
+                )
             for key, rows in compositions.items():
                 components = defaultdict(Decimal)
                 for row in rows:
@@ -957,7 +1013,11 @@ async def capture_planning_inputs(
             except ODataIssue:
                 warehouse_labels = {}
             try:
-                control = await _control(reader, roots, forecast.target_start)
+                control = (
+                    None
+                    if portfolio_mode
+                    else await _control(reader, roots, forecast.target_start)
+                )
             except ODataIssue as exc:
                 control = ProductionControl(
                     week=forecast.target_start - timedelta(weeks=1),

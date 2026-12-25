@@ -169,6 +169,23 @@ def summarize(bundle, request, base, result, old):
         lines.append(
             "Без полного покрытия цен и себестоимости общая маржа и её изменение неизвестны."
         )
+        if result.total("covered_margin") is not None:
+            lines.append(
+                f"Только строки с ценой и себестоимостью · маржа {fmt(result.total('covered_margin'))} ₽ на {fmt(result.total('covered_sales'))} из {fmt(result.total('fulfilled'))} проданных шт. Частичная маржа не используется для выбора победителя."
+            )
+    if constrained := next((w for w in weeks if w.gaps), None):
+        lines.append(
+            f"Нехватка для запрошенных партий на {constrained.day:%d.%m.%Y}. В расчёте выпуск сокращён. До закупки сверьте сроки и нормы."
+        )
+        for k, amount in sorted(constrained.gaps.items())[:3]:
+            if k.startswith("hours/"):
+                label, unit = "Часы участка " + k.split("/", 1)[1], "ч"
+            else:
+                item = snapshot.inputs.items[k]
+                label, unit = item.label[:120], item.unit[:24]
+            lines.append(
+                f"{label} · недостаёт {fmt(amount) if amount >= 1 or not amount else str(amount)} {unit}."
+            )
     for channel in sorted({r.channel for r in snapshot.lines}):
         rows = [w.channels[channel] for w in weeks[result.target_offset :]]
         lines.append(

@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--release", default="local")
+    parser.add_argument("--migration", choices=("create", "reopen"))
     parser.add_argument("--paid", action="store_true")
     parser.add_argument("--paid-dialogue", action="store_true")
     parser.add_argument("--cases", type=int, nargs="+")
@@ -48,9 +49,71 @@ def main():
     from scripts.check_agent_matrix import seed
     from src.chat.turn import Chat
 
+    if args.migration:
+        from unittest.mock import patch
+
+        from src.chat.documents import document_path
+        from src.chat.history import open_dialog
+        from src.chat.messages import Message, new_dialog
+
+        profile = (base if args.migration == "create" else base / "previous") / "sample"
+        info = profile / "ids.txt"
+
+        async def migrate():
+            runtime = src.agent.runtime.create_runtime()
+            if args.migration == "create":
+                profile.mkdir(exist_ok=False)
+                chat = Chat(runtime, new_dialog())
+                await chat.ask("Какие каналы сильнее всего повлияли на выручку?")
+                answer = await chat.ask("на первую неделю июня")
+                if not answer.owner_report_id or not answer.evidence or answer.failed:
+                    raise RuntimeError("В старом пакете не создан тестовый отчёт.")
+                info.write_text(
+                    chat.dialog.id + "\n" + answer.owner_report_id, encoding="utf-8"
+                )
+                return
+            dialog, report = info.read_text(encoding="utf-8").splitlines()
+            chat = Chat(runtime, await open_dialog(runtime.memory, dialog))
+            answer = await chat.ask("А теперь только Ozon")
+            if (
+                answer.owner_report_id != report
+                or not answer.evidence
+                or answer.model_usage
+                or "Ozon" not in answer.content
+            ):
+                raise RuntimeError("Обновление нарушило привязку диалога.")
+            message = Message(
+                role="assistant", content="", owner_report_id=report, attachment=True
+            )
+            path = await document_path(
+                runtime.settings, message, directory=profile / "documents"
+            )
+            if not path.read_bytes().startswith(b"%PDF-"):
+                raise RuntimeError("Архив не открывается в новой версии.")
+            print("Previous chat, selected report and offline PDF verified")
+
+        with (
+            synthetic(fixed=True),
+            patch.dict(
+                os.environ,
+                {
+                    "AGENT_MEMORY_DB_PATH": str(profile / "memory"),
+                    "AGENT_OWNER_REPORTS_DB_PATH": str(profile / "owners"),
+                },
+            ),
+            patch("httpx.AsyncClient.send", side_effect=AssertionError),
+            patch("httpx.Client.send", side_effect=AssertionError),
+        ):
+            asyncio.run(migrate())
+        for handle in dll:
+            handle.close()
+        return
+
     async def offline():
         runtime = src.agent.runtime.create_runtime()
-        if len(runtime.skills.list()) != 23:
+        if len(runtime.skills.list()) != 24 or not any(
+            s.name == "business_decisions" for s in runtime.skills.list()
+        ):
             raise RuntimeError("Неполный комплект навыков.")
         base, forecast = await seed(runtime)
         for dialog, query, expected in [
@@ -131,7 +194,7 @@ def main():
             ):
                 raise RuntimeError("Не прошла локальная проверка показателей.")
         print(
-            "23 procedures, summary PDF, ABC, forecast, scenario, dates and metrics verified"
+            "24 procedures, summary PDF, ABC, forecast, scenario, dates and metrics verified"
         )
 
     with synthetic(fixed=True):

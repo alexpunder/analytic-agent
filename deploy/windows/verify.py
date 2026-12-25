@@ -8,6 +8,37 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 
+def _worker_ready(pipe):
+    """Проверить загрузку расчётных модулей в дочернем процессе установленного приложения."""
+    from src.analytics.decision_worker import Computation
+    from src.chat.strategy import operation
+
+    with pipe:
+        pipe.send((Computation().search is None, operation("Сравни стратегии")))
+
+
+def check_worker():
+    """Запустить отдельный экземпляр через тот же механизм Windows, что и при поиске."""
+    from multiprocessing import get_context
+
+    ctx = get_context("spawn")
+    reader, sender = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=_worker_ready, args=(sender,), daemon=True)
+    process.start()
+    sender.close()
+    try:
+        if not reader.poll(30) or reader.recv() != (True, "search_strategies"):
+            return False
+        process.join(timeout=10)
+        return process.exitcode == 0
+    finally:
+        reader.close()
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        process.close()
+
+
 def verify():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -64,6 +95,7 @@ def verify():
         graph.canvas.inspect(1)
         renderer = weasyprint_executable()
         checks = {
+            "decision_worker": check_worker(),
             "tools": any(
                 tool.name == "create_owner_report"
                 for tool in working_chat_tools(win.runtime).agent_tools(

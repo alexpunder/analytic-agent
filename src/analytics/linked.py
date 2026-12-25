@@ -76,6 +76,8 @@ class WeekResult(Contract):
     fulfilled: Amount
     shortage: Amount
     end_stock: Amount
+    covered_margin: Exact | None = None
+    covered_sales: Amount = ZERO
     production: Amount
     revenue: Exact | None
     margin: Exact | None
@@ -369,6 +371,8 @@ def simulate(
                     )
         state.advance(day)
         wanted_total = fulfilled = revenue = margin = ZERO
+        covered_margin = None
+        covered_sales = ZERO
         net = -policy.action_cost if i == 0 else ZERO
         channels = defaultdict(lambda: [ZERO, ZERO, ZERO])
         for r in snapshot.lines:
@@ -398,6 +402,9 @@ def simulate(
                 if cash is not None and cost is not None
                 else None
             )
+            if gross is not None:
+                covered_margin = (covered_margin or ZERO) + gross
+                covered_sales += sold
             wanted_total += requested
             fulfilled += sold
             revenue = money_add(revenue, cash)
@@ -427,6 +434,8 @@ def simulate(
                 revenue=revenue,
                 margin=margin,
                 net=net,
+                covered_margin=covered_margin,
+                covered_sales=covered_sales,
                 gaps=dict(gaps),
                 channels=dict(channels),
                 used_hours={k: v - available[k] for k, v in initial_hours.items()},

@@ -2,9 +2,10 @@
 
 import hashlib
 from collections import defaultdict
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import batched
+from uuid import uuid4
 
 from src.analytics.demand_history import WEEK
 from src.analytics.production_plan import PlanningInputs
@@ -19,7 +20,7 @@ from src.integrations.onec.odata import ODataIssue, ODataSettings
 from src.integrations.onec.odata_planning import capture_planning_inputs
 from src.integrations.onec.odata_products import WeeklyProducts, read_weekly_products
 from src.integrations.onec.odata_shipments import load_shipment_profile
-from src.reports.assortment import market_products, seller_scope
+from src.reports.assortment import latest, market_products, save_version, seller_scope
 from src.reports.onec_odata import odata_report_scope_key
 from src.reports.owners.base import Contract, Exact
 from src.reports.owners.calendar_data import archive_cache_key, cached
@@ -210,7 +211,22 @@ def combine_resources(parts):
     )
 
 
-async def capture_portfolio(settings, forecast, profile, *, rejected=None, notify=None):
+class ResourcePart(Contract):
+    id: str
+    inputs: PlanningInputs
+
+
+async def capture_portfolio(
+    settings,
+    forecast,
+    profile,
+    *,
+    rejected=None,
+    notify=None,
+    store=None,
+    report_id=None,
+    refresh=False,
+):
     """Читать пакетами по 30 корневых изделий, считать единый план после объединения."""
     keys = [s.sku for s in forecast.series]
     if not keys or len(set(keys)) != len(keys):
@@ -228,8 +244,35 @@ async def capture_portfolio(settings, forecast, profile, *, rejected=None, notif
 
     async def accept(group):
         piece = forecast.model_copy(update={"series": group})
+        cache = store is not None and report_id and rejected is not None
+        if cache:
+            key = hashlib.sha256(
+                (
+                    f"v1/{odata_report_scope_key(settings)}/{forecast.target_start}/"
+                    + profile.model_dump_json()
+                    + "/"
+                    + "/".join(r.sku for r in group)
+                ).encode()
+            ).hexdigest()
+            if not refresh:
+                item = await latest(
+                    store, report_id, "resource-part", key, ResourcePart
+                )
+                if (
+                    item
+                    and item.inputs.stock_at == forecast.target_start
+                    and timedelta(0)
+                    <= datetime.now(UTC) - item.inputs.observed_at
+                    <= timedelta(minutes=30)
+                    and all(s.sku in item.inputs.stock for s in group)
+                ):
+                    parts.append(item.inputs)
+                    return
         try:
-            part = await capture_planning_inputs(settings, piece, "selected", profile)
+            options = {"portfolio_mode": True} if rejected is not None else {}
+            part = await capture_planning_inputs(
+                settings, piece, "selected", profile, **options
+            )
         except ODataIssue as exc:
             if rejected is None or exc.code not in isolatable:
                 raise
@@ -240,6 +283,14 @@ async def capture_portfolio(settings, forecast, profile, *, rejected=None, notif
             await accept(group[:middle])
             await accept(group[middle:])
         else:
+            if cache:
+                await save_version(
+                    store,
+                    report_id,
+                    "resource-part",
+                    key,
+                    ResourcePart(id=str(uuid4()), inputs=part),
+                )
             parts.append(part)
 
     for i, group in enumerate(batched(forecast.series, 30)):

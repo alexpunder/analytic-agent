@@ -190,6 +190,14 @@ def assemble(report, catalog, entries, inputs, previous, excluded, offset=0):
         notes.append(
             "Часть сроков или ожидаемых поступлений не подтверждена. Проверяйте доступность по складу."
         )
+    invalid = sum(
+        issue.startswith("Не подтверждён пересчёт единиц состава")
+        for issue in inputs.issues
+    )
+    if invalid:
+        notes.append(
+            f"По {invalid} составам нет подтверждённого пересчёта единиц. По ним новый выпуск исключён."
+        )
     if any(r.sku not in inputs.recipes for r in lines):
         notes.append("Для позиций без состава учтён только доступный запас.")
     if any(r.channel in MARKET_IDS for r in lines):
@@ -296,7 +304,14 @@ async def prepare(app, store, report, catalog, season, notify, *, refresh=False)
     notify(f"Сверяю остатки и состав для {len(forecast.series)} изделий…")
     rejected = {}
     inputs = await capture_portfolio(
-        settings, forecast, profile, rejected=rejected, notify=notify
+        settings,
+        forecast,
+        profile,
+        rejected=rejected,
+        notify=notify,
+        store=store,
+        report_id=report.id,
+        refresh=refresh,
     )
     if rejected:
         accepted = [

@@ -1,5 +1,5 @@
 # Статическая проверка и административная распаковка без регистрации продукта.
-param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat, [switch]$PaidDialogue)
+param([Parameter(Mandatory)][string]$Msi, [switch]$CheckChat, [switch]$PaidChat, [switch]$PaidDialogue, [string]$PreviousMsi)
 if ($PaidChat -and $PaidDialogue) { throw "Select one paid protocol" }
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $Msi).Path
@@ -39,6 +39,17 @@ try {
     $env:PYDANTIC_AI_NO_BANNER = "1"
     & "$folder\Svodka-cli.exe" self-test
     if ($LASTEXITCODE) { throw "Self-test failed" }
+    if ($PreviousMsi) {
+        $old = (Resolve-Path -LiteralPath $PreviousMsi).Path
+        $prev = Join-Path $folder "previous"
+        $process = Start-Process msiexec.exe -ArgumentList "/a ""$old"" /qn TARGETDIR=""$prev"" /norestart" -WindowStyle Hidden -PassThru -Wait
+        if ($process.ExitCode) { throw "previous msiexec $($process.ExitCode)" }
+        $test = "$PSScriptRoot/../../scripts/check_packaged_chat.py"
+        & python -I -S $test $prev --migration create
+        if ($LASTEXITCODE) { throw "Creating isolated archive failed" }
+        & python -I -S $test $folder --migration reopen
+        if ($LASTEXITCODE) { throw "Reopening isolated archive failed" }
+    }
     if ($CheckChat -or $PaidChat -or $PaidDialogue) {
         $checks = @()
         if ($PaidDialogue) { $checks = @("--paid-dialogue") }

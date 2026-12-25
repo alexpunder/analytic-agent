@@ -70,6 +70,10 @@ async def data_for(a, previous, season, notify):
         catalog = await collect_catalog(a.store, a.report.id, progress=notify)
     if not catalog:
         raise PeriodIssue("Нет товарного каталога этой версии.")
+    if "обнови исследование" in a.intent.prompt.casefold():
+        return await prepare(
+            a.app, a.store, a.report, catalog, season, notify, refresh=True
+        )
     return await prepare(a.app, a.store, a.report, catalog, season, notify)
 
 
