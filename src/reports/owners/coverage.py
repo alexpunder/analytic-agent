@@ -99,6 +99,35 @@ def coverage(report):
     return items
 
 
+def explain_gaps(report, channels=(), metrics=()):
+    """Показать причины по версии, каналу и каждой дате, не раскрывая сырые сообщения источника."""
+    from src.reports.owners.presentation import CHANNELS, missing_reason
+
+    lines = {}
+    for section in report.sections:
+        for series in section.metric_series():
+            if series.current.definition_id not in (
+                metrics or CORE.get(section.id, ())
+            ):
+                continue
+            for point in (series.current, series.previous, series.year_ago):
+                if (
+                    point is None
+                    or point.data_status == "complete"
+                    or (channels and point.channel not in channels)
+                ):
+                    continue
+                label = CHANNELS[point.channel] if point.channel else section.title
+                period = point.period
+                cause = missing_reason(point) or "Частичное покрытие источника"
+                key = (label, period.start, period.end, cause)
+                lines.setdefault(key, set()).add(METRIC_SPECS[point.definition_id][0])
+    return [
+        f"{label} · {a:%d.%m.%Y}–{b:%d.%m.%Y} · {', '.join(sorted(names))}. {reason.rstrip('.')}."
+        for (label, a, b, reason), names in lines.items()
+    ]
+
+
 def coverage_notice(report):
     if report.context.mode != "hybrid":
         return None
