@@ -125,6 +125,11 @@ def explain_sensitivity(snapshot, request, text, lines, charts):
         )
 
 
+def proposal_source_allowed(snapshot):
+    """Допуск подсказок в рабочем чате. Синтетические проверки изолированы."""
+    return not snapshot.synthetic
+
+
 async def decide(a, name):
     """Проверить условия, показать первое приближение, сохранить входы и полный итог."""
     task = a.intent
@@ -181,7 +186,7 @@ async def decide(a, name):
         policies = (policy,)
         if (
             not risk
-            and not snapshot.synthetic
+            and proposal_source_allowed(snapshot)
             and not re.search("без модели|без агента|локально", text)
             and YandexSettings().api_key.get_secret_value()
         ):

@@ -44,3 +44,44 @@ async def test_matching_reports_profiles(index):
                 saved = await latest(store, ref.id, "business", "v1/four", BusinessData)
                 assert saved.snapshot.synthetic and len(saved.histories()) == 6
         assert len(versions) == 4
+
+
+def test_evaluate_exact_period_units_and_proof():
+    from scripts.pilot09.run import classify
+    from scripts.pilot09.score import grade
+
+    row = {
+        "text": "Выручка WB 1 000 ₽",
+        "tools": ["measure_performance"],
+        "period": "2026-11-01",
+        "failed": False,
+        "verified": True,
+        "grounded": True,
+        "complete": True,
+        "attachment": False,
+        "questions": False,
+        "report": "id",
+    }
+    case = list(cases())[1]
+    assert all(grade(case, "month", row).values())
+    for change in (
+        {"period": "2026-10-01"},
+        {"text": "WB 1 000 шт."},
+        {"text": "WB 11 000 ₽"},
+        {"tools": []},
+        {"grounded": False},
+        {"verified": False},
+    ):
+        other = row | change
+        other["checks"] = grade(case, "month", other)
+        assert classify(other) != "passed"
+
+
+def test_no_series_reuse(tmp_path, monkeypatch):
+    from scripts.pilot09 import meter
+
+    monkeypatch.setattr(meter, "BASE", tmp_path)
+    with meter.session("test") as (_, read):
+        assert read()["http"] == 0
+    with pytest.raises(FileExistsError), meter.session("test"):
+        pass
