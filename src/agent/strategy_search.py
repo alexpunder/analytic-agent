@@ -35,7 +35,7 @@ async def propose(payload):
             model=model,
             temperature=0,
             store=False,
-            max_completion_tokens=180,
+            max_completion_tokens=2048,
             timeout=25,
             response_format={
                 "type": "json_schema",
@@ -57,7 +57,9 @@ async def propose(payload):
             ],
         )
     usage = response.usage
-    return response.choices[0].message.content, {
+    choice = response.choices[0]
+    content = choice.message.content if choice.finish_reason == "stop" else None
+    return content, {
         "requests": 1,
         "input_tokens": usage.prompt_tokens,
         "output_tokens": usage.completion_tokens,
