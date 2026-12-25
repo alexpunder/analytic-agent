@@ -221,3 +221,27 @@ def test_stress_combination_and_first_breach():
         update={"inputs": s.inputs.model_copy(update={"stock": stocks})}
     )
     assert simulate(revised, both, policy).total("shortage") == 0
+
+
+def test_repeatable_trials_and_no_foresight():
+    from src.analytics.linked import DecisionPolicy, ScenarioDefinition, simulate
+    from src.analytics.simulation import Trial, fingerprint, trajectories
+
+    snapshot = company()
+    req = Trial(
+        digest=fingerprint(snapshot),
+        policy=DecisionPolicy(allocation="adapt"),
+        scenario=ScenarioDefinition(),
+        seed=13,
+        count=3,
+    )
+    assert (
+        list(trajectories(snapshot, req))
+        == [simulate(snapshot, req.scenario, req.policy)] * 3
+    )
+    req = req.model_copy(update={"block_size": 1, "residuals": ((20, -20), (-20, 20))})
+    replay = list(trajectories(snapshot, req))
+    assert replay == list(trajectories(snapshot, req))
+    assert all(r.weeks[0].shortage == 20 for r in replay)
+    with pytest.raises(ValueError):
+        list(trajectories(company(25), req))
