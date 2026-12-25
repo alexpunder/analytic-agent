@@ -7,6 +7,8 @@ from contextvars import ContextVar
 from pathlib import Path
 
 LIMIT = 8_000_000
+PILOT_LIMIT = 3_500_000
+PILOT_PREFIX = "pilot09-"
 MULTITURN_LIMIT = 2_000_000
 CONTEXT = 1_048_576
 MAX_OUT = 2048
@@ -32,9 +34,14 @@ class Budget:
     def reserve(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            spent = db.execute("SELECT coalesce(sum(charge),0) FROM calls").fetchone()[
-                0
-            ]
+            pilot = self.series.startswith(PILOT_PREFIX)
+            spent, uncertain = db.execute(
+                """SELECT coalesce(sum(charge),0),count(*) FILTER(WHERE state!='counted')
+                FROM calls WHERE (series GLOB ?) = ?""",
+                (PILOT_PREFIX + "*", int(pilot)),
+            ).fetchone()
+            if pilot and uncertain:
+                raise BudgetExceeded("Незавершённое списание пилотной серии.")
             if self.series.startswith("mt-"):
                 total, uncertain = db.execute(
                     """SELECT coalesce(sum(charge),0),count(*) FILTER(WHERE state!='counted')
@@ -42,7 +49,7 @@ class Budget:
                 ).fetchone()
                 if uncertain or total + RESERVE > MULTITURN_LIMIT:
                     raise BudgetExceeded("Лимит диалогов или незавершённое списание.")
-            if spent + RESERVE > LIMIT:
+            if spent + RESERVE > (PILOT_LIMIT if pilot else LIMIT):
                 raise BudgetExceeded(
                     "Недостаточно резерва для следующего запроса Qwen4."
                 )
@@ -61,6 +68,8 @@ class Budget:
             or body.get("stream")
             or body.get("store") is not False
             or not body["model"].endswith("/qwen4-35b-a3b")
+            or self.series.startswith(PILOT_PREFIX)
+            and request.headers.get("x-data-logging-enabled") != "false"
         ):
             raise BudgetExceeded(
                 "Параметры запроса не соответствуют лимиту эксперимента."
@@ -110,6 +119,8 @@ class Budget:
 @contextmanager
 def evaluation(path: Path, series: str):
     """Один журнал для всех серий из исходников и распакованного пакета."""
+    if series.startswith(PILOT_PREFIX) and not path.is_file():
+        raise BudgetExceeded("Нужен существующий общий журнал пилота.")
     budget = Budget(path, series)
     token = active.set(budget)
     try:
